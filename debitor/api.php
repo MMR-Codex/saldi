@@ -92,6 +92,8 @@
 // 20261118 CL/MMR SST-1003 easyUblLogAnswer() writes no text from EasyUBL's answer: known fields with checkable values, the rest by kind and size or counted (Codex).
 // 20261118 CL/MMR SST-1003 A code is compared with the private numbers (phone, reg. no., account) as a number, so «0042» sent is not kept as 42 (Codex).
 // 20261118 CL/MMR SST-1038 The success log of the company update is written through easyUblLogAnswer() too, so no contact or bank details from EasyUBL's answer.
+// 20261118 CL/MMR SST-1006 A refused company update is kept in settings easyUBL/updateCompanyRefused and shown on peppol.php (text 8520).
+//                 A new log file is only written when the answer changes, and the notice goes when EasyUBL accepts the update.
     @session_start();
     $s_id=session_id();
     include("../includes/connect.php");
@@ -422,7 +424,12 @@
             // Peppol endpoint elsewhere. Keep its answer, as the other error branches do, but not the
             // contact and bank details: temp/ is under the web root.
             $logged = json_encode(['response' => easyUblLogAnswer($response, $privateValues), 'status code' => $httpCode], JSON_UNESCAPED_UNICODE);
-            file_put_contents("../temp/$db/Update-company-error-$timestamp.json", $logged . "\n" . json_encode(easyUblLogSafe($data, $privateValues), JSON_UNESCAPED_UNICODE));
+            $sent = json_encode(easyUblLogSafe($data, $privateValues), JSON_UNESCAPED_UNICODE);
+            // SST-1006: the refusal is kept on the regnskab (shown after a send by easyUblRefusalNotice()), and a
+            // new file is only written when EasyUBL's answer differs from the stored one, not on every send.
+            if (easyUblRefusalSave(md5($logged . "\n" . $sent))) {
+                file_put_contents("../temp/$db/Update-company-error-$timestamp.json", $logged . "\n" . $sent);
+            }
             return ['success' => false,
                 'message' => 'CVR is already registered in Semantics elsewhere, you have to cancel that first.',
                 'easyUBL_message' => 'Error updating company: ' . json_encode($errorMessage, JSON_PRETTY_PRINT),
@@ -440,8 +447,67 @@
         // Save successful response in temp folder for debugging: like the error logs, only what easyUblLogAnswer()
         // keeps (e.g. id and hasEndpointPeppol), as an echo of the contact and bank details would sit under the web root.
         file_put_contents("../temp/$db/Update-company-success-$timestamp.json", json_encode(easyUblLogAnswer($response, $privateValues), JSON_UNESCAPED_UNICODE));
+        easyUblRefusalClear(); // SST-1006: accepted now, so the notice goes away
 
         return ['success' => true, 'companyId' => $companyId, 'response' => $response];
+    }
+
+    /**
+     * The stored refusal of the company update (SST-1006). While EasyUBL refuses it (hasEndpointPeppol false),
+     * settings easyUBL/updateCompanyRefused holds {"fingerprint", "since", "last"} (times as Y-m-d H:i).
+     *
+     * @return array{fingerprint: string, since: string, last: string}|null
+     */
+    function easyUblRefusalGet() {
+        $query = db_select("SELECT var_value FROM settings WHERE var_name = 'updateCompanyRefused' AND var_grp = 'easyUBL'", __FILE__ . " linje " . __LINE__);
+        $row = db_fetch_array($query);
+        $refusal = $row ? json_decode((string)$row['var_value'], true) : null;
+        if (!is_array($refusal) || !isset($refusal['fingerprint'], $refusal['since'])) {
+            return null;
+        }
+        return array('fingerprint' => (string)$refusal['fingerprint'], 'since' => (string)$refusal['since'],
+            'last' => (string)($refusal['last'] ?? $refusal['since']));
+    }
+
+    /**
+     * Records that EasyUBL refused the company update now.
+     *
+     * @param string $fingerprint A hash of the logged answer and request, to tell a new answer from a repeated one.
+     * @return bool True when this answer differs from the stored refusal (or there was none): the caller logs it.
+     */
+    function easyUblRefusalSave($fingerprint) {
+        $now = date('Y-m-d H:i');
+        $old = easyUblRefusalGet();
+        $changed = !$old || $old['fingerprint'] !== $fingerprint;
+        $value = db_escape_string(json_encode(array('fingerprint' => $fingerprint, 'since' => $changed ? $now : $old['since'], 'last' => $now)));
+        db_modify("DELETE FROM settings WHERE var_name = 'updateCompanyRefused' AND var_grp = 'easyUBL'", __FILE__ . " linje " . __LINE__);
+        db_modify("INSERT INTO settings (var_name, var_grp, var_value) VALUES ('updateCompanyRefused', 'easyUBL', '$value')", __FILE__ . " linje " . __LINE__);
+        return $changed;
+    }
+
+    /**
+     * Removes the stored refusal once EasyUBL accepts the company update.
+     *
+     * @return void
+     */
+    function easyUblRefusalClear() {
+        db_modify("DELETE FROM settings WHERE var_name = 'updateCompanyRefused' AND var_grp = 'easyUBL'", __FILE__ . " linje " . __LINE__);
+    }
+
+    /**
+     * The notice peppol.php shows while the company update is refused (SST-1006), or '' when it is not.
+     *
+     * @param int|string $sprogId $sprog_id for findtekst()
+     * @return string HTML
+     */
+    function easyUblRefusalNotice($sprogId) {
+        $refusal = easyUblRefusalGet();
+        if (!$refusal) {
+            return '';
+        }
+        $text = str_replace('<variable>', $refusal['last'],
+            findtekst('8520|Bemærk: EasyUBL afviste senest <variable> at opdatere virksomhedens oplysninger, fordi CVR-nummeret allerede er registreret som modtager i Peppol et andet sted. Fakturaer kan stadig sendes digitalt. For at kunne modtage e-fakturaer i Saldi skal den anden registrering først frigives. Kontakt saldi.dk support for hjælp.', $sprogId));
+        return '<div class="alert alert-warning mt-3" role="alert">' . htmlspecialchars($text, ENT_QUOTES, 'UTF-8') . '</div>';
     }
 
     // Getting the company id from the database

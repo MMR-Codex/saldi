@@ -26,6 +26,7 @@ use PHPUnit\Framework\TestCase;
 // 20261118 CL/MMR SST-1003 A private number is not kept as a code in another numeric form (Codex).
 // 20261118 CL/MMR SST-1003 Digits in an e-mail address do not hide a provider code (Codex).
 // 20261118 CL/MMR SST-1038 The success log keeps id and hasEndpointPeppol, not the contact and bank details.
+// 20261118 CL/MMR SST-1006 A refusal is stored once, a repeated answer writes no new file, the notice shows and goes when accepted.
 final class EasyUblCompanyUpdateTest extends TestCase
 {
     private const API = __DIR__ . '/../../../debitor/api.php';
@@ -38,6 +39,11 @@ final class EasyUblCompanyUpdateTest extends TestCase
         if (!function_exists('easyUblLogSafe')) {
             eval($this->lift('function createCompany(', '    /**' . "\n" . '     * The contact and bank values', '    // Update company data at EasyUBL'));
         }
+        if (!function_exists('sst1006RefusalGet')) {
+            // SST-1006: the refusal helpers, with their settings and text calls going to the in-memory Sst1006Settings.
+            eval(self::refusalNames($this->lift('function updateCompany()', '    /**' . "\n" . '     * The stored refusal of the company update', '    // Getting the company id from the database')));
+        }
+        Sst1006Settings::$value = null;
     }
 
     protected function tearDown(): void
@@ -51,6 +57,19 @@ final class EasyUblCompanyUpdateTest extends TestCase
             @rmdir($this->dir . '/work');
             @rmdir($this->dir);
         }
+    }
+
+    /** api.php code with the refusal helpers and their database and text calls renamed to the test's stand-ins. */
+    private static function refusalNames(string $code): string
+    {
+        return strtr($code, array(
+            'easyUblRefusal' => 'sst1006Refusal',
+            'db_select(' => 'Sst1006Settings::select(',
+            'db_fetch_array(' => 'Sst1006Settings::fetch(',
+            'db_modify(' => 'Sst1006Settings::modify(',
+            'db_escape_string(' => 'Sst1006Settings::escape(',
+            'findtekst(' => 'Sst1006Settings::text(',
+        ));
     }
 
     /** The source between two code anchors, the first searched from $after on. */
@@ -179,7 +198,7 @@ final class EasyUblCompanyUpdateTest extends TestCase
                 'payment' => array('bankAccount' => '1234-0012345678'));
             $response = array('hasEndpointPeppol' => false, 'id' => 'c-1', 'defaultContact' => array('email' => 'bogholder@testfirma.example'));
             $result = (function () use ($branch, $db, $ch, $httpCode, $data, $response) {
-                return eval($branch);
+                return eval(self::refusalNames($branch));
             })();
         } finally {
             chdir((string)$cwd);
@@ -239,7 +258,7 @@ final class EasyUblCompanyUpdateTest extends TestCase
             $db = 'sst865';
             $ch = curl_init();
             $result = (function () use ($branch, $db, $ch, $httpCode, $data, $response) {
-                return eval($branch);
+                return eval(self::refusalNames($branch));
             })();
         } finally {
             chdir((string)$cwd);
@@ -483,7 +502,7 @@ final class EasyUblCompanyUpdateTest extends TestCase
         $branch = $this->lift(
             'function updateCompany()',
             '$timestamp = date("Y-m-d-H-i-s");',
-            '    // Getting the company id from the database'
+            '    /**' . "\n" . '     * The stored refusal of the company update'
         );
         $branch = substr($branch, 0, (int)strrpos($branch, '}')); # up to the end of updateCompany()
         $this->tempDir();
@@ -499,7 +518,7 @@ final class EasyUblCompanyUpdateTest extends TestCase
                 'defaultContact' => array('email' => 'bogholder@testfirma.example', 'sms' => '+4512345678'),
                 'payment' => array('bankAccount' => '1234-0012345678'), 'note' => 'ring +4512345678');
             $result = (function () use ($branch, $db, $ch, $httpCode, $data, $response, $companyId) {
-                return eval($branch);
+                return eval(self::refusalNames($branch));
             })();
         } finally {
             chdir((string)$cwd);
@@ -516,5 +535,124 @@ final class EasyUblCompanyUpdateTest extends TestCase
         self::assertStringNotContainsString('4512345678', $log);
         self::assertStringNotContainsString('1234-0012345678', $log);
         self::assertSame(array(), glob($this->dir . '/temp/sst865/Update-company-error-*.json') ?: array());
+    }
+
+    /** Runs updateCompany() from $timestamp to its end (both outcomes) in the temp dir; returns the result. */
+    private function runWholeUpdate(int $httpCode, array $response): array
+    {
+        $branch = $this->lift('function updateCompany()', '$timestamp = date("Y-m-d-H-i-s");', '    /**' . "\n" . '     * The stored refusal of the company update');
+        $branch = substr($branch, 0, (int)strrpos($branch, '}'));
+        if ($this->dir === '') {
+            $this->tempDir();
+        }
+        $cwd = getcwd();
+        chdir($this->dir . '/work');
+        try {
+            $db = 'sst865';
+            $ch = curl_init();
+            $data = self::DATA;
+            $companyId = 'c1d2e3f4-0000-4000-8000-000000000001';
+            return (function () use ($branch, $db, $ch, $httpCode, $data, $response, $companyId) {
+                return eval(self::refusalNames($branch));
+            })();
+        } finally {
+            chdir((string)$cwd);
+        }
+    }
+
+    private function errorFiles(): int
+    {
+        return count(glob($this->dir . '/temp/sst865/Update-company-error-*.json') ?: array());
+    }
+
+    public function testARepeatedRefusalIsStoredOnceAndWritesNoNewFile(): void
+    {
+        $refusal = array('hasEndpointPeppol' => false, 'id' => 'c1d2e3f4-0000-4000-8000-000000000001');
+
+        $this->runWholeUpdate(200, $refusal);
+        $first = sst1006RefusalGet();
+        $this->runWholeUpdate(200, $refusal);
+        $this->runWholeUpdate(200, $refusal);
+
+        self::assertNotNull($first, 'the refusal is stored on the regnskab');
+        self::assertSame(1, $this->errorFiles(), 'three sends with the same refusal write one file');
+        self::assertSame($first['since'], sst1006RefusalGet()['since'], 'since stays at the first refusal');
+
+        sleep(1); # the log file is named by the second
+        $this->runWholeUpdate(200, $refusal + array('title' => 'Endpoint registered with another provider'));
+        self::assertSame(2, $this->errorFiles(), 'a different answer is logged again');
+    }
+
+    public function testTheNoticeShowsWhileRefusedAndGoesWhenAccepted(): void
+    {
+        self::assertSame('', sst1006RefusalNotice(1), 'no notice without a refusal');
+
+        $refused = $this->runWholeUpdate(200, array('hasEndpointPeppol' => false));
+        $notice = sst1006RefusalNotice(1);
+
+        self::assertFalse($refused['success']);
+        self::assertStringContainsString('alert-warning', $notice);
+        self::assertStringContainsString('EasyUBL afviste senest ' . sst1006RefusalGet()['last'], $notice, 'the text 8520 with the time filled in');
+        self::assertStringNotContainsString('<variable>', $notice);
+
+        $accepted = $this->runWholeUpdate(200, array('hasEndpointPeppol' => true, 'id' => 'c1d2e3f4-0000-4000-8000-000000000001'));
+
+        self::assertTrue($accepted['success'], 'updateCompany() succeeds, so getInvoicesOrder() sets updatedCompany as before');
+        self::assertNull(sst1006RefusalGet(), 'the stored refusal is removed');
+        self::assertSame('', sst1006RefusalNotice(1), 'and the notice is gone');
+    }
+
+    public function testOtherFailuresDoNotStoreARefusal(): void
+    {
+        $this->runWholeUpdate(500, array('title' => 'Server error'));
+
+        self::assertNull(sst1006RefusalGet(), 'only hasEndpointPeppol false is a refusal');
+        self::assertSame(1, $this->errorFiles(), 'the failure is logged as before');
+    }
+
+    public function testPeppolPhpShowsTheNotice(): void
+    {
+        $page = (string)file_get_contents(__DIR__ . '/../../../debitor/peppol.php');
+
+        self::assertMatchesRegularExpression('/<div class="container">\s*<\?php echo easyUblRefusalNotice\(\$sprog_id \?\? 1\);/', $page);
+    }
+}
+
+/** In-memory settings row easyUBL/updateCompanyRefused and findtekst() for the SST-1006 helpers. */
+final class Sst1006Settings
+{
+    public static ?string $value = null;
+
+    public static function select(string $sql, string $where): string
+    {
+        return $sql;
+    }
+
+    /** @return array{var_value: string}|false */
+    public static function fetch(string $sql)
+    {
+        return self::$value === null ? false : array('var_value' => self::$value);
+    }
+
+    public static function modify(string $sql, string $where): bool
+    {
+        if (str_starts_with($sql, 'DELETE FROM settings WHERE var_name = \'updateCompanyRefused\'')) {
+            self::$value = null;
+        } elseif (preg_match("/^INSERT INTO settings \(var_name, var_grp, var_value\) VALUES \('updateCompanyRefused', 'easyUBL', '(.*)'\)$/s", $sql, $m)) {
+            self::$value = str_replace("''", "'", $m[1]);
+        } else {
+            throw new RuntimeException("unexpected SQL: $sql");
+        }
+        return true;
+    }
+
+    public static function escape(string $text): string
+    {
+        return str_replace("'", "''", $text);
+    }
+
+    public static function text(string $idAndDefault, $sprogId): string
+    {
+        return substr($idAndDefault, (int)strpos($idAndDefault, '|') + 1);
     }
 }
