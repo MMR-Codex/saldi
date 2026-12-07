@@ -225,6 +225,7 @@
 //                 The card's Ekstrafelt 2 and 4 (or the empty value when their labels differ from Ordrefelt 2 and 4) are no longer copied over them. This replaces the 20261130 sign change of the copied fields (Saul).
 // 20261207 CL/MMR SST-1066 An invoiced order shows its delivery address without the delivery-address dropdown, which never worked there (JavaScript error daFillDeliveryNtr is not defined) and could only have cleared the address of a locked order.
 //                 The clear_delivery request no longer empties the delivery address of an invoiced order (status 3 or higher).
+//                 The delivery company name on an invoiced order is HTML-escaped, so a name such as «A <b> & C» shows as typed (Codex).
 @session_start();
 $s_id = session_id();
 
@@ -4598,7 +4599,7 @@ function ordreside($id, $regnskab)
 			print "<tr class='tableTexting'><td><b>" . findtekst('554|Leveringsadresse', $sprog_id) . "</b><br />&nbsp;</td><td align=\"center\">$jobkort $debitorkort</td></tr>\n";
 			print "<tr><td colspan=\"2\"><b><hr></b></tr>\n";
 			// An invoiced order is locked: the delivery address is shown, not chosen (SST-1066).
-			print "<tr class='tableTexting2'><td><b>$txt28</b></td><td colspan=\"2\">$lev_navn</td></tr>\n";
+			print "<tr class='tableTexting2'><td><b>$txt28</b></td><td colspan=\"2\">" . htmlspecialchars((string) $lev_navn, ENT_QUOTES, $charset) . "</td></tr>\n";
 			print "<tr class='tableTexting'><td valign = 'top'><b>$txt140</b></td><td colspan=\"2\">$lev_addr1</td></tr>\n";
 			print "<tr class='tableTexting2'><td></td><td colspan=\"2\">$lev_addr2</td></tr>\n";
 			print "<tr class='tableTexting'><td><b>$txt666</b></td><td>$lev_postnr $lev_bynavn</td></tr>\n";
