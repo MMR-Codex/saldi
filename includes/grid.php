@@ -43,6 +43,8 @@ Regards:) 20260220 LOE
 //                Only displayed texts are decoded, including the placeholders of a column added since the setup.
 // 20261125 CDX/NTR Escape all text and dropdown cell values with the shared grid text helper before rendering.
 // 20261126 CDX/NTR Pass the database encoding when preparing text and search highlighting.
+// 20261207 CL/MMR SST-1064 A column search term with æ, ø or å is shown in its search field on a LATIN9 regnskab.
+//                 The term is escaped in the database encoding, and the search setup is stored as UTF-8 JSON.
 ######################### >>>>>>>EndNotice<<<<<<<<<<<<##############################
 include_once(__DIR__ . '/grid/text.php');
 
@@ -346,11 +348,12 @@ function create_datagrid($id, $grid_data) {
     }
 
     // Process search input
-    $search_setup = decode_grid_json_array($search_setup, array());
+    $dbEncoding = $GLOBALS['db_encode'] ?? 'UTF8';
+    $search_setup = grid_search_from_json($search_setup, $dbEncoding);
     $s3 = if_isset($_GET, NULL,"search"); // prevent excessive error logs
     $s4 = if_isset($s3, NULL, $id);
     $searchTerms = if_isset($s4, $search_setup);
-    $search_json  = db_escape_string(json_encode($searchTerms));
+    $search_json  = db_escape_string(grid_search_json($searchTerms, $dbEncoding));
     // Log the value of $s3
 
 
@@ -378,7 +381,7 @@ function create_datagrid($id, $grid_data) {
   
     // Check if search has actually changed (not just submitted)
     // Decode stored search for proper comparison
-    $stored_search_array = json_decode(if_isset($r, '{}', 'search_setup'), true);
+    $stored_search_array = grid_search_from_json(if_isset($r, '{}', 'search_setup'), $dbEncoding);
     if (!is_array($stored_search_array)) {
         $stored_search_array = array();
     }
@@ -556,6 +559,60 @@ function decode_grid_json_array($json, $fallback = array()) {
     return is_array($decoded) ? $decoded : $fallback;
 }
 
+/**
+ * SST-1064: encodes a grid's search terms for datatables.search_setup.
+ *
+ * json_encode() only accepts UTF-8. On a LATIN9 regnskab the terms arrive in the database encoding,
+ * so a term such as "Æble" made json_encode() return false and the search setup was saved empty.
+ *
+ * @param mixed $searchTerms The terms keyed by field, in the database encoding.
+ * @param string $dbEncoding Database encoding, UTF8 or LATIN9.
+ * @return string JSON text, or an empty string when the terms cannot be encoded.
+ */
+function grid_search_json($searchTerms, $dbEncoding = 'UTF8') {
+    if ($dbEncoding !== 'UTF8') {
+        $searchTerms = grid_search_convert($searchTerms, 'UTF-8', 'ISO-8859-15');
+    }
+    return (string) json_encode($searchTerms);
+}
+
+/**
+ * SST-1064: decodes a stored search setup into the database encoding, the counterpart of grid_search_json().
+ *
+ * @param mixed $json The stored search_setup JSON, or an already decoded array.
+ * @param string $dbEncoding Database encoding, UTF8 or LATIN9.
+ * @return array The terms keyed by field, or an empty array when nothing usable is stored.
+ */
+function grid_search_from_json($json, $dbEncoding = 'UTF8') {
+    $searchTerms = decode_grid_json_array($json, array());
+    if ($dbEncoding !== 'UTF8') {
+        $searchTerms = grid_search_convert($searchTerms, 'ISO-8859-15', 'UTF-8');
+    }
+    return $searchTerms;
+}
+
+/**
+ * SST-1064: converts the search terms, not their keys, between encodings.
+ *
+ * The keys are field names from the code, such as "leverandør", and keep the bytes the input's name has.
+ *
+ * @param mixed $searchTerms A term, or terms keyed by field.
+ * @param string $to Target encoding.
+ * @param string $from Source encoding.
+ * @return mixed The same shape with every string term converted.
+ */
+function grid_search_convert($searchTerms, $to, $from) {
+    if (is_string($searchTerms)) {
+        return mb_convert_encoding($searchTerms, $to, $from);
+    }
+    if (is_array($searchTerms)) {
+        foreach ($searchTerms as $field => $term) {
+            $searchTerms[$field] = grid_search_convert($term, $to, $from);
+        }
+    }
+    return $searchTerms;
+}
+
 
 /**
  * Fetches or initializes the grid setup for a specific table and user.
@@ -614,7 +671,7 @@ function fetch_grid_setup($id, $columns_filtered, $search_setup, $filters) {
         // updateCheckedValues(); storing the definitions here left the declared
         // defaults unreadable on the first page view.
         $filters_json = '{}';
-        $search_json  = db_escape_string(json_encode($search_setup));
+        $search_json  = db_escape_string(grid_search_json($search_setup, $GLOBALS['db_encode'] ?? 'UTF8'));
 
         // Insert the new grid setup into the database
         db_modify("INSERT INTO datatables (user_id, column_setup, search_setup, filter_setup, tabel_id) 
@@ -1436,7 +1493,9 @@ function render_table_headers($columns, $searchTerms, $totalWidth, $id, $metaCol
             // The search term comes straight from $_GET['search'][$id][field] and is also persisted
             // to datatables.search_setup, so an unescaped value is reflected AND stored. Escaped
             // with ENT_QUOTES because the attribute is single-quoted.
-            $searchAttr = htmlspecialchars((string) $columnSearchTerm, ENT_QUOTES, 'UTF-8');
+            // SST-1064: escaped in the database encoding. On a LATIN9 regnskab the term is not UTF-8,
+            // and htmlspecialchars(..., 'UTF-8') returned '' for a term with æ, ø or å.
+            $searchAttr = grid_text_html((string) $columnSearchTerm, '', $GLOBALS['db_encode'] ?? 'UTF8');
             echo "<input class='inputbox' style='text-align: " . grid_align($column['align']) . "' type='text' name='search[$id][{$column['field']}]' value='$searchAttr' placeholder=''>";
         }
         echo "</th>";
