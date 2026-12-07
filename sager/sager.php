@@ -58,6 +58,7 @@
 // 20261207 CL/MMR SST-1043 The case list and the copy-quote case list are paged in the database, so every page can be reached and the counter shows the real number of cases.
 //                 «Vælg antal viste linjer» now sets the number of cases per page (default 50), and the sort order is checked against the sortable columns.
 //                 The advanced-search values are escaped before they go into the query.
+//                 The copy-quote list keeps the quote, case, customer account and status filter in its links and in the page-size form.
 
 @session_start();	# Skal angives oeverst i filen??!!
 $s_id=session_id();
@@ -735,7 +736,7 @@ function sagsliste() {
 	$r=db_fetch_array(db_select("select count(*) as antal from sager $where",__FILE__ . " linje " . __LINE__));
 	$antal_sager_ialt=(int)$r['antal'];
 	$sideinfo=sager_side($antal_sager_ialt, $side, $pr_side);
-	
+
 	$x=0;
 	$q=db_select("select * from sager $where order by $sqlsort, id desc $sideinfo[sql]",__FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($q)) {
@@ -937,7 +938,7 @@ function sagsliste() {
 				</form>\n";
 			}
 			print "
-			<form name=\"sagliste\" action=\"sager.php?funktion=sagsliste\" method=\"post\">
+			<form name=\"sagliste\" action=\"sager.php?funktion=sagsliste".(($vis)?"&amp;vis=".urlencode($vis):"")."\" method=\"post\">
 				<div style=\"height:25px;padding:10px 12px 0 12px;#background-color:#f2f2f2;\">
 					<span style=\"float:left;width:260px;\"><a href=\"sager.php?funktion=sagsliste&amp;unsetsort=unset\" class=\"button gray small\">".findtekst('2796|Slet sortering', $sprog_id)."</a></span>\n";
 					($antal_sager_ialt<=50 && !$sag_limit)?$display="display:none;":$display=NULL;
@@ -3576,8 +3577,11 @@ function kopi_ordre() {
 	global $sprog_id;
 
 	//$konto_id=$_GET['konto_id'];
-	$id=$_GET['sag_id'];
-	$ordre_id=$_GET['ordre_id'];
+	$id=ifset($_GET, 'sag_id');
+	$ordre_id=ifset($_GET, 'ordre_id');
+	$ordre_konto_id=(int)ifset($_GET, 'konto_id', 0);
+	// The quote context (case, quote and customer account) that the list's own links carry, so the breadcrumb keeps it.
+	$kopi_kontekst="returside=ordre&amp;sag_id=".(int)$id."&amp;ordre_id=".(int)$ordre_id."&amp;konto_id=$ordre_konto_id";
 
 
 	//echo "konto_id: $konto_id<br>";
@@ -3667,7 +3671,7 @@ function kopi_ordre() {
 	$r=db_fetch_array(db_select("select count(*) as antal from sager $where",__FILE__ . " linje " . __LINE__));
 	$antal_sager_ialt=(int)$r['antal'];
 	$sideinfo=sager_side($antal_sager_ialt, $side, $pr_side);
-	
+
 	$x=0;
 	$qtxt = "select * from sager $where order by $sqlsort, id desc $sideinfo[sql]";
 	$q=db_select($qtxt,__FILE__ . " linje " . __LINE__);
@@ -3727,9 +3731,9 @@ function kopi_ordre() {
 				</tbody>
 			</table>
 			</form>
-			<form name=\"sagliste\" action=\"sager.php?funktion=kopi_ordre&amp;returside=ordre&amp;sag_id=".(int)$id."&amp;ordre_id=".(int)$ordre_id."\" method=\"post\">
+			<form name=\"sagliste\" action=\"sager.php?funktion=kopi_ordre&amp;$kopi_kontekst".(($vis)?"&amp;vis=".urlencode($vis):"")."\" method=\"post\">
 				<div style=\"height:25px;padding:10px 12px 0 12px;#background-color:#f2f2f2;\">
-					<span style=\"float:left;width:260px;\"><a href=\"sager.php?funktion=kopi_ordre&amp;unsetsort=unset&amp;returside=ordre&amp;sag_id=$id&amp;ordre_id=$ordre_id\" class=\"button gray small\">".findtekst('2796|Slet sortering', $sprog_id)."</a></span>
+					<span style=\"float:left;width:260px;\"><a href=\"sager.php?funktion=kopi_ordre&amp;unsetsort=unset&amp;$kopi_kontekst\" class=\"button gray small\">".findtekst('2796|Slet sortering', $sprog_id)."</a></span>
 					<span style=\"#text-align:center;\"><h3><i><b>".findtekst('2900|Vælg sag som tilbud skal kopieres til', $sprog_id)."!</b></i></h3></span>\n";
 					($antal_sager_ialt<=50 && !$kopi_ordre_limit)?$display="display:none;":$display=NULL;
 					print "
@@ -3751,7 +3755,7 @@ function kopi_ordre() {
 			</form>
 		</div><!-- end of contentsoeg -->\n";
 		// The list is paged in the database, so it does not use the pajinate container (#paging_container).
-		$sidenav=sager_sidenavigation($sideinfo, $antal_sager_ialt, $antal_sager, "sager.php?funktion=kopi_ordre&amp;returside=ordre&amp;sag_id=".(int)$id."&amp;ordre_id=".(int)$ordre_id.(($vis)?"&amp;vis=".urlencode($vis):"")."&amp;side=");
+		$sidenav=sager_sidenavigation($sideinfo, $antal_sager_ialt, $antal_sager, "sager.php?funktion=kopi_ordre&amp;$kopi_kontekst".(($vis)?"&amp;vis=".urlencode($vis):"")."&amp;side=");
 		($sidenav['nav'])?$abortlist=NULL:$abortlist="abort_small_list";
 		print "<div id=\"sagsliste_sider\">
 			<div class=\"info_text\">$sidenav[info]</div>
@@ -3760,11 +3764,11 @@ function kopi_ordre() {
 		print "<div class=\"contentkundehead\">
 			<ul id=\"sort\">
 					<li>
-							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=sagsnr&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[0]&amp;returside=ordre&amp;sag_id=$id&amp;ordre_id=$ordre_id\" class=\"felt01 $sortstyle[0]\" style=\"width:65px\">".findtekst('2819|Sagsnr.', $sprog_id)."</a>
-							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=firmanavn&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[1]&amp;returside=ordre&amp;sag_id=$id&amp;ordre_id=$ordre_id\" class=\"felt02 $sortstyle[1]\" style=\"width:205px\">".findtekst('35|Kunde', $sprog_id)."</a>
-							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=udf_addr1&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[2]&amp;returside=ordre&amp;sag_id=$id&amp;ordre_id=$ordre_id\" class=\"felt03 $sortstyle[2]\" style=\"width:315px\">".findtekst('2820|Opstillingsadresse', $sprog_id)."</a>
-							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=ref&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[3]&amp;returside=ordre&amp;sag_id=$id&amp;ordre_id=$ordre_id\" class=\"felt04 $sortstyle[3]\" style=\"width:145px\">".findtekst('2793|Ansvarlig', $sprog_id)."</a>
-							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=status&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[4]&amp;returside=ordre&amp;sag_id=$id&amp;ordre_id=$ordre_id\" class=\"felt05 $sortstyle[4]\" style=\"width:75px;$retstatusstyle\">".findtekst('494|Status', $sprog_id)."</a>
+							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=sagsnr&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[0]&amp;$kopi_kontekst\" class=\"felt01 $sortstyle[0]\" style=\"width:65px\">".findtekst('2819|Sagsnr.', $sprog_id)."</a>
+							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=firmanavn&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[1]&amp;$kopi_kontekst\" class=\"felt02 $sortstyle[1]\" style=\"width:205px\">".findtekst('35|Kunde', $sprog_id)."</a>
+							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=udf_addr1&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[2]&amp;$kopi_kontekst\" class=\"felt03 $sortstyle[2]\" style=\"width:315px\">".findtekst('2820|Opstillingsadresse', $sprog_id)."</a>
+							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=ref&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[3]&amp;$kopi_kontekst\" class=\"felt04 $sortstyle[3]\" style=\"width:145px\">".findtekst('2793|Ansvarlig', $sprog_id)."</a>
+							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=status&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[4]&amp;$kopi_kontekst\" class=\"felt05 $sortstyle[4]\" style=\"width:75px;$retstatusstyle\">".findtekst('494|Status', $sprog_id)."</a>
 					</li>
 			</ul>
 		</div><!-- end of contentkundehead -->
