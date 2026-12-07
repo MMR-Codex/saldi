@@ -105,9 +105,12 @@
                 picker.updateView();
             }
         });
-        picker.container.on('mousedown.saldiTypedRange', '.drp-calendar td, .ranges li', function () {
-            typed = false;
-        });
+        // Capture phase: the picker redraws the calendar on mousedown, so the clicked day is gone before a bubbling handler sees it.
+        picker.container[0].addEventListener('mousedown', function (event) {
+            if (event.target.closest('.drp-calendar td, .ranges li')) {
+                typed = false;
+            }
+        }, true);
 
         return {
             typedEmpty: function () {
