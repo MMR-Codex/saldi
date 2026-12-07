@@ -142,8 +142,8 @@
 //                A private card's first and last name are filled in from its name before the hash, and only while both are still empty.
 //                They are stored as plain text, so the first view and Gem no longer turn æøå into HTML entities (debitorkortFillPrivateNames()).
 //                A refused save keeps the card's way back (returside, ordre_id, fokus); split_navn() starts from an empty first name.
-// 20261207 CL/MMR SST-1030 A date or range typed in Fakturaoversigt's date picker (01012026:17112026) + «Søg» searches the whole range
-//                  instead of the first day only (javascript/dateRangeTyped.js). An emptied field + «Søg» removes the filter.
+// 20261207 CL/MMR SST-1030 A date or range typed in Fakturaoversigt's date picker (01012026:17112026) + «Søg» searches the whole range instead of the first day only (javascript/dateRangeTyped.js).
+//                 An emptied field + «Søg» removes the filter.
 @session_start();
 $s_id = session_id();
 

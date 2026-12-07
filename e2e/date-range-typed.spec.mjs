@@ -2,7 +2,7 @@
 import { test, expect } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 
-const asset = (path) => fileURLToPath(new URL(`../../${path}`, import.meta.url));
+const asset = (path) => fileURLToPath(new URL(`../${path}`, import.meta.url));
 
 /**
  * An isolated page with the order list's picker setup and an active filter (15-03-2026): autoUpdateInput off, ' : ' separator, the 'Clear' range, and an

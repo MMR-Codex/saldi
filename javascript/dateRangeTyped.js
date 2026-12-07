@@ -1,8 +1,7 @@
 // --- javascript/dateRangeTyped.js --- ver 5.1.1 --- 2026-12-07 ---
 // Copyright (c) 2026 Danosoft ApS
 // 20261207 CL/MMR SST-1030 Created: a date range typed in the order list's date picker is read the way the server reads it.
-//                 The picker only understands "dd-mm-yyyy : dd-mm-yyyy" and turned 01012026:17112026 into one day, so «Søg» searched one day
-//                 while Enter (which sends the text to includes/orderFuncIncludes/dateRangeSearch.php) searched the whole range.
+//                 The picker only understands "dd-mm-yyyy : dd-mm-yyyy" and turned 01012026:17112026 into one day, so «Søg» searched one day while Enter (which sends the text to includes/orderFuncIncludes/dateRangeSearch.php) searched the whole range.
 //                 An emptied field + «Søg» removes the filter, as Enter does.
 (function () {
     'use strict';

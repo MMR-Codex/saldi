@@ -79,9 +79,8 @@
 // 20261001 SS Settings insert skipped when a parallel request already added the key (unique index on settings).
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261125 CDX/NTR Use the grid's escaped text and highlighting instead of escaping again in individual renderers.
-// 20261207 CL/MMR SST-1030 A date or range typed in a date column's picker (01012026:17112026, 01-01-2026:17-11-2026) + «Søg»
-//                  searches what the field says, as Enter does; it searched only the first day (javascript/dateRangeTyped.js).
-//                  An emptied field + «Søg» removes the filter.
+// 20261207 CL/MMR SST-1030 A date or range typed in a date column's picker (01012026:17112026, 01-01-2026:17-11-2026) + «Søg» searches what the field says, as Enter does; it searched only the first day (javascript/dateRangeTyped.js).
+//                 An emptied field + «Søg» removes the filter.
 @session_start();
 $s_id = session_id();
 
