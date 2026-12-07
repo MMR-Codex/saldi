@@ -57,6 +57,7 @@
 // 20261104 CL/MMR SD-799 The datepicker clear-button text is passed to the script as UTF-8.
 // 20261207 CL/MMR SST-1043 The case list and the copy-quote case list are paged in the database, so every page can be reached and the counter shows the real number of cases.
 //                 «Vælg antal viste linjer» now sets the number of cases per page (default 50), and the sort order is checked against the sortable columns.
+//                 The advanced-search values are escaped before they go into the query.
 
 @session_start();	# Skal angives oeverst i filen??!!
 $s_id=session_id();
@@ -541,27 +542,27 @@ function sagsliste() {
 	global $brugernavn;
 	global $sprog_id;
 	
-	$notat_id=if_isset($_GET['notat_id']);
+	$notat_id=ifset($_GET, 'notat_id');
 	$retstatus=$_SESSION['retstatus'];
 	//$asoeg=$_SESSION['avanceretsoeg'];
 	
 	$sortstyle=array();
-	$nysortstyle=if_isset($_GET['nysortstyle']);
+	$nysortstyle=ifset($_GET, 'nysortstyle');
 	$sortarray=array('sagsnr','firmanavn','udf_addr1','ref','status');
-	$vis=if_isset($_GET['vis']);
-	$sort=if_isset($_GET['sort']);
-	$nysort=if_isset($_GET['nysort']);
-	$unsetsort=if_isset($_GET['unsetsort']);
+	$vis=ifset($_GET, 'vis');
+	$sort=ifset($_GET, 'sort');
+	$nysort=ifset($_GET, 'nysort');
+	$unsetsort=ifset($_GET, 'unsetsort');
 	$side=(int)ifset($_GET, 'side', 1);
-	$sag_limit=if_isset($_POST['sag_limit']);
-	$asoeg=if_isset($_GET['asoeg']);
-	$ss_sagsagsnr=if_isset($_POST['ss_sagsagsnr']);
-	$ss_sagfirmanavn=if_isset($_POST['ss_sagfirmanavn']);
-	$ss_sagadresse=if_isset($_POST['ss_sagadresse']);
-	$ss_sagpostnr=if_isset($_POST['ss_sagpostnr']);
-	$ss_sagby=if_isset($_POST['ss_sagby']);
-	$ss_ansvarlig=if_isset($_POST['ss_ansvarlig']);
-	$ss_status=if_isset($_POST['ss_status']);
+	$sag_limit=ifset($_POST, 'sag_limit');
+	$asoeg=ifset($_GET, 'asoeg');
+	$ss_sagsagsnr=ifset($_POST, 'ss_sagsagsnr');
+	$ss_sagfirmanavn=ifset($_POST, 'ss_sagfirmanavn');
+	$ss_sagadresse=ifset($_POST, 'ss_sagadresse');
+	$ss_sagpostnr=ifset($_POST, 'ss_sagpostnr');
+	$ss_sagby=ifset($_POST, 'ss_sagby');
+	$ss_ansvarlig=ifset($_POST, 'ss_ansvarlig');
+	$ss_status=ifset($_POST, 'ss_status');
 	
 	if ($vis=='beregningL') $beregningL=$vis;
 	elseif ($vis=='tilbudL') $tilbudL=$vis;
@@ -609,12 +610,12 @@ function sagsliste() {
 	*/
 	if ($nysort && $nysort==$sort) {
 		$sort=$nysort."%20desc";
-			foreach ($sortarray as $key => $val){
+		foreach ($sortarray as $key => $val){
 			($nysortstyle==$sortarray[$key])?$sortstyle[$key]="desc":$sortstyle[$key]="";
 		}
 	}else{ 
 		$sort=$nysort;
-			foreach ($sortarray as $key => $val){
+		foreach ($sortarray as $key => $val){
 			($nysortstyle==$sortarray[$key])?$sortstyle[$key]="asc":$sortstyle[$key]="";
 		}
 	}
@@ -705,27 +706,27 @@ function sagsliste() {
 	
 	// Her indsættes $where til avanceret søg
 	if ($asoeg=='on') {
-		if ($ss_sagsagsnr) $where.= " and sagsnr::text LIKE '$ss_sagsagsnr%'";
-		if ($ss_sagfirmanavn) $where.= " and firmanavn = '$ss_sagfirmanavn'";
+		if ($ss_sagsagsnr) $where.= " and sagsnr::text LIKE '".db_escape_string($ss_sagsagsnr)."%'";
+		if ($ss_sagfirmanavn) $where.= " and firmanavn = '".db_escape_string($ss_sagfirmanavn)."'";
 		if ($ss_sagadresse) {
 			if (preg_match('/[A-Za-z]\s/', $ss_sagadresse) && preg_match('/[0-9]/', $ss_sagadresse)) {
 				//echo 'Contains at least one letter and one number<br>';
 				$result = preg_split('/(?<=[A-Za-z])\s+(?=\d)/', "$ss_sagadresse"); // '#(?<=\d)(?=[a-z])#i' , '/(?<=\d)\s+(?=\d)/' , '/[\s,]+/'
-				$letter = $result[0];
-				$number = $result[1];
+				$letter = db_escape_string($result[0]);
+				$number = db_escape_string(ifset($result, 1, ''));
 				$where.= " and udf_addr1 ILIKE '%$letter%' and udf_addr1 ILIKE '%$number%'";
 			} else {
 				//echo 'Contains only letter or number';
-				$where.= " and udf_addr1 ILIKE '%$ss_sagadresse%'";
+				$where.= " and udf_addr1 ILIKE '%".db_escape_string($ss_sagadresse)."%'";
 			}
 		}
-		if ($ss_sagpostnr) $where.= " and udf_postnr = '$ss_sagpostnr'"; 
+		if ($ss_sagpostnr) $where.= " and udf_postnr = '".db_escape_string($ss_sagpostnr)."'";
 		if ($ss_sagby) {
-			$tmp = $ss_sagby.chr(46);
-			$where.= " and (udf_bynavn ILIKE '$ss_sagby' OR udf_bynavn ILIKE '$tmp')"; 
+			$tmp = db_escape_string($ss_sagby.chr(46));
+			$where.= " and (udf_bynavn ILIKE '".db_escape_string($ss_sagby)."' OR udf_bynavn ILIKE '$tmp')";
 		}
-		if ($ss_ansvarlig) $where.= " and ref = '$ss_ansvarlig'";
-		if ($ss_status) $where.= " and status = '$ss_status'";
+		if ($ss_ansvarlig) $where.= " and ref = '".db_escape_string($ss_ansvarlig)."'";
+		if ($ss_status) $where.= " and status = '".db_escape_string($ss_status)."'";
 	}
 	$where=trim($where);
 	if (substr($where,0,3)=='and') $where=" where ".substr($where,4);
@@ -3585,23 +3586,23 @@ function kopi_ordre() {
 
 	
 	$sortstyle=array();
-	$nysortstyle=if_isset($_GET['nysortstyle']);
+	$nysortstyle=ifset($_GET, 'nysortstyle');
 	$sortarray=array('sagsnr','firmanavn','udf_addr1','ref','status');
-	$vis=if_isset($_GET['vis']);
-	$sort=if_isset($_GET['sort']);
-	$nysort=if_isset($_GET['nysort']);
-	$unsetsort=if_isset($_GET['unsetsort']);
+	$vis=ifset($_GET, 'vis');
+	$sort=ifset($_GET, 'sort');
+	$nysort=ifset($_GET, 'nysort');
+	$unsetsort=ifset($_GET, 'unsetsort');
 	$side=(int)ifset($_GET, 'side', 1);
-	$kopi_ordre_limit=if_isset($_POST['kopi_ordre_limit']);
+	$kopi_ordre_limit=ifset($_POST, 'kopi_ordre_limit');
 	
 	if ($nysort && $nysort==$sort) {
 		$sort=$nysort."%20desc";
-			foreach ($sortarray as $key => $val){
+		foreach ($sortarray as $key => $val){
 			($nysortstyle==$sortarray[$key])?$sortstyle[$key]="desc":$sortstyle[$key]="";
 		}
 	}else{ 
 		$sort=$nysort;
-			foreach ($sortarray as $key => $val){
+		foreach ($sortarray as $key => $val){
 			($nysortstyle==$sortarray[$key])?$sortstyle[$key]="asc":$sortstyle[$key]="";
 		}
 	}
