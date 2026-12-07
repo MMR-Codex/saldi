@@ -187,6 +187,7 @@
 // 20261124 LOE SST-967 The library rows keep master's orderTextLookupHtml(); this branch's refusal for an admitted page stays in front of it.
 // 20261125 CL/SS MB-49 bogfor_nu(): which payment is a card comes from pos_payment_is_card(), so cash under its Swiss name ('Cash', 'Cash on amount') and a pending terminal row ('!') are not refused.
 // 20261207 CL/MMR SST-1067 tekstopslag(): the edit-text link shows a pencil icon (ikoner/rename.png) instead of an empty 0x0 span, and its HTML nests correctly.
+//                 The footer includes use __DIR__.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -5017,9 +5018,9 @@ function tekstopslag($sort, $id)
 	print "</html>\n";
 
 	if ($menu == 'T') {
-		include_once '../includes/topmenu/footer.php';
+		include_once __DIR__ . '/topmenu/footer.php';
 	} else {
-		include_once '../includes/oldDesign/footer.php';
+		include_once __DIR__ . '/oldDesign/footer.php';
 	}
 
 	exit;
