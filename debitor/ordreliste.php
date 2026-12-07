@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordreliste.php -----ver 5.1.1 ----2026-11-25--------------
+// --- debitor/ordreliste.php -----ver 5.1.1 ----2026-12-07--------------
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -79,6 +79,9 @@
 // 20261001 SS Settings insert skipped when a parallel request already added the key (unique index on settings).
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261125 CDX/NTR Use the grid's escaped text and highlighting instead of escaping again in individual renderers.
+// 20261207 CL/MMR SST-1030 A date or range typed in a date column's picker (01012026:17112026, 01-01-2026:17-11-2026) + «Søg»
+//                  searches what the field says, as Enter does; it searched only the first day (javascript/dateRangeTyped.js).
+//                  An emptied field + «Søg» removes the filter.
 @session_start();
 $s_id = session_id();
 
@@ -261,6 +264,7 @@ if (file_exists("../temp/$db/ordrlst$bruger_id.txt")) unlink("../temp/$db/ordrls
 print "<script LANGUAGE=\"JavaScript\" SRC=\"../javascript/jquery-3.6.4.min.js\"></script>";
 print "<script LANGUAGE=\"JavaScript\" SRC=\"../javascript/moment.min.js\"></script>";
 print "<script LANGUAGE=\"JavaScript\" SRC=\"../javascript/daterangepicker.min.js\" defer></script>";
+print "<script LANGUAGE=\"JavaScript\" SRC=\"../javascript/dateRangeTyped.js\" defer></script>";
 print '<link rel="stylesheet" type="text/css" href="../css/daterangepicker.css" />';
 include("../includes/row-hover-style-with-links.js.php");
 include("../includes/order-row-clickable.js.php"); // 20260603 Sawaneh whole order line clickable
@@ -2264,6 +2268,8 @@ document.addEventListener('DOMContentLoaded', function() {
             });
             
             var picker = $(input).data('daterangepicker');
+            // SST-1030: follow a typed date or range, so «Søg» searches what the field says
+            var typedRange = window.saldiDateRange.followTypedDateRange(input, picker);
             
             // Set the chosenLabel AFTER initialization if we have a known range type
             if (savedPreference && chosenLabel !== null && chosenLabel !== undefined && chosenLabel !== 'Clear') {
@@ -2291,6 +2297,11 @@ document.addEventListener('DOMContentLoaded', function() {
             
             // When user clicks "Søg" (Apply) button
             $(input).on('apply.daterangepicker', function(ev, picker) {
+                // SST-1030: a field emptied by typing removes the filter, as Enter does
+                if (typedRange.typedEmpty()) {
+                    picker.chosenLabel = 'Clear';
+                }
+
                 // Handle Clear action - clear input and delete saved preference
                 if (picker.chosenLabel === 'Clear') {
                     $(this).val('');

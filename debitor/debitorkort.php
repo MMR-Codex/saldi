@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-11-12 ---
+// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-07 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -142,6 +142,8 @@
 //                A private card's first and last name are filled in from its name before the hash, and only while both are still empty.
 //                They are stored as plain text, so the first view and Gem no longer turn æøå into HTML entities (debitorkortFillPrivateNames()).
 //                A refused save keeps the card's way back (returside, ordre_id, fokus); split_navn() starts from an empty first name.
+// 20261207 CL/MMR SST-1030 A date or range typed in Fakturaoversigt's date picker (01012026:17112026) + «Søg» searches the whole range
+//                  instead of the first day only (javascript/dateRangeTyped.js). An emptied field + «Søg» removes the filter.
 @session_start();
 $s_id = session_id();
 
@@ -168,6 +170,7 @@ if ($packagingModuleEnabled) ensure_emballage_schema();
 print "<script LANGUAGE=\"JavaScript\" SRC=\"../javascript/jquery-3.6.4.min.js\"></script>";
 print "<script LANGUAGE=\"JavaScript\" SRC=\"../javascript/moment.min.js\"></script>";
 print "<script LANGUAGE=\"JavaScript\" SRC=\"../javascript/daterangepicker.min.js\" defer></script>";
+print "<script LANGUAGE=\"JavaScript\" SRC=\"../javascript/dateRangeTyped.js\" defer></script>";
 print '<link rel="stylesheet" type="text/css" href="../css/daterangepicker.css" />';
 
 $qtxt = "select id from settings where var_name = 'debitorId' and var_grp = 'debitor' and user_id = '$bruger_id'";
@@ -3386,6 +3389,8 @@ document.addEventListener('DOMContentLoaded', function() {
         });
         
         var picker = $(dateInput).data('daterangepicker');
+        // SST-1030: follow a typed date or range, so «Søg» searches what the field says
+        var typedRange = window.saldiDateRange.followTypedDateRange(dateInput, picker);
         
         // Set the chosenLabel AFTER initialization
         if (savedPreference && chosenLabel !== null && chosenLabel !== undefined && chosenLabel !== 'Clear') {
@@ -3406,6 +3411,11 @@ document.addEventListener('DOMContentLoaded', function() {
         
         // When user clicks "Søg" (Apply) button
         $(dateInput).on('apply.daterangepicker', function(ev, picker) {
+            // SST-1030: a field emptied by typing removes the filter, as Enter does
+            if (typedRange.typedEmpty()) {
+                picker.chosenLabel = 'Clear';
+            }
+
             if (picker.chosenLabel === 'Clear') {
                 $(this).val('');
                 
