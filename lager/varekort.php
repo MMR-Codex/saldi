@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-04 ---
+// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-07 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -141,6 +141,9 @@
 // 20261027 CDX/MJ SST-876 Retain master read-only protections while merging SST-876 stock-sync warnings.
 // 20261029 CDX/MJ SST-876 Align the header version with this branch's behavior changes.
 // 20261204 CL/MMR SST-1087 Sets follow their parts after the part's new prices are saved (also parts not marked delvare); a set with an empty vejl. pris gets the sum of its parts' vejl. pris.
+// 20261207 CL/MMR SST-1074 Delete on the item card works in every language.
+//                 The check compared the button's value with the Danish text 'Slet', but the button shows the translated text, so an English or Norwegian user's delete was silently skipped.
+//                 It now reacts to the button being posted, whatever its label.
 ob_start(); //Starts output buffering
 
 @session_start();
@@ -334,7 +337,8 @@ $deleteItem = if_isset($_POST, NULL, 'deleteItem');
 $saveItem = if_isset($_POST, NULL, 'saveItem');
 $submit = if_isset($_POST, NULL, 'submit');
 
-if ($deleteItem == 'Slet') {
+# SST-1074 the button's value is its translated label (Slet/Delete/Slett), so react to the button being posted
+if ($deleteItem !== NULL) {
     $id = (int) if_isset($_POST, NULL, 'id');
     db_modify("delete from varer where id = $id", __FILE__ . " linje " . __LINE__);
     db_modify("delete from shop_varer where saldi_id = $id", __FILE__ . " linje " . __LINE__);
