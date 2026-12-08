@@ -146,6 +146,8 @@
 //                 It now reacts to the button being posted, whatever its label.
 // 20261208 CL/MMR SST-1074 (Codex r1) The delete checks again that nothing uses the item (the rules the card uses to show Delete), so an out-of-date open card cannot delete an item that has since got an order line, a supplier or a stykliste.
 //                 The id lookup in the delete block now uses ifset().
+// 20261208 CL/MMR SST-1074 (Codex r2) One rule, itemMayBeDeleted(), now decides both whether the card shows Delete and whether the delete runs.
+//                 Any stykliste row that refers to the item counts, whatever its samlevare/delvare flags say (SST-1087 treats unflagged parts as parts too), so a delete never leaves a stykliste pointing at a removed item.
 ob_start(); //Starts output buffering
 
 @session_start();
@@ -2224,8 +2226,8 @@ if ($varenr && $samlevare == 'on') {
 }
 if ($id && !$noEdit) {
     $txt1099 = findtekst('1099|Slet', $sprog_id); //Slet
-    $q = db_select("select distinct(id) from ordrelinjer where vare_id = $id", __FILE__ . " linje " . __LINE__);
-    if (!db_fetch_array($q) && $lev_ant < 1 && $ant_be_af < 1 && $ant_indg_i < 1) {
+    # SST-1074 the same rule the delete checks again on the server
+    if (itemMayBeDeleted($id)) {
         print "<td align=center><input style='width:150px;' class='button red medium' type=submit ";
         print "value=\"$txt1099\" name=\"deleteItem\" OnClick=\"return confirm('Slet varenr $varenr ?')\"></td>";
     }
@@ -2355,35 +2357,32 @@ function kategorier($x, $id, $kat_niveau, $kategori_antal, $kat_id, $kategori, $
 } # endfunc kategorier
 
 /**
- * Whether the item card may delete an item: the same rules that decide whether the card shows Delete.
- * An item that no longer exists may be "deleted" (nothing is left to remove).
+ * Whether the item card may delete an item. The card shows Delete only when this is true, and the delete checks it
+ * again, because an open card can be out of date. An item that no longer exists may be "deleted" (nothing is left).
  *
  * @param int $id varer.id
  * @return bool True when no order line uses the item, it has no supplier rows (an assembled item's supplier rows do
- *              not count, as on the card), an assembled item has no parts and a part item is part of no other item.
+ *              not count, as before) and no stykliste row refers to it in either direction, whatever its
+ *              samlevare/delvare flags say (a row pointing at the item itself included, so nothing is left behind).
  */
 function itemMayBeDeleted($id)
 {
     $id = (int) $id;
-    $item = db_fetch_array(db_select("select samlevare, delvare from varer where id = $id", __FILE__ . " linje " . __LINE__));
+    $item = db_fetch_array(db_select("select samlevare from varer where id = $id", __FILE__ . " linje " . __LINE__));
     if (!$item) {
         return true;
     }
-    if (db_fetch_array(db_select("select id from ordrelinjer where vare_id = $id limit 1", __FILE__ . " linje " . __LINE__))) {
-        return false;
-    }
+    $qtxt = array(
+        "select id from ordrelinjer where vare_id = $id limit 1",
+        "select id from styklister where vare_id = $id or indgaar_i = $id limit 1",
+    );
     if ($item['samlevare'] != 'on') {
-        $qtxt = "select id from vare_lev where vare_id = $id limit 1";
-    } else {
-        $qtxt = "select id from styklister where indgaar_i = $id limit 1";
+        $qtxt[] = "select id from vare_lev where vare_id = $id limit 1";
     }
-    if (db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-        return false;
-    }
-    # a stykliste row pointing at the item itself is a circular reference the card removes, not a use
-    $qtxt = "select id from styklister where vare_id = $id and indgaar_i != $id limit 1";
-    if ($item['delvare'] == 'on' && db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-        return false;
+    foreach ($qtxt as $q) {
+        if (db_fetch_array(db_select($q, __FILE__ . " linje " . __LINE__))) {
+            return false;
+        }
     }
     return true;
 }

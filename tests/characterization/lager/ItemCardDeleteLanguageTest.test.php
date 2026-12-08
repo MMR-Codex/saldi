@@ -4,6 +4,7 @@
 //                 The branch that deletes compared the value with 'Slet', so for an English or Norwegian user the page reloaded and the item stayed, without a message.
 //                 lager/varekort.php opens a session and prints on include, so the source is read rather than included.
 // 20261208 CL/MMR SST-1074 (Codex r1) Also pins that the delete checks again that nothing uses the item before it deletes.
+// 20261208 CL/MMR SST-1074 (Codex r2) Pins that the card shows Delete by the same rule and that every stykliste row counts.
 
 declare(strict_types=1);
 
@@ -78,8 +79,19 @@ final class ItemCardDeleteLanguageTest extends TestCase
         $start = strpos($src, 'function itemMayBeDeleted($id)');
         self::assertNotFalse($start, 'itemMayBeDeleted() is missing');
         $body = substr($src, $start, (int)strpos($src, "\n}\n", $start) - $start);
-        foreach (array('from ordrelinjer where vare_id', 'from vare_lev where vare_id', 'from styklister where indgaar_i', 'from styklister where vare_id') as $rule) {
+        foreach (array('from ordrelinjer where vare_id = $id', 'from vare_lev where vare_id = $id', 'from styklister where vare_id = $id or indgaar_i = $id') as $rule) {
             self::assertStringContainsString($rule, $body, 'itemMayBeDeleted() does not check ' . $rule);
         }
+        self::assertStringNotContainsString('delvare', $body, 'a stykliste row counts whatever the delvare flag says');
+    }
+
+    public function testTheCardShowsDeleteByTheSameRule(): void
+    {
+        $src = self::source();
+        $button = strpos($src, 'name=\\"deleteItem\\"');
+        self::assertNotFalse($button, 'the delete button was not found');
+        $guard = strrpos(substr($src, 0, (int)$button), 'if (');
+        self::assertNotFalse($guard);
+        self::assertStringStartsWith('if (itemMayBeDeleted($id)) {', substr($src, (int)$guard));
     }
 }
