@@ -1,4 +1,5 @@
 // 20261207 CL/MMR SST-1030 A date (range) typed in the order list's date picker + «Søg» searches what the field says.
+// 20261208 CL/MMR SST-1030 Year 0 is not a date, as on the server (checkdate()); ISO input + «Søg» (Codex round 2).
 import { test, expect } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 
@@ -47,7 +48,8 @@ test('reads the formats the server reads', async ({ page }) => {
     const read = await page.evaluate(() => {
         const cases = ['01012026:17112026', '01-01-2026:17-11-2026', '01-01-2026 : 17-11-2026', '01-01-2026 - 17-11-2026',
             '010126;171126', '1.1.2026:17/11/2026', '2026-01-01:2026-11-17', '17112026', '17-11-26', ' 17-11-2026 ',
-            '', 'abc', '31-02-2026', '01012026:', '0101:17112026'];
+            '', 'abc', '31-02-2026', '01012026:', '0101:17112026', '2026-11-17', '010100', '0000-01-01', '01-01-0000',
+            '0000-01-01:2026-11-17'];
         const out = {};
         for (const text of cases) {
             const range = window.saldiDateRange.parseDateRange(text);
@@ -71,6 +73,11 @@ test('reads the formats the server reads', async ({ page }) => {
         '31-02-2026': null,
         '01012026:': null,
         '0101:17112026': null,
+        '2026-11-17': '2026-11-17/2026-11-17',
+        '010100': '2000-01-01/2000-01-01',
+        '0000-01-01': null,
+        '01-01-0000': null,
+        '0000-01-01:2026-11-17': null,
     });
 });
 
@@ -79,6 +86,7 @@ for (const [typed, expected] of [
     ['01-01-2026:17-11-2026', '01-01-2026 : 17-11-2026'],
     ['01-01-2026 : 17-11-2026', '01-01-2026 : 17-11-2026'],
     ['17112026', '17-11-2026'],
+    ['2026-11-17', '17-11-2026'],
     ['', ''],
 ]) {
     test(`typed "${typed}" + Søg searches "${expected}"`, async ({ page }) => {
@@ -114,4 +122,15 @@ test('an emptied field followed by calendar clicks searches the clicked dates', 
     await page.locator('.daterangepicker .drp-calendar.left td.available:not(.off)', { hasText: /^12$/ }).click();
     await page.locator('.daterangepicker .applyBtn').click();
     expect(await page.evaluate(() => window.searched)).toEqual(['10-03-2026 : 12-03-2026']);
+});
+
+test('year 0, which the server rejects, is not sent as a date by «Søg»', async ({ page }) => {
+    const field = await openPicker(page);
+    await field.click();
+    await field.fill('');
+    await field.pressSequentially('0000-01-01');
+    await page.locator('.daterangepicker .applyBtn').click();
+    const searched = await page.evaluate(() => window.searched);
+    expect(searched).toHaveLength(1);
+    expect(searched[0]).not.toMatch(/0000/);
 });
