@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-07 ---
+// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-08 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -144,6 +144,8 @@
 // 20261207 CL/MMR SST-1074 Delete on the item card works in every language.
 //                 The check compared the button's value with the Danish text 'Slet', but the button shows the translated text, so an English or Norwegian user's delete was silently skipped.
 //                 It now reacts to the button being posted, whatever its label.
+// 20261208 CL/MMR SST-1074 (Codex r1) The delete checks again that nothing uses the item (the rules the card uses to show Delete), so an out-of-date open card cannot delete an item that has since got an order line, a supplier or a stykliste.
+//                 The id lookup in the delete block now uses ifset().
 ob_start(); //Starts output buffering
 
 @session_start();
@@ -337,9 +339,18 @@ $deleteItem = if_isset($_POST, NULL, 'deleteItem');
 $saveItem = if_isset($_POST, NULL, 'saveItem');
 $submit = if_isset($_POST, NULL, 'submit');
 
-# SST-1074 the button's value is its translated label (Slet/Delete/Slett), so react to the button being posted
+# SST-1074 the button's value is its translated label (Slet/Delete/Slett), so react to the button being posted.
+# The card offers Delete only for an item nothing refers to, but an open card can be out of date, so check again here.
 if ($deleteItem !== NULL) {
-    $id = (int) if_isset($_POST, NULL, 'id');
+    $id = (int) ifset($_POST, 'id');
+    if (!itemMayBeDeleted($id)) {
+        $r = db_fetch_array(db_select("select varenr from varer where id = $id", __FILE__ . " linje " . __LINE__));
+        $txt = sprintf(findtekst('6414|%s kan ikke slettes', $sprog_id), $r['varenr']);
+        $jsFlags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP;
+        print "<script>alert(" . json_encode($txt, $jsFlags) . ");";
+        print "location.href = " . json_encode("varekort.php?{$productNavigationQuery}id=$id", $jsFlags) . ";</script>";
+        exit;
+    }
     db_modify("delete from varer where id = $id", __FILE__ . " linje " . __LINE__);
     db_modify("delete from shop_varer where saldi_id = $id", __FILE__ . " linje " . __LINE__);
     db_modify("delete from vare_lev where vare_id = '$id'", __FILE__ . " linje " . __LINE__);
@@ -2342,6 +2353,40 @@ function kategorier($x, $id, $kat_niveau, $kategori_antal, $kat_id, $kategori, $
     print "</tr>\n";
     print "<input type=\"hidden\" name=\"kat_id[$x]\" value=\"$kat_id\">\n";
 } # endfunc kategorier
+
+/**
+ * Whether the item card may delete an item: the same rules that decide whether the card shows Delete.
+ * An item that no longer exists may be "deleted" (nothing is left to remove).
+ *
+ * @param int $id varer.id
+ * @return bool True when no order line uses the item, it has no supplier rows (an assembled item's supplier rows do
+ *              not count, as on the card), an assembled item has no parts and a part item is part of no other item.
+ */
+function itemMayBeDeleted($id)
+{
+    $id = (int) $id;
+    $item = db_fetch_array(db_select("select samlevare, delvare from varer where id = $id", __FILE__ . " linje " . __LINE__));
+    if (!$item) {
+        return true;
+    }
+    if (db_fetch_array(db_select("select id from ordrelinjer where vare_id = $id limit 1", __FILE__ . " linje " . __LINE__))) {
+        return false;
+    }
+    if ($item['samlevare'] != 'on') {
+        $qtxt = "select id from vare_lev where vare_id = $id limit 1";
+    } else {
+        $qtxt = "select id from styklister where indgaar_i = $id limit 1";
+    }
+    if (db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+        return false;
+    }
+    # a stykliste row pointing at the item itself is a circular reference the card removes, not a use
+    $qtxt = "select id from styklister where vare_id = $id and indgaar_i != $id limit 1";
+    if ($item['delvare'] == 'on' && db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+        return false;
+    }
+    return true;
+}
 
 function samletjek($id)
 {

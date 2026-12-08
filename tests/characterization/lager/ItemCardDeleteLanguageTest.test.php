@@ -3,6 +3,7 @@
 //                 The delete button shows findtekst('1099|Slet'), which is Delete in English and Slett in Norwegian, and the browser posts that label as the value of deleteItem.
 //                 The branch that deletes compared the value with 'Slet', so for an English or Norwegian user the page reloaded and the item stayed, without a message.
 //                 lager/varekort.php opens a session and prints on include, so the source is read rather than included.
+// 20261208 CL/MMR SST-1074 (Codex r1) Also pins that the delete checks again that nothing uses the item before it deletes.
 
 declare(strict_types=1);
 
@@ -63,5 +64,22 @@ final class ItemCardDeleteLanguageTest extends TestCase
             $condition,
             'the delete compares the posted label with a fixed text, so it only works in that language: ' . $condition
         );
+    }
+
+    public function testTheDeleteChecksAgainThatNothingUsesTheItem(): void
+    {
+        $src = self::source();
+        $branch = strpos($src, self::deleteCondition());
+        $delete = strpos($src, 'db_modify("delete from varer where id = $id"');
+        $check = strpos($src, 'if (!itemMayBeDeleted($id)) {', (int)$branch);
+        self::assertNotFalse($check, 'the delete branch does not check itemMayBeDeleted()');
+        self::assertLessThan($delete, $check, 'itemMayBeDeleted() is checked after the delete');
+
+        $start = strpos($src, 'function itemMayBeDeleted($id)');
+        self::assertNotFalse($start, 'itemMayBeDeleted() is missing');
+        $body = substr($src, $start, (int)strpos($src, "\n}\n", $start) - $start);
+        foreach (array('from ordrelinjer where vare_id', 'from vare_lev where vare_id', 'from styklister where indgaar_i', 'from styklister where vare_id') as $rule) {
+            self::assertStringContainsString($rule, $body, 'itemMayBeDeleted() does not check ' . $rule);
+        }
     }
 }
