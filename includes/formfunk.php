@@ -101,6 +101,7 @@
 #use PHPMailer\PHPMailer\PHPMailer;
 #use PHPMailer\PHPMailer\Exception; 
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261216 CL/MMR SST-1144 formularprint() prints no quantity discount line under a line priced 0, whose percentage divided by 0 and stopped the print.
 // 20261218 CL/MMR SST-1178 A layout variable whose field is no column of its table (e.g. $eget_Ordre) no longer stops the print with a database error.
 //                 The lookup is skipped (form_variable_column_exists() in formFuncIncludes/formVariableColumn.php): on a normal row the variable's text prints as before («Ukendt eget_Ordre»), on a page-break row (!S, skriv()) it prints blank, as a column with no row does.
 //                 Each variable starts without a lookup result, so it never reads the one before it; $afdeling_note is blank without a department note.
@@ -2037,7 +2038,8 @@ if (!function_exists('formularprint')) {
 				}
 				*/
 					$tmp = (float) $row['rabat'];
-					if ($x > 0 && $formular < 4 && !$tmp && $m_rabat[$x] && $status < 3) {
+					// SST-1144: a line priced 0 gets no quantity discount line (bogfor() skips it too); its percentage divided by 0 and stopped the print.
+					if ($x > 0 && $formular < 4 && !$tmp && $m_rabat[$x] && $status < 3 && (float)usdecimal($pris[$x])) {
 						$y = $x;
 						$x++;
 						$posnr[$x] = $posnr[$y];

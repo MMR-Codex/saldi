@@ -249,6 +249,8 @@
 // 20261209 CL/LH MB-107 The order note box (Bemærkning til ordre) also shows without orderNoteEnabled when the notes hold a webshop warning for a line that was not created.
 //                The note is HTML-escaped in its textarea, as the webshop now writes shop text into it.
 // 20261215 CDX/NTR Sort order lines with equal positions by ID, including when Kredit copies a posted invoice.
+// 20261216 CL/MMR SST-1144 ordrelinjer() no longer divides by the price of a line priced 0 that has a quantity discount, which stopped the order page.
+//                 Such a line gets no discount line, as bogfor() does not invoice it, and the page says that price 0 kr. and the quantity discount cannot go together.
 // 20261217 CL/MMR SST-1159 Opening an order without a delivery address no longer stops with «column "shop_id" does not exist» on a database whose ordrer table has no shop_id column.
 //                 There no order counts as a webshop order, so the delivery fields are filled as on any other order.
 // 20261218 CL/MMR SD-665 An empty, blank or text Pos. on an order line counts as 0 again (PHP 7 behaviour), so Gem and Opslag no longer stop with «Unsupported operand types: string * int»; the minus hint is read where it is shown, so it also appears for the first line.
@@ -7901,7 +7903,20 @@ function ordrelinjer($x, $sum, $dbsum, $blandet_moms, $moms, $antal_ialt, $lever
 		print "var __swF=document.getElementsByName('ordre')[0]; if(__swF){__swF.dataset.swSkipPreflight='1';} ";
 		print "document.getElementsByName('ordre')[0].submit.click(); }\">$delBtn</button></td>\n";
 	} else print "<td></td>";
-	if (!$rabat && $m_rabat && !$rabatgruppe) {
+	// SST-1144: a quantity discount on a line priced 0 cannot be shown as a percentage and is not invoiced (bogfor() skips pris 0),
+	// so the page shows a message instead of the discount line. m_rabat() leaves out a line priced 0 and hands over its amount.
+	static $quantityDiscountZeroPriceShown = false;
+	$quantityDiscountZeroPrice = (!$rabat && $m_rabat && !$rabatgruppe && !(float)$pris) ? abs($m_rabat) : 0;
+	if (!$quantityDiscountZeroPrice && !empty($GLOBALS['quantityDiscountZeroPrice'])) {
+		$quantityDiscountZeroPrice = $GLOBALS['quantityDiscountZeroPrice'];
+	}
+	if ($quantityDiscountZeroPrice && !$quantityDiscountZeroPriceShown) {
+		$quantityDiscountZeroPriceShown = true;
+		$txt = findtekst('order.quantity_discount_zero_price|Prisen 0 kr. og samtidig en mængderabat på %s kr. kan ikke lade sig gøre.', $sprog_id);
+		$txt = orderTekstFormat($txt, 'Prisen 0 kr. og samtidig en mængderabat på %s kr. kan ikke lade sig gøre.', dkdecimal($quantityDiscountZeroPrice, 2));
+		print "<script type='text/javascript'>alert(" . jsString(array($txt)) . ");</script>\n";
+	}
+	if (!$rabat && $m_rabat && !$rabatgruppe && (float)$pris) {
 		print "</tr><tr>\n";
 		print "<td><input class = 'inputbox' readonly=\"readonly\" style=\"text-align:right;width:50px;\" value=$x></td>\n";
 		print "<td><input class = 'inputbox' readonly=\"readonly\" size=\"12\" value=\"\"></td>\n";
