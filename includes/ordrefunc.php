@@ -210,6 +210,8 @@
 //                 The cast used to post the cost on account 1100; the base stopped on the database error.
 // 20261201 CL/MMR SST-1008 batchSalgAccountNumber() accepts «+1100» and «00000001100» like the database does, and «abc» is called invalid, not missing (Codex).
 // 20261208 CL/MMR SST-1008 bogfor() and batch_salg(): braces on the one-line bodies in the edited blocks, and the voucher include is anchored with __DIR__ (Codex).
+// 20261216 CL/MMR SST-1096 opret_ordrelinje(): the last five parameters ($saet, $fast_db, $lev_varenr, $lager, $linje) have defaults.
+//                 The older callers that pass 16 arguments (card payment and PBS sign-up forms, the old shop import, the SOAP order line) no longer stop with an ArgumentCountError.
 // 20261217 CL/MMR SST-1162 bogfor_nu() and forkontrolPosteringsbalance(): a line's VAT is calculated on its invoiced share (procent), as momsupdat() does.
 // 20261217 CL/MMR SST-1162 bogfor_nu(): the VAT comparison before posting counts a line like the posting (amount discount, invoiced share), so the step to the header VAT stays a few øre (Codex).
 // 20261217 CL/MMR SST-1162 bogfor_nu(): the step of the line VAT to the header VAT is made at once instead of one øre per pass, and the order id in its query is cast (Codex).
@@ -4285,7 +4287,7 @@ function ansatopslag($sort, $fokus, $id)
 	exit;
 }
 ######################################################################################################################################
-function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $rabat_ny, $procent, $art, $momsfri, $posnr, $linje_id, $incl_moms, $kdo, $rabatart, $kopi, $saet, $fast_db, $lev_varenr, $lager, $linje)
+function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $rabat_ny, $procent, $art, $momsfri, $posnr, $linje_id, $incl_moms, $kdo, $rabatart, $kopi, $saet = 0, $fast_db = 0, $lev_varenr = '', $lager = 0, $linje = 0)
 { #20140426
 
 	if (!$id)
