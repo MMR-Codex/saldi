@@ -61,6 +61,8 @@
 // 20261217 CL/MMR SST-1079 Fakturer no longer stops in the middle of the run when an OIOUBL send to ebConnect cannot be confirmed or posting refuses an order.
 //                 The run carries on, the orders already invoiced still go to formularprint.php for mail and print, and one message lists what failed.
 //                 Each order is committed before its file is sent, so a later rollback can never undo an invoice that has left Saldi.
+//                 While levering() and bogfor() run, $webservice is set, so a refused cost transfer or a failed write comes back as bogfor()'s answer instead of stopping the page.
+//                 Their alerts are kept for the summary and their redirects to the order page are dropped; when levering() itself stops the page, the orders already invoiced are still handed over.
 print "<script>
 	function fokuser(that, fgcolor, bgcolor){
 	that.style.color = fgcolor;
@@ -384,6 +386,74 @@ if ($_GET['ordreliste']) {
 		// formularprint.php. What failed is listed in one message at the end.
 		$ikkeFaktureret=array();
 		$ikkeBekraeftet=array();
+		$advarsler=array();
+		$ordreNr=function ($ordreId) {
+			$r=db_fetch_array(db_select("select ordrenr from ordrer where id = '".(int)$ordreId."'",__FILE__ . " linje " . __LINE__));
+			return $r ? $r['ordrenr'] : (int)$ordreId;
+		};
+		// levering() and bogfor() answer some problems with an alert and a redirect to the order page. In the run the
+		// messages are kept for the order's line in the summary, and the redirect is dropped, so it cannot take the
+		// browser away from the orders already invoiced.
+		$ordreBeskeder=function ($udskrift) {
+			$beskeder=array();
+			if (preg_match_all("/alert\\('((?:[^'\\\\]|\\\\.)*)'\\)/s",$udskrift,$m)) {
+				foreach ($m[1] as $besked) $beskeder[]=stripcslashes($besked);
+			}
+			$udskrift=preg_replace(array('~<body\s+onload="javascript:alert\(.*?\)"\s*>~si',"~<script type='text/javascript'>alert\\(.*?\\);</script>~si",
+				'~<meta\s+http-equiv="refresh"[^>]*>~si'),'',$udskrift);
+			return array($beskeder,$udskrift);
+		};
+		// The summary, and the hand-off of the invoiced orders to formularprint.php. Returns true when it hands off.
+		$afslut=function () use (&$y,&$udskriv,&$ikkeFaktureret,&$ikkeBekraeftet,&$advarsler,$charset) {
+			$opsummering=array();
+			if ($ikkeBekraeftet) {
+				$opsummering[]="Afsendelsen til ebConnect af disse fakturaer kunne ikke bekr&aelig;ftes. De er faktureret og bogf&oslash;rt. Tjek hos ebConnect, om filen er modtaget, f&oslash;r du sender igen, og tjek brugernavn og adgangskode til ftp hos ebConnect:\n".implode("\n",$ikkeBekraeftet);
+			}
+			if ($ikkeFaktureret) {
+				$opsummering[]="Disse ordrer er ikke faktureret:\n".implode("\n",$ikkeFaktureret);
+			}
+			if ($advarsler) {
+				$opsummering[]="Disse ordrer er faktureret, men gav en besked undervejs. Kontroll&eacute;r dem:\n".implode("\n",$advarsler);
+			}
+			$alertJs=NULL;
+			if ($opsummering) {
+				$alertTekst=html_entity_decode(implode("\n\n",$opsummering),ENT_QUOTES,$charset);
+				if ($charset != 'UTF-8') $alertTekst=mb_convert_encoding($alertTekst,'UTF-8',$charset);
+				$alertJs="alert(".json_encode($alertTekst,JSON_INVALID_UTF8_SUBSTITUTE).")";
+			}
+			if ($udskriv) {
+				$printUrl="formularprint.php?id=-1&returside=ordreliste.php&ordre_antal=$y&skriv=$udskriv&formular=4";
+				if ($alertJs) {
+					// The message is shown first; closing it opens the mails and prints of the invoiced orders.
+					print "<BODY onLoad=\"javascript:".htmlspecialchars("$alertJs;window.location.replace(".json_encode($printUrl).")",ENT_QUOTES)."\">\n";
+				} else {
+					print "<meta http-equiv=\"refresh\" content=\"0;URL=$printUrl\">";
+				}
+#				print "<BODY onLoad=\"JavaScript:window.open('formularprint.php?id=-1&ordre_antal=$y&skriv=$udskriv&formular=4' , '' , ',statusbar=no,menubar=no,titlebar=no,toolbar=no,scrollbars=yes, location=1');\">";
+				return true;
+			}
+			if ($alertJs) print "<BODY onLoad=\"javascript:".htmlspecialchars($alertJs,ENT_QUOTES)."\">\n";
+			return false;
+		};
+		// While levering() and bogfor() run, $webservice is set: a refused cost transfer (batchSalgStopInvoice()) or a failed
+		// write (db_modify()) then comes back as bogfor()'s answer instead of stopping the page, as for the webservice callers.
+		$glWebservice=isset($GLOBALS['webservice']) ? $GLOBALS['webservice'] : NULL;
+		$obNiveau=ob_get_level();
+		$igang=NULL;
+		// levering() still stops the page itself on some checks (exit). The order it was working on is then rolled back,
+		// and the orders already invoiced are still handed over, with the message.
+		register_shutdown_function(function () use (&$igang,&$ikkeFaktureret,$obNiveau,$glWebservice,$ordreNr,$ordreBeskeder,$afslut) {
+			if (!$igang) return;
+			$udskrift='';
+			while (ob_get_level() > $obNiveau) $udskrift=ob_get_clean().$udskrift;
+			$GLOBALS['webservice']=$glWebservice;
+			transaktion('rollback');
+			list($beskeder,$udskrift)=$ordreBeskeder($udskrift);
+			print $udskrift;
+			$ikkeFaktureret[]="Ordre ".$ordreNr($igang).": ".($beskeder ? implode(' ',$beskeder) : "faktureringen stoppede").". Ordrerne efter den i listen er heller ikke faktureret";
+			$igang=NULL;
+			$afslut();
+		});
 		for ($x=0 ; $x<=$ordreantal ; $x++) {
 			if ($ordreliste[$x]) {
 				($udskriv_til[$x]=='email')?$mail_fakt[$x]='on':$mail_fakt[$x]='';  #20130117
@@ -393,24 +463,30 @@ if ($_GET['ordreliste']) {
 					else $oioubl='kreditnota';
 				} else $oioubl=NULL;
 				$y++;
+				$igang=$ordreliste[$x];
+				$GLOBALS['webservice']=true;
+				ob_start();
 				transaktion('begin');
 				levering($ordreliste[$x],'on','on','');
 				$svar=bogfor($ordreliste[$x],'on','on');
+				list($beskeder,$udskrift)=$ordreBeskeder(ob_get_clean());
+				$GLOBALS['webservice']=$glWebservice;
+				$igang=NULL;
+				print $udskrift;
 				if ($svar!='OK') {
 					// bogfor() has rolled its own work back; this ends the page's transaction around levering().
 					transaktion('rollback');
 					$y--;
-					$r=db_fetch_array(db_select("select ordrenr from ordrer where id = '".(int)$ordreliste[$x]."'",__FILE__ . " linje " . __LINE__));
-					$ikkeFaktureret[]="Ordre ".($r ? $r['ordrenr'] : (int)$ordreliste[$x]).": $svar";
+					$ikkeFaktureret[]="Ordre ".$ordreNr($ordreliste[$x]).": $svar".($beskeder ? " (".implode(' ',$beskeder).")" : "");
 					continue;
 				}
+				if ($beskeder) $advarsler[]="Ordre ".$ordreNr($ordreliste[$x]).": ".implode(' ',$beskeder);
 				if ($pbs[$x]) pbsfakt($ordreliste[$x]);
 				// Committed before anything leaves Saldi, so a file sent to ebConnect is never undone by a later rollback.
 				transaktion('commit');
 				if (!empty($GLOBALS['db_modify_fejl'])) {
 					$y--;
-					$r=db_fetch_array(db_select("select ordrenr from ordrer where id = '".(int)$ordreliste[$x]."'",__FILE__ . " linje " . __LINE__));
-					$ikkeFaktureret[]="Ordre ".($r ? $r['ordrenr'] : (int)$ordreliste[$x]).": databasefejl under faktureringen. Kontroll&eacute;r ordren, f&oslash;r den sendes";
+					$ikkeFaktureret[]="Ordre ".$ordreNr($ordreliste[$x]).": databasefejl under faktureringen. Kontroll&eacute;r ordren, f&oslash;r den sendes";
 					continue;
 				}
 				shopSyncDrainQueue();
@@ -447,32 +523,8 @@ if ($_GET['ordreliste']) {
 				else $udskriv="$ordreliste[$x]";
 			}
 		}
-		$opsummering=array();
-		if ($ikkeBekraeftet) {
-			$opsummering[]="Afsendelsen til ebConnect af disse fakturaer kunne ikke bekr&aelig;ftes. De er faktureret og bogf&oslash;rt. Tjek hos ebConnect, om filen er modtaget, f&oslash;r du sender igen, og tjek brugernavn og adgangskode til ftp hos ebConnect:\n".implode("\n",$ikkeBekraeftet);
-		}
-		if ($ikkeFaktureret) {
-			$opsummering[]="Disse ordrer er ikke faktureret:\n".implode("\n",$ikkeFaktureret);
-		}
-		$alertJs=NULL;
-		if ($opsummering) {
-			$alertTekst=html_entity_decode(implode("\n\n",$opsummering),ENT_QUOTES,$charset);
-			if ($charset != 'UTF-8') $alertTekst=mb_convert_encoding($alertTekst,'UTF-8',$charset);
-			$alertJs="alert(".json_encode($alertTekst,JSON_INVALID_UTF8_SUBSTITUTE).")";
-		}
-		if ($udskriv) {
-			$printUrl="formularprint.php?id=-1&returside=ordreliste.php&ordre_antal=$y&skriv=$udskriv&formular=4";
-			if ($alertJs) {
-				// The message is shown first; closing it opens the mails and prints of the invoiced orders.
-				print "<BODY onLoad=\"javascript:".htmlspecialchars("$alertJs;window.location.replace(".json_encode($printUrl).")",ENT_QUOTES)."\">\n";
-			} else {
-				print "<meta http-equiv=\"refresh\" content=\"0;URL=$printUrl\">";
-			}
-#			print "<BODY onLoad=\"JavaScript:window.open('formularprint.php?id=-1&ordre_antal=$y&skriv=$udskriv&formular=4' , '' , ',statusbar=no,menubar=no,titlebar=no,toolbar=no,scrollbars=yes, location=1');\">";
-			exit;
-		}
+		if ($afslut()) exit;
 		// Nothing to print or mail: the page is drawn again with the orders that were not invoiced.
-		if ($alertJs) print "<BODY onLoad=\"javascript:".htmlspecialchars($alertJs,ENT_QUOTES)."\">\n";
 	}
 }
 ##########################################################################################################################################

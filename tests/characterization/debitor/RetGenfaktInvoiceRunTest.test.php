@@ -18,6 +18,7 @@
 //
 // History:
 // 20261217 CL/MMR SST-1079 Created.
+//                 A refused cost transfer, a delivery warning and a stop inside levering() in the middle of the run (Codex round 1).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -118,12 +119,51 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
     }
 
     /** A subscription order not yet invoiced: one line, invoice date today, next invoice in a month. */
-    private function subscription(string $name): array
+    private function subscription(string $name, ?array $item = null, float $antal = 1): array
     {
-        $item = self::$fx->item(['stocked' => false]);
-        $order = self::$fx->order(self::$fx->debtor(), [['item' => $item]], ['firmanavn' => $name]);
+        $item ??= self::$fx->item(['stocked' => false]);
+        $order = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => $antal]], ['firmanavn' => $name]);
         self::rows("UPDATE ordrer SET fakturadate = CURRENT_DATE, nextfakt = CURRENT_DATE + interval '1 month' WHERE id = $1", [$order['id']]);
         return $order;
+    }
+
+    /**
+     * An item in a copy of an item group, with the given changes to the group's boxes (put back in tearDown with the
+     * rest of the tenant's state: the copy is only used by this item).
+     *
+     * @param array<string,string> $boxes
+     */
+    private function itemInGroup(bool $stocked, array $boxes): array
+    {
+        $item = self::$fx->item(['stocked' => $stocked, 'beholdning' => 0.0, 'kostpris' => 50.0]);
+        $from = self::one("SELECT * FROM grupper WHERE art = 'VG' AND kodenr::text = $1 AND fiscal_year = $2", [(string)$item['gruppe'], self::$fx->regnaar()]);
+        unset($from['id']);
+        $free = self::one("SELECT COALESCE(max(kodenr::int), 0) + 1 AS n FROM grupper WHERE art = 'VG' AND fiscal_year = $1", [self::$fx->regnaar()]);
+        $from['kodenr'] = (string)max(10790, (int)$free['n']);
+        $from['beskrivelse'] = 'SST-1079 testgruppe';
+        foreach ($boxes as $box => $value) {
+            $from[$box] = $value;
+        }
+        $cols = array_keys($from);
+        $marks = implode(', ', array_map(static fn (int $i): string => '$' . ($i + 1), array_keys($cols)));
+        self::rows('INSERT INTO grupper (' . implode(', ', $cols) . ") VALUES ($marks)", array_values($from));
+        self::rows('UPDATE varer SET gruppe = $1 WHERE id = $2', [(int)$from['kodenr'], $item['id']]);
+        $item['gruppe'] = (int)$from['kodenr'];
+        return $item;
+    }
+
+    /** Ten received on a purchase with a batch number, as batch control asks for. */
+    private function receive(array $item): void
+    {
+        $purchase = self::$fx->creditorOrder(self::$fx->creditor(), [['item' => $item, 'antal' => 10, 'pris' => 50.0]]);
+        self::rows("UPDATE ordrelinjer SET leveres = 10, batch_batch_no = 'BATCH-' || id WHERE ordre_id = $1 AND vare_id > 0", [$purchase['id']]);
+        self::runChild('run_modtag_page.php', [$purchase['id'], CharacterizationEnv::sessionId()]);
+    }
+
+    /** Ledger rows of an order. */
+    private static function posted(array $order): int
+    {
+        return (int)self::one('SELECT count(*) AS n FROM transaktioner WHERE ordre_id = $1', [$order['id']])['n'];
     }
 
     /**
@@ -248,6 +288,83 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
         $this->assertStringContainsString("name=\"ordreliste[0]\" value=\"{$refused['id']}\"", $run['html'], 'the page lists the order again');
         $this->assertSame(["doktype-faktura_dokid-{$sent['id']}.xml"], file($this->ftp . '/puts', FILE_IGNORE_NEW_LINES));
         $this->assertSame('', $run['warnings']);
+    }
+
+    /** A refused cost transfer (an invalid purchase account, batchSalgStopInvoice()) stopped the page inside bogfor(). */
+    public function test_a_refused_cost_transfer_is_listed_and_the_rest_are_invoiced_and_handed_over(): void
+    {
+        // A fiscal year without automatic stock posting, so invoicing a stocked item moves its cost (as in
+        // BatchCostTransferWithoutAutoStockTest).
+        $ra = self::one("SELECT id, box2 FROM grupper WHERE art = 'RA' AND kodenr::text = $1", [(string)self::$fx->regnaar()]);
+        $this->restore[] = ['UPDATE grupper SET box2 = $1 WHERE id = $2', [$ra['box2'], $ra['id']]];
+        self::rows("UPDATE grupper SET box2 = '2014' WHERE id = $1", [$ra['id']]);
+        [$stock, $purchase] = self::$fx->plainAccounts(2);
+        $item = $this->itemInGroup(true, ['box1' => (string)$stock, 'box2' => (string)$stock, 'box3' => (string)$purchase, 'box8' => 'on', 'box9' => '']);
+        $this->receive($item);
+        // Received with a valid purchase account; the account is then made invalid for the sale.
+        self::rows("UPDATE grupper SET box3 = 'abc' WHERE art = 'VG' AND kodenr::text = $1 AND fiscal_year = $2", [(string)$item['gruppe'], self::$fx->regnaar()]);
+        $mailFirst = $this->subscription('Mail Foer');
+        $refused = $this->subscription('Lager Afvist', $item, 4);
+        $sent = $this->subscription('Oioubl Sendt');
+        $print = $this->subscription('Udskrift');
+
+        $run = $this->fakturer([[$mailFirst, 'email'], [$refused, 'email'], [$sent, 'oioubl'], [$print, 'PDF']]);
+
+        $this->assertLessThan(3, $this->orderStatus($refused), 'the refused order is not invoiced');
+        $this->assertSame(0, self::posted($refused), 'and nothing of it is posted');
+        $this->assertEqualsWithDelta(0.0, (float)self::one('SELECT COALESCE(sum(leveret), 0) AS n FROM ordrelinjer WHERE ordre_id = $1', [$refused['id']])['n'], 0.0001, 'nor delivered');
+        foreach ([$mailFirst, $sent, $print] as $order) {
+            $this->assertGreaterThanOrEqual(3, $this->orderStatus($order), "order {$order['ordrenr']} is invoiced");
+        }
+        $this->assertSame([$mailFirst['id'], $print['id']], self::handedToPrint($run['html']), 'the mail and the print go to formularprint.php');
+        $this->assertStringContainsString("Ordre {$refused['ordrenr']}: Varegruppe {$item['gruppe']} har et ugyldigt kontonummer for varek", (string)self::alert($run['html']));
+        $this->assertStringNotContainsString('URL=ordre.php', $run['html']);
+        $this->assertSame(["doktype-faktura_dokid-{$sent['id']}.xml"], file($this->ftp . '/puts', FILE_IGNORE_NEW_LINES));
+        $this->assertSame('', $run['warnings']);
+    }
+
+    /** levering() warns about an item group without a purchase account with an alert and a redirect to the order page. */
+    public function test_a_delivery_warning_is_listed_and_does_not_take_the_browser_to_the_order_page(): void
+    {
+        $item = $this->itemInGroup(false, ['box3' => '']);
+        $mailFirst = $this->subscription('Mail Foer');
+        $warned = $this->subscription('Advarsel', $item);
+        $print = $this->subscription('Udskrift');
+
+        $run = $this->fakturer([[$mailFirst, 'email'], [$warned, 'email'], [$print, 'PDF']]);
+
+        foreach ([$mailFirst, $warned, $print] as $order) {
+            $this->assertGreaterThanOrEqual(3, $this->orderStatus($order), "order {$order['ordrenr']} is invoiced");
+        }
+        $this->assertSame([$mailFirst['id'], $warned['id'], $print['id']], self::handedToPrint($run['html']));
+        $this->assertStringNotContainsString('http-equiv="refresh"', $run['html'], 'no redirect competes with the hand-off');
+        $this->assertSame(1, substr_count(strtolower($run['html']), 'onload='), 'one onLoad: the summary and then the hand-off');
+        $alert = (string)self::alert($run['html']);
+        $this->assertStringContainsString("Ordre {$warned['ordrenr']}: Varegruppe {$item['gruppe']} mangler kontonummer for varek", $alert);
+        $this->assertStringContainsString('faktureret, men gav en besked', $alert);
+        $this->assertSame('', $run['warnings']);
+    }
+
+    /** levering() still stops the page itself on some checks: an item in no item group. */
+    public function test_a_stop_inside_delivery_still_hands_over_the_orders_already_invoiced(): void
+    {
+        $item = self::$fx->item(['stocked' => false]);
+        $mailFirst = $this->subscription('Mail Foer');
+        $stopped = $this->subscription('Ingen Gruppe', $item);
+        $after = $this->subscription('Efter');
+        self::rows('UPDATE varer SET gruppe = 0 WHERE id = $1', [$item['id']]);
+
+        $run = $this->fakturer([[$mailFirst, 'email'], [$stopped, 'email'], [$after, 'email']]);
+
+        $this->assertGreaterThanOrEqual(3, $this->orderStatus($mailFirst));
+        $this->assertLessThan(3, $this->orderStatus($stopped), 'the order levering() stopped on is rolled back');
+        $this->assertSame(0, self::posted($stopped));
+        $this->assertLessThan(3, $this->orderStatus($after), 'the run ended there');
+        $this->assertSame([$mailFirst['id']], self::handedToPrint($run['html']), 'the invoiced order still goes to formularprint.php');
+        $this->assertStringNotContainsString('URL=ordre.php', $run['html']);
+        $alert = (string)self::alert($run['html']);
+        $this->assertStringContainsString("Ordre {$stopped['ordrenr']}: Vare tilhører ikke nogen varegruppe", $alert);
+        $this->assertStringContainsString('heller ikke faktureret', $alert);
     }
 
     public function test_a_run_where_everything_succeeds_is_unchanged(): void
