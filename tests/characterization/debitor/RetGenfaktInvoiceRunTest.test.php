@@ -237,7 +237,8 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
             return null;
         }
         $js = html_entity_decode($m[1], ENT_QUOTES, 'UTF-8');
-        if (!preg_match('~^alert\(("(?:[^"\\\\]|\\\\.)*")\)~', $js, $a)) {
+        // alert("...") on its own, or var m="..." waited for before the hand-off
+        if (!preg_match('~^(?:alert\(|var m=)("(?:[^"\\\\]|\\\\.)*")~', $js, $a)) {
             return '(not a JSON string) ' . $js;
         }
         return json_decode($a[1]);
@@ -281,7 +282,7 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
         [$again] = $this->page('returside=ordreliste.php', $run['form']);
         $this->assertStringContainsString('allerede faktureret', html_entity_decode((string)self::alert($again)));
         $this->assertCount(2, file($this->ftp . '/puts', FILE_IGNORE_NEW_LINES), 'nothing is uploaded again');
-        @unlink($this->xmlFile($lost));
+        $this->assertTrue(unlink($this->xmlFile($lost)), 'the kept XML is removed after the test');
     }
 
     public function test_an_order_posting_refuses_is_listed_and_the_rest_are_invoiced_and_mailed(): void
@@ -429,7 +430,8 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
         $this->assertSame([$print['id']], $this->handedToPrint($run['html']));
         $this->assertStringContainsString("Ordre {$refused['ordrenr']}", (string)self::alert($run['html']));
         $this->assertPrintStarts($run['html']);
-        @unlink($this->xmlFile($oioubl));
+        $this->assertFileExists($this->xmlFile($oioubl), 'the XML is saved for upload by hand');
+        $this->assertTrue(unlink($this->xmlFile($oioubl)), 'and removed after the test');
     }
 
     public function test_a_run_where_everything_succeeds_is_unchanged(): void

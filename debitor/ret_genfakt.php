@@ -64,6 +64,7 @@
 //                 While levering() and bogfor() run, $webservice is set, so a refused cost transfer or a failed write comes back as bogfor()'s answer instead of stopping the page.
 //                 Their alerts are kept for the summary and their redirects to the order page are dropped; when levering() itself stops the page, the orders already invoiced are still handed over.
 //                 The order count handed to formularprint.php is the number of orders in the hand-off, not a running count, so an order that stopped or was not printed no longer makes it stop the print.
+//                 Before the hand-off the page waits for OK in Saldi's own message box (SaldiDialog.alert()), which does not stop the page as the browser's alert() does.
 print "<script>
 	function fokuser(that, fgcolor, bgcolor){
 	that.style.color = fgcolor;
@@ -415,24 +416,29 @@ if ($_GET['ordreliste']) {
 			if ($advarsler) {
 				$opsummering[]="Disse ordrer er faktureret, men gav en besked undervejs. Kontroll&eacute;r dem:\n".implode("\n",$advarsler);
 			}
-			$alertJs=NULL;
+			$alertJson=NULL;
 			if ($opsummering) {
 				$alertTekst=html_entity_decode(implode("\n\n",$opsummering),ENT_QUOTES,$charset);
 				if ($charset != 'UTF-8') $alertTekst=mb_convert_encoding($alertTekst,'UTF-8',$charset);
-				$alertJs="alert(".json_encode($alertTekst,JSON_INVALID_UTF8_SUBSTITUTE).")";
+				$alertJson=json_encode($alertTekst,JSON_INVALID_UTF8_SUBSTITUTE);
 			}
 			if ($udskriv) {
 				$printUrl="formularprint.php?id=-1&returside=ordreliste.php&ordre_antal=".count(explode(',',$udskriv))."&skriv=$udskriv&formular=4";
-				if ($alertJs) {
-					// The message is shown first; closing it opens the mails and prints of the invoiced orders.
-					print "<BODY onLoad=\"javascript:".htmlspecialchars("$alertJs;window.location.replace(".json_encode($printUrl).")",ENT_QUOTES)."\">\n";
+				if ($alertJson) {
+					// The message is shown first; closing it opens the mails and prints of the invoiced orders. Saldi's own
+					// message box (javascript/saldi-dialog.js) does not stop the page as the browser's alert() does, so its
+					// promise is waited for.
+					$js="var m=$alertJson,u=".json_encode($printUrl).";";
+					$js.="if(window.SaldiDialog&&window.SaldiDialog.alert){window.SaldiDialog.alert(m).then(function(){window.location.replace(u)})}";
+					$js.="else{alert(m);window.location.replace(u)}";
+					print "<BODY onLoad=\"javascript:".htmlspecialchars($js,ENT_QUOTES)."\">\n";
 				} else {
 					print "<meta http-equiv=\"refresh\" content=\"0;URL=$printUrl\">";
 				}
 #				print "<BODY onLoad=\"JavaScript:window.open('formularprint.php?id=-1&ordre_antal=$y&skriv=$udskriv&formular=4' , '' , ',statusbar=no,menubar=no,titlebar=no,toolbar=no,scrollbars=yes, location=1');\">";
 				return true;
 			}
-			if ($alertJs) print "<BODY onLoad=\"javascript:".htmlspecialchars($alertJs,ENT_QUOTES)."\">\n";
+			if ($alertJson) print "<BODY onLoad=\"javascript:".htmlspecialchars("alert($alertJson)",ENT_QUOTES)."\">\n";
 			return false;
 		};
 		// While levering() and bogfor() run, $webservice is set: a refused cost transfer (batchSalgStopInvoice()) or a failed
