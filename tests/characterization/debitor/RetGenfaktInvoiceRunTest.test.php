@@ -19,6 +19,7 @@
 // History:
 // 20261217 CL/MMR SST-1079 Created.
 //                 A refused cost transfer, a delivery warning and a stop inside levering() in the middle of the run (Codex round 1).
+//                 The hand-off's order count must match its ids, and formularprint.php is followed (Codex round 2).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -191,13 +192,42 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
         return (int)self::one('SELECT status FROM ordrer WHERE id = $1', [$order['id']])['status'];
     }
 
-    /** The order ids handed to formularprint.php (its skriv parameter), or null when the page does not go there. */
-    private static function handedToPrint(string $html): ?array
+    /** The query the page hands to formularprint.php, or null when it does not go there. */
+    private static function printQuery(string $html): ?string
     {
-        if (!preg_match('~formularprint\.php\?id=-1&(?:amp;)?returside=ordreliste\.php&(?:amp;)?ordre_antal=-?\d+&(?:amp;)?skriv=([\d,]+)~', $html, $m)) {
+        if (!preg_match('~formularprint\.php\?(id=-1&(?:amp;)?returside=ordreliste\.php&(?:amp;)?ordre_antal=-?\d+&(?:amp;)?skriv=[\d,]+&(?:amp;)?formular=4)~', $html, $m)) {
             return null;
         }
-        return array_map('intval', explode(',', $m[1]));
+        return str_replace('&amp;', '&', $m[1]);
+    }
+
+    /**
+     * The order ids handed to formularprint.php (its skriv parameter), or null when the page does not go there.
+     * Its ordre_antal must be the number of ids: formularprint() runs that many times and stops the whole print with
+     * «Fakturering afbrudt» on a missing one.
+     */
+    private function handedToPrint(string $html): ?array
+    {
+        $query = self::printQuery($html);
+        if ($query === null) {
+            return null;
+        }
+        parse_str($query, $q);
+        $ids = array_map('intval', explode(',', $q['skriv']));
+        $this->assertSame(count($ids), (int)$q['ordre_antal'], "ordre_antal matches the ids in $query");
+        return $ids;
+    }
+
+    /** Opens the hand-off as the browser does, and checks that the print starts for every order instead of stopping. */
+    private function assertPrintStarts(string $html): void
+    {
+        $query = self::printQuery($html);
+        $this->assertNotNull($query, 'the page hands over to formularprint.php');
+        $res = $this->runChildJson('run_debitor_order_page.php', [$query, CharacterizationEnv::sessionId(), '', 'debitor/formularprint.php']);
+        $this->assertStringNotContainsString('Fakturering afbrudt', html_entity_decode($res['html']), 'formularprint.php does not stop the print');
+        $this->assertStringContainsString('udskriv.php', $res['html'], 'it goes on to the print');
+        $pastTheList = array_filter($res['warnings'], static fn (string $w): bool => (bool)preg_match('~^includes/formfunk\.php:\d+: Undefined array key \d+$~', $w));
+        $this->assertSame([], array_values($pastTheList), 'no order past the list');
     }
 
     /** The text of the page's alert(), or null. */
@@ -232,7 +262,7 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
         foreach ([$mailFirst, $lost, $sent, $mailLast] as $order) {
             $this->assertGreaterThanOrEqual(3, $this->orderStatus($order), "order {$order['ordrenr']} is invoiced");
         }
-        $this->assertSame([$mailFirst['id'], $mailLast['id']], self::handedToPrint($run['html']), 'the mails go to formularprint.php');
+        $this->assertSame([$mailFirst['id'], $mailLast['id']], $this->handedToPrint($run['html']), 'the mails go to formularprint.php');
         $alert = self::alert($run['html']);
         $this->assertIsString($alert, 'one message lists what failed');
         $this->assertStringContainsString("Ordre {$lost['ordrenr']}", $alert);
@@ -267,7 +297,7 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
         $this->assertLessThan(3, $this->orderStatus($refused), 'the refused order is not invoiced');
         $this->assertNull(self::one('SELECT fakturanr FROM ordrer WHERE id = $1', [$refused['id']])['fakturanr'] ?: null);
         $this->assertGreaterThanOrEqual(3, $this->orderStatus($mailLast), 'the order after it is invoiced');
-        $this->assertSame([$mailFirst['id'], $mailLast['id']], self::handedToPrint($run['html']));
+        $this->assertSame([$mailFirst['id'], $mailLast['id']], $this->handedToPrint($run['html']));
         $alert = self::alert($run['html']);
         $this->assertIsString($alert);
         $this->assertStringContainsString("Ordre {$refused['ordrenr']}: Manglende vare til procenttill", $alert);
@@ -283,7 +313,7 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
 
         $this->assertGreaterThanOrEqual(3, $this->orderStatus($sent));
         $this->assertLessThan(3, $this->orderStatus($refused));
-        $this->assertNull(self::handedToPrint($run['html']));
+        $this->assertNull($this->handedToPrint($run['html']));
         $this->assertStringContainsString("Ordre {$refused['ordrenr']}", (string)self::alert($run['html']));
         $this->assertStringContainsString("name=\"ordreliste[0]\" value=\"{$refused['id']}\"", $run['html'], 'the page lists the order again');
         $this->assertSame(["doktype-faktura_dokid-{$sent['id']}.xml"], file($this->ftp . '/puts', FILE_IGNORE_NEW_LINES));
@@ -316,7 +346,7 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
         foreach ([$mailFirst, $sent, $print] as $order) {
             $this->assertGreaterThanOrEqual(3, $this->orderStatus($order), "order {$order['ordrenr']} is invoiced");
         }
-        $this->assertSame([$mailFirst['id'], $print['id']], self::handedToPrint($run['html']), 'the mail and the print go to formularprint.php');
+        $this->assertSame([$mailFirst['id'], $print['id']], $this->handedToPrint($run['html']), 'the mail and the print go to formularprint.php');
         $this->assertStringContainsString("Ordre {$refused['ordrenr']}: Varegruppe {$item['gruppe']} har et ugyldigt kontonummer for varek", (string)self::alert($run['html']));
         $this->assertStringNotContainsString('URL=ordre.php', $run['html']);
         $this->assertSame(["doktype-faktura_dokid-{$sent['id']}.xml"], file($this->ftp . '/puts', FILE_IGNORE_NEW_LINES));
@@ -336,7 +366,7 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
         foreach ([$mailFirst, $warned, $print] as $order) {
             $this->assertGreaterThanOrEqual(3, $this->orderStatus($order), "order {$order['ordrenr']} is invoiced");
         }
-        $this->assertSame([$mailFirst['id'], $warned['id'], $print['id']], self::handedToPrint($run['html']));
+        $this->assertSame([$mailFirst['id'], $warned['id'], $print['id']], $this->handedToPrint($run['html']));
         $this->assertStringNotContainsString('http-equiv="refresh"', $run['html'], 'no redirect competes with the hand-off');
         $this->assertSame(1, substr_count(strtolower($run['html']), 'onload='), 'one onLoad: the summary and then the hand-off');
         $alert = (string)self::alert($run['html']);
@@ -360,11 +390,46 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
         $this->assertLessThan(3, $this->orderStatus($stopped), 'the order levering() stopped on is rolled back');
         $this->assertSame(0, self::posted($stopped));
         $this->assertLessThan(3, $this->orderStatus($after), 'the run ended there');
-        $this->assertSame([$mailFirst['id']], self::handedToPrint($run['html']), 'the invoiced order still goes to formularprint.php');
+        $this->assertSame([$mailFirst['id']], $this->handedToPrint($run['html']), 'the invoiced order still goes to formularprint.php');
         $this->assertStringNotContainsString('URL=ordre.php', $run['html']);
         $alert = (string)self::alert($run['html']);
         $this->assertStringContainsString("Ordre {$stopped['ordrenr']}: Vare tilhører ikke nogen varegruppe", $alert);
         $this->assertStringContainsString('heller ikke faktureret', $alert);
+    }
+
+    /** The order count of the hand-off counted the order levering() stopped on, so formularprint.php stopped the print. */
+    public function test_a_stop_inside_delivery_hands_over_an_earlier_print_that_formularprint_can_print(): void
+    {
+        $item = self::$fx->item(['stocked' => false]);
+        $print = $this->subscription('Udskrift');
+        $stopped = $this->subscription('Ingen Gruppe', $item);
+        $after = $this->subscription('Efter');
+        self::rows('UPDATE varer SET gruppe = 0 WHERE id = $1', [$item['id']]);
+
+        $run = $this->fakturer([[$print, 'PDF'], [$stopped, 'PDF'], [$after, 'PDF']]);
+
+        $this->assertGreaterThanOrEqual(3, $this->orderStatus($print));
+        $this->assertLessThan(3, $this->orderStatus($stopped));
+        $this->assertSame([$print['id']], $this->handedToPrint($run['html']));
+        $this->assertPrintStarts($run['html']);
+    }
+
+    /** Without an ebConnect login an OIOUBL invoice is saved for upload by hand and is not printed: it is not counted. */
+    public function test_an_oioubl_invoice_without_an_ebconnect_login_is_not_counted_for_print(): void
+    {
+        self::rows("UPDATE grupper SET box8 = '' WHERE art = 'DIV' AND kodenr = '2'");
+        $print = $this->subscription('Udskrift');
+        $oioubl = $this->subscription('Oioubl Uden Login');
+        $refused = $this->subscription('Afvist');
+
+        $run = $this->fakturer([[$print, 'PDF'], [$oioubl, 'oioubl'], [$refused, 'PDF', '5']]);
+
+        $this->assertGreaterThanOrEqual(3, $this->orderStatus($oioubl));
+        $this->assertLessThan(3, $this->orderStatus($refused));
+        $this->assertSame([$print['id']], $this->handedToPrint($run['html']));
+        $this->assertStringContainsString("Ordre {$refused['ordrenr']}", (string)self::alert($run['html']));
+        $this->assertPrintStarts($run['html']);
+        @unlink($this->xmlFile($oioubl));
     }
 
     public function test_a_run_where_everything_succeeds_is_unchanged(): void

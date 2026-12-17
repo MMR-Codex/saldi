@@ -63,6 +63,7 @@
 //                 Each order is committed before its file is sent, so a later rollback can never undo an invoice that has left Saldi.
 //                 While levering() and bogfor() run, $webservice is set, so a refused cost transfer or a failed write comes back as bogfor()'s answer instead of stopping the page.
 //                 Their alerts are kept for the summary and their redirects to the order page are dropped; when levering() itself stops the page, the orders already invoiced are still handed over.
+//                 The order count handed to formularprint.php is the number of orders in the hand-off, not a running count, so an order that stopped or was not printed no longer makes it stop the print.
 print "<script>
 	function fokuser(that, fgcolor, bgcolor){
 	that.style.color = fgcolor;
@@ -380,7 +381,6 @@ if ($_GET['ordreliste']) {
 		}
 	}
 	if ($submit=='Fakturer' && !$fejltekst) {
-		$y=0;
 		$udskriv=NULL;
 		// An order that fails does not stop the run: the rest are invoiced, and the orders already invoiced still go to
 		// formularprint.php. What failed is listed in one message at the end.
@@ -404,7 +404,7 @@ if ($_GET['ordreliste']) {
 			return array($beskeder,$udskrift);
 		};
 		// The summary, and the hand-off of the invoiced orders to formularprint.php. Returns true when it hands off.
-		$afslut=function () use (&$y,&$udskriv,&$ikkeFaktureret,&$ikkeBekraeftet,&$advarsler,$charset) {
+		$afslut=function () use (&$udskriv,&$ikkeFaktureret,&$ikkeBekraeftet,&$advarsler,$charset) {
 			$opsummering=array();
 			if ($ikkeBekraeftet) {
 				$opsummering[]="Afsendelsen til ebConnect af disse fakturaer kunne ikke bekr&aelig;ftes. De er faktureret og bogf&oslash;rt. Tjek hos ebConnect, om filen er modtaget, f&oslash;r du sender igen, og tjek brugernavn og adgangskode til ftp hos ebConnect:\n".implode("\n",$ikkeBekraeftet);
@@ -422,7 +422,7 @@ if ($_GET['ordreliste']) {
 				$alertJs="alert(".json_encode($alertTekst,JSON_INVALID_UTF8_SUBSTITUTE).")";
 			}
 			if ($udskriv) {
-				$printUrl="formularprint.php?id=-1&returside=ordreliste.php&ordre_antal=$y&skriv=$udskriv&formular=4";
+				$printUrl="formularprint.php?id=-1&returside=ordreliste.php&ordre_antal=".count(explode(',',$udskriv))."&skriv=$udskriv&formular=4";
 				if ($alertJs) {
 					// The message is shown first; closing it opens the mails and prints of the invoiced orders.
 					print "<BODY onLoad=\"javascript:".htmlspecialchars("$alertJs;window.location.replace(".json_encode($printUrl).")",ENT_QUOTES)."\">\n";
@@ -462,7 +462,6 @@ if ($_GET['ordreliste']) {
 					if($art=="DO") $oioubl='faktura';
 					else $oioubl='kreditnota';
 				} else $oioubl=NULL;
-				$y++;
 				$igang=$ordreliste[$x];
 				$GLOBALS['webservice']=true;
 				ob_start();
@@ -476,7 +475,6 @@ if ($_GET['ordreliste']) {
 				if ($svar!='OK') {
 					// bogfor() has rolled its own work back; this ends the page's transaction around levering().
 					transaktion('rollback');
-					$y--;
 					$ikkeFaktureret[]="Ordre ".$ordreNr($ordreliste[$x]).": $svar".($beskeder ? " (".implode(' ',$beskeder).")" : "");
 					continue;
 				}
@@ -485,14 +483,13 @@ if ($_GET['ordreliste']) {
 				// Committed before anything leaves Saldi, so a file sent to ebConnect is never undone by a later rollback.
 				transaktion('commit');
 				if (!empty($GLOBALS['db_modify_fejl'])) {
-					$y--;
 					$ikkeFaktureret[]="Ordre ".$ordreNr($ordreliste[$x]).": databasefejl under faktureringen. Kontroll&eacute;r ordren, f&oslash;r den sendes";
 					continue;
 				}
 				shopSyncDrainQueue();
 				shopSyncAlertFailedItems();
 				if ($pbs[$x]) {
-					$y--;  #20130117
+					// A PBS invoice goes with the PBS delivery, not to formularprint.php. #20130117
 				}	elseif ($oioubl) {
 					$printfilnavn="doktype-faktura_dokid-".$ordreliste[$x].".xml";
 					$fp=fopen("../temp/$db/$printfilnavn","w");
@@ -517,7 +514,6 @@ if ($_GET['ordreliste']) {
 						} else {
 							print "<tr><td>Gem <a href=\"../temp/$db/$printfilnavn\">$printfilnavn</a> på din computer og upload til din udbyder</td></td>";
 						}
-						$y--;
 					}
 				}	elseif ($udskriv) $udskriv.=",$ordreliste[$x]";
 				else $udskriv="$ordreliste[$x]";

@@ -21,7 +21,8 @@
 //           copies a subscription order for its next invoice (query "id=12"),
 //           or the pages the order page's Fakturér hands over to, debitor/levering.php
 //           and debitor/bogfor.php (query "id=12&hurtigfakt=on"), or
-//           debitor/massefakt.php, bulk invoicing (query "valg=ordrer")
+//           debitor/massefakt.php, bulk invoicing (query "valg=ordrer"), or debitor/formularprint.php,
+//           the print of the orders a page hands over (query "id=-1&ordre_antal=2&skriv=7,8&formular=4")
 //
 // Prints one JSON line on stdout:
 //   status   - the HTTP status the page set
@@ -41,6 +42,7 @@
 // 20261117 CL/ASR Or debitor/genfakturer.php, for the subscription copy test (audit finding sales-F2).
 // 20261119 CL/ASR Or debitor/levering.php, debitor/bogfor.php and debitor/massefakt.php, for the reverse-charge invoicing tests (audit finding p1-sales-F1).
 // 20261217 CL/MMR SST-1079 CHARTEST_EXEC_PATH sets $exec_path, for the fake ncftp of RetGenfaktInvoiceRunTest.
+//                 Or debitor/formularprint.php, which RetGenfaktInvoiceRunTest follows the hand-off to.
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_debitor_order_page.php <query string> <session_id> [body] [page]\n");
@@ -51,7 +53,7 @@ $chartestSessionId = $argv[2];
 $chartestBody = $argv[3] ?? '';
 $chartestPage = $argv[4] ?? 'debitor/ordre.php';
 if (!in_array($chartestPage, ['debitor/ordre.php', 'finans/ordre.php', 'debitor/ret_genfakt.php', 'debitor/genfakturer.php',
-    'debitor/levering.php', 'debitor/bogfor.php', 'debitor/massefakt.php'], true)) {
+    'debitor/levering.php', 'debitor/bogfor.php', 'debitor/massefakt.php', 'debitor/formularprint.php'], true)) {
     fwrite(STDERR, "unknown page $chartestPage\n");
     exit(2);
 }
