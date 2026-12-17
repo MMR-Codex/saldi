@@ -212,6 +212,7 @@
 // 20261208 CL/MMR SST-1008 bogfor() and batch_salg(): braces on the one-line bodies in the edited blocks, and the voucher include is anchored with __DIR__ (Codex).
 // 20261217 CL/MMR SST-1162 bogfor_nu() and forkontrolPosteringsbalance(): a line's VAT is calculated on its invoiced share (procent), as momsupdat() does.
 // 20261217 CL/MMR SST-1162 bogfor_nu(): the VAT comparison before posting counts a line like the posting (amount discount, invoiced share), so the step to the header VAT stays a few øre (Codex).
+// 20261217 CL/MMR SST-1162 bogfor_nu(): the step of the line VAT to the header VAT is made at once instead of one øre per pass, and the order id in its query is cast (Codex).
 // 20261222 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped (live twin of #1568).
 //                The surcharge is given to opret_ordrelinje() at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
@@ -2926,7 +2927,7 @@ function bogfor_nu($id, $kilde) {
 		else
 			$bilag = trim($fakturanr);
 		$udlign = 0;
-		$qtxt = "select pris,vat_price,antal,rabat,rabatart,procent,momssats,momsfri,omvbet,vat_account from ordrelinjer where ordre_id='$ordre_id' order by vat_account";
+		$qtxt = "select pris,vat_price,antal,rabat,rabatart,procent,momssats,momsfri,omvbet,vat_account from ordrelinjer where ordre_id='" . (int)$ordre_id . "' order by vat_account";
 		$q2 = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 		while ($r2 = db_fetch_array($q2)) {
 			if ($r2['momssats'] && !$r2['momsfri'] && !($r2['omvbet'] && $art != 'PO')) { # 20261119 no VAT on a reverse-charge line of an invoice
@@ -3535,25 +3536,18 @@ function bogfor_nu($id, $kilde) {
 	}
 	$moms = afrund($moms, 2);
 	$lineVatTotal = afrund($lineVatTotal, 2);
-	while (count($vatAccount) && afrund($moms - $lineVatTotal, 2) >= 0.01) { #20190311 #20260824 Sawaneh JOB-056 count() da tom kontoliste ellers giver uendelig loekke
-		for ($v = 0; $v < count($vatAccount); $v++) {
-			if (afrund($moms - $lineVatTotal, 2) >= 0.01) {
-				$vatAmount[$v] += 0.01;
-				$lineVatTotal += 0.01;
-				$moms = afrund($moms, 2);
-				$lineVatTotal = afrund($lineVatTotal, 2);
-			}
+	# 20261217 SST-1162 The step to the header VAT is made at once: the same 0.01 per VAT account in turn as the loops
+	# (#20190311, JOB-056 count()) made, which took one pass per øre and minutes for a large difference.
+	$vatAccountCount = count($vatAccount);
+	$centDiff = (int)round(($moms - $lineVatTotal) * 100);
+	if ($vatAccountCount && $centDiff) {
+		$centsPerAccount = intdiv(abs($centDiff), $vatAccountCount);
+		$extraCents = abs($centDiff) % $vatAccountCount;
+		$centSign = ($centDiff > 0) ? 1 : -1;
+		for ($v = 0; $v < $vatAccountCount; $v++) {
+			$vatAmount[$v] += $centSign * ($centsPerAccount + (($v < $extraCents) ? 1 : 0)) / 100;
 		}
-	}
-	while (count($vatAccount) && afrund($lineVatTotal - $moms, 2) >= 0.01) { #20190311 #20260824 Sawaneh JOB-056 count()
-		for ($v = 0; $v < count($vatAccount); $v++) {
-			if (afrund($lineVatTotal - $moms, 2) >= 0.01) {
-				$vatAmount[$v] -= 0.01;
-				$lineVatTotal -= 0.01;
-				$moms = afrund($moms, 2);
-				$lineVatTotal = afrund($lineVatTotal, 2);
-			}
-		}
+		$lineVatTotal = afrund($lineVatTotal + $centDiff / 100, 2);
 	}
 	if (abs($moms - $lineVatTotal) >= 0.01) {
 		alert("Momsfejl $moms != $lineVatTotal");
