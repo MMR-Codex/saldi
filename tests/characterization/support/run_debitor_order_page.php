@@ -30,6 +30,9 @@
 //              "path:line: message" (path from the repository root), as
 //              run_kreditor_order_page.php reports them; deprecations apart.
 //
+// The environment variable CHARTEST_EXEC_PATH, when set, becomes $exec_path (the folder
+// includes/settings.php otherwise sets to /usr/bin), so a test can put a fake ncftp there.
+//
 // History:
 // 20261105 CL/LH Created for RestOrderLineTotalsTest, after run_kreditor_order_page.php.
 // 20261105 CL/LH A third argument posts a form body, and the request's warnings are reported, for OrderLinePositionsRaceTest.
@@ -37,6 +40,7 @@
 //                Or debitor/ret_genfakt.php, the subscription orders' line editor.
 // 20261117 CL/ASR Or debitor/genfakturer.php, for the subscription copy test (audit finding sales-F2).
 // 20261119 CL/ASR Or debitor/levering.php, debitor/bogfor.php and debitor/massefakt.php, for the reverse-charge invoicing tests (audit finding p1-sales-F1).
+// 20261217 CL/MMR SST-1079 CHARTEST_EXEC_PATH sets $exec_path, for the fake ncftp of RetGenfaktInvoiceRunTest.
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_debitor_order_page.php <query string> <session_id> [body] [page]\n");
@@ -86,6 +90,9 @@ if ($chartestBody !== '') {
 $_REQUEST = $_GET + $_POST;
 
 ini_set('session.save_path', sys_get_temp_dir());
+if (getenv('CHARTEST_EXEC_PATH')) {
+    $exec_path = getenv('CHARTEST_EXEC_PATH');
+}
 session_id($chartestSessionId);
 
 chdir(dirname(__DIR__, 3) . '/' . dirname($chartestPage)); // the page uses ../includes/... and orderIncludes/... relative includes

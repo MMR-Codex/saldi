@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ret_genfakt.php --- ver 5.1.1 --- 2026-12-03 ---
+// --- debitor/ret_genfakt.php --- ver 5.1.1 --- 2026-12-17 ---
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -58,6 +58,9 @@
 // 20261126 CL/SZ SST-927 A name with a byte that isn't UTF-8 no longer blanks the message: json_encode() substitutes it.
 // 20261130 CL/MMR SST-1052 The OIOUBL file is sent and checked with ncftpPutVerified() (no shell); the XML is only removed after a verified transfer.
 // 20261203 CL/MMR SST-1052 A send that could not be confirmed (not sent, or not checked by downloading it again) says so and asks the user to check with ebConnect before sending again, instead of "fejlet".
+// 20261217 CL/MMR SST-1079 Fakturer no longer stops in the middle of the run when an OIOUBL send to ebConnect cannot be confirmed or posting refuses an order.
+//                 The run carries on, the orders already invoiced still go to formularprint.php for mail and print, and one message lists what failed.
+//                 Each order is committed before its file is sent, so a later rollback can never undo an invoice that has left Saldi.
 print "<script>
 	function fokuser(that, fgcolor, bgcolor){
 	that.style.color = fgcolor;
@@ -377,6 +380,10 @@ if ($_GET['ordreliste']) {
 	if ($submit=='Fakturer' && !$fejltekst) {
 		$y=0;
 		$udskriv=NULL;
+		// An order that fails does not stop the run: the rest are invoiced, and the orders already invoiced still go to
+		// formularprint.php. What failed is listed in one message at the end.
+		$ikkeFaktureret=array();
+		$ikkeBekraeftet=array();
 		for ($x=0 ; $x<=$ordreantal ; $x++) {
 			if ($ordreliste[$x]) {
 				($udskriv_til[$x]=='email')?$mail_fakt[$x]='on':$mail_fakt[$x]='';  #20130117
@@ -389,58 +396,83 @@ if ($_GET['ordreliste']) {
 				transaktion('begin');
 				levering($ordreliste[$x],'on','on','');
 				$svar=bogfor($ordreliste[$x],'on','on');
-				if ($svar=='OK') {
-					if ($pbs[$x]) {
-						pbsfakt($ordreliste[$x]);
-						$y--;  #20130117
-					}	elseif ($oioubl) {
-						$printfilnavn="doktype-faktura_dokid-".$ordreliste[$x].".xml";
-						$fp=fopen("../temp/$db/$printfilnavn","w");
-						fwrite($fp,base64_encode(oioubldoc_faktura($ordreliste[$x],'faktura',NULL)));
-						fclose($fp);
-#cho "'oioubl_dok.php?id=$ordreliste[$x]&doktype=$oioubl&genfakt=1' ,'' ,'$jsvars'<br>";
-#						print "<BODY onLoad=\"JavaScript:window.open('oioubl_dok.php?id=$ordreliste[$x]&doktype=$oioubl&genfakt=1' ,'' ,'$jsvars');\">\n";
-						$r=db_fetch_array(db_select("select box8 from grupper where art = 'DIV' and kodenr = '2'",__FILE__ . " linje " . __LINE__));
-						if ($r['box8']) {
-							list($oiourl,$oiobruger,$oiokode)=explode(chr(9),$r['box8']);
-							if ($oiourl&&$oiobruger&&$oiokode) {
-								require_once(__DIR__ . '/../includes/ncftpFunc.php');
-								// Sent and checked by downloading it again (ncftpPutVerified()); the XML is only removed after that check.
-								if (ncftpPutVerified($oiourl, $oiobruger, $oiokode, array("set confirm-close no"), array("set confirm-close no"), "../temp/$db", $printfilnavn, $printfilnavn, "oioftplog.$ordreliste[$x]")) {
-									unlink("../temp/$db/$printfilnavn"); 
-#cho 'unlink(\"../temp/$db/$printfilnavn\")';
-									print "<tr><td>$printfilnavn overført til $oiourl</td></tr>";
-								} else {
-									print "<BODY onLoad=\"javascript:alert('Afsendelse af $printfilnavn kunne ikke bekr&aelig;ftes. Tjek hos ebConnect, om filen er modtaget, f&oslash;r du sender igen, og tjek brugernavn og adgangskode til ftp hos ebConnect')\">";
-									exit;
-								}
-							} else {
-								print "<tr><td>Gem <a href=\"../temp/$db/$printfilnavn\">$printfilnavn</a> på din computer og upload til din udbyder</td></td>"; 
-							}
-							$y--;
-						}
-					}	elseif ($udskriv) $udskriv.=",$ordreliste[$x]";
-					else $udskriv="$ordreliste[$x]"; 
-#xit;
-					transaktion('commit');
-					if (empty($GLOBALS['db_modify_fejl'])) {
-						shopSyncDrainQueue();
-						shopSyncAlertFailedItems();
-					}
-				} elseif ($ordreantal) {
-					if (strpos($svar,'invoicedate prior to')) $tekst="Genfaktureringsdato før fakturadato";
-					else $tekst="Der er konstateret en ubalance i posteringssummen\\nfor ordre $ordreliste[$x]\\nkontakt venligst Danosoft på tlf. +45 46902208";
-					print "<BODY onLoad=\"javascript:alert('$svar')\">\n";
-					print "<meta http-equiv=\"refresh\" content=\"0;URL=$returside\">";
-					exit;
+				if ($svar!='OK') {
+					// bogfor() has rolled its own work back; this ends the page's transaction around levering().
+					transaktion('rollback');
+					$y--;
+					$r=db_fetch_array(db_select("select ordrenr from ordrer where id = '".(int)$ordreliste[$x]."'",__FILE__ . " linje " . __LINE__));
+					$ikkeFaktureret[]="Ordre ".($r ? $r['ordrenr'] : (int)$ordreliste[$x]).": $svar";
+					continue;
 				}
+				if ($pbs[$x]) pbsfakt($ordreliste[$x]);
+				// Committed before anything leaves Saldi, so a file sent to ebConnect is never undone by a later rollback.
+				transaktion('commit');
+				if (!empty($GLOBALS['db_modify_fejl'])) {
+					$y--;
+					$r=db_fetch_array(db_select("select ordrenr from ordrer where id = '".(int)$ordreliste[$x]."'",__FILE__ . " linje " . __LINE__));
+					$ikkeFaktureret[]="Ordre ".($r ? $r['ordrenr'] : (int)$ordreliste[$x]).": databasefejl under faktureringen. Kontroll&eacute;r ordren, f&oslash;r den sendes";
+					continue;
+				}
+				shopSyncDrainQueue();
+				shopSyncAlertFailedItems();
+				if ($pbs[$x]) {
+					$y--;  #20130117
+				}	elseif ($oioubl) {
+					$printfilnavn="doktype-faktura_dokid-".$ordreliste[$x].".xml";
+					$fp=fopen("../temp/$db/$printfilnavn","w");
+					fwrite($fp,base64_encode(oioubldoc_faktura($ordreliste[$x],'faktura',NULL)));
+					fclose($fp);
+#cho "'oioubl_dok.php?id=$ordreliste[$x]&doktype=$oioubl&genfakt=1' ,'' ,'$jsvars'<br>";
+#					print "<BODY onLoad=\"JavaScript:window.open('oioubl_dok.php?id=$ordreliste[$x]&doktype=$oioubl&genfakt=1' ,'' ,'$jsvars');\">\n";
+					$r=db_fetch_array(db_select("select box8 from grupper where art = 'DIV' and kodenr = '2'",__FILE__ . " linje " . __LINE__));
+					if ($r['box8']) {
+						list($oiourl,$oiobruger,$oiokode)=explode(chr(9),$r['box8']);
+						if ($oiourl&&$oiobruger&&$oiokode) {
+							require_once(__DIR__ . '/../includes/ncftpFunc.php');
+							// Sent and checked by downloading it again (ncftpPutVerified()); the XML is only removed after that check.
+							if (ncftpPutVerified($oiourl, $oiobruger, $oiokode, array("set confirm-close no"), array("set confirm-close no"), "../temp/$db", $printfilnavn, $printfilnavn, "oioftplog.$ordreliste[$x]")) {
+								unlink("../temp/$db/$printfilnavn");
+#cho 'unlink(\"../temp/$db/$printfilnavn\")';
+								print "<tr><td>$printfilnavn overført til $oiourl</td></tr>";
+							} else {
+								$r=db_fetch_array(db_select("select ordrenr,fakturanr from ordrer where id = '".(int)$ordreliste[$x]."'",__FILE__ . " linje " . __LINE__));
+								$ikkeBekraeftet[]="Ordre $r[ordrenr], faktura $r[fakturanr] ($printfilnavn)";
+							}
+						} else {
+							print "<tr><td>Gem <a href=\"../temp/$db/$printfilnavn\">$printfilnavn</a> på din computer og upload til din udbyder</td></td>";
+						}
+						$y--;
+					}
+				}	elseif ($udskriv) $udskriv.=",$ordreliste[$x]";
+				else $udskriv="$ordreliste[$x]";
 			}
 		}
+		$opsummering=array();
+		if ($ikkeBekraeftet) {
+			$opsummering[]="Afsendelsen til ebConnect af disse fakturaer kunne ikke bekr&aelig;ftes. De er faktureret og bogf&oslash;rt. Tjek hos ebConnect, om filen er modtaget, f&oslash;r du sender igen, og tjek brugernavn og adgangskode til ftp hos ebConnect:\n".implode("\n",$ikkeBekraeftet);
+		}
+		if ($ikkeFaktureret) {
+			$opsummering[]="Disse ordrer er ikke faktureret:\n".implode("\n",$ikkeFaktureret);
+		}
+		$alertJs=NULL;
+		if ($opsummering) {
+			$alertTekst=html_entity_decode(implode("\n\n",$opsummering),ENT_QUOTES,$charset);
+			if ($charset != 'UTF-8') $alertTekst=mb_convert_encoding($alertTekst,'UTF-8',$charset);
+			$alertJs="alert(".json_encode($alertTekst,JSON_INVALID_UTF8_SUBSTITUTE).")";
+		}
 		if ($udskriv) {
-			print "<meta http-equiv=\"refresh\" content=\"0;URL=formularprint.php?id=-1&returside=ordreliste.php&ordre_antal=$y&skriv=$udskriv&formular=4\">";
+			$printUrl="formularprint.php?id=-1&returside=ordreliste.php&ordre_antal=$y&skriv=$udskriv&formular=4";
+			if ($alertJs) {
+				// The message is shown first; closing it opens the mails and prints of the invoiced orders.
+				print "<BODY onLoad=\"javascript:".htmlspecialchars("$alertJs;window.location.replace(".json_encode($printUrl).")",ENT_QUOTES)."\">\n";
+			} else {
+				print "<meta http-equiv=\"refresh\" content=\"0;URL=$printUrl\">";
+			}
 #			print "<BODY onLoad=\"JavaScript:window.open('formularprint.php?id=-1&ordre_antal=$y&skriv=$udskriv&formular=4' , '' , ',statusbar=no,menubar=no,titlebar=no,toolbar=no,scrollbars=yes, location=1');\">";
 			exit;
 		}
+		// Nothing to print or mail: the page is drawn again with the orders that were not invoiced.
+		if ($alertJs) print "<BODY onLoad=\"javascript:".htmlspecialchars($alertJs,ENT_QUOTES)."\">\n";
 	}
 }
 ##########################################################################################################################################
