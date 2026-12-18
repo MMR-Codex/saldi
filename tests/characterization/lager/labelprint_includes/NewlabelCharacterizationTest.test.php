@@ -5,6 +5,7 @@ declare(strict_types=1);
 use PHPUnit\Framework\TestCase;
 
 // 20261111 CDX/NTR Own a fresh UUID tenant instead of relying on a pre-existing saldi_chartest.
+// 20261218 CL/MMR SST-1165 A kn item number or barcode without id/account/condition prints the kn item, not the kb item; no item stops a plain print and leaves a Mit salg print to its mylabel row.
 
 require_once __DIR__ . '/../../support/database/TestDatabase.php';
 
@@ -480,7 +481,7 @@ final class NewlabelCharacterizationTest extends TestCase
     }
 
     /**
-     * @param array{txt: string, account?: string, condition?: string, printIds?: string, id?: int|null, page?: int|null, single?: int} $args
+     * @param array{txt: string, account?: string, condition?: string, printIds?: string, id?: int|null, page?: int|null, single?: int, varenr?: string|null, stregkode?: string|null} $args
      */
     private function renderLabel(array $args): string
     {
@@ -492,8 +493,8 @@ final class NewlabelCharacterizationTest extends TestCase
         $id = $args['id'] ?? null;
         $labelId = null;
         $img = null;
-        $stregkode = null;
-        $varenr = null;
+        $stregkode = $args['stregkode'] ?? null;
+        $varenr = $args['varenr'] ?? null;
         $page = $args['page'] ?? null;
         $single = $args['single'] ?? 0;
         $qty = null;
@@ -506,5 +507,148 @@ final class NewlabelCharacterizationTest extends TestCase
         unlink($filename);
 
         return $html;
+    }
+
+    /** SST-1165: a consignor with a new (kn) and a used (kb) item, as the ticket's reprosteps. */
+    private const KN_ACCOUNT = '2468';
+
+    /** Seeds debtor KN_ACCOUNT with knsil<account> «Ny jakke» and, unless $withUsed is false, kbsil<account> «Brugt jakke». */
+    private function seedNewAndUsedItems(bool $withUsed = true): void
+    {
+        db_modify("delete from adresser where kontonr = '" . self::KN_ACCOUNT . "'", __FILE__ . ' linje ' . __LINE__);
+        db_modify("insert into adresser (kontonr, art, firmanavn) values ('" . self::KN_ACCOUNT . "', 'D', 'SST-1165 konto')", __FILE__ . ' linje ' . __LINE__);
+        $this->seedItem('knsil' . self::KN_ACCOUNT, 'Ny jakke', '100.00');
+        db_modify("delete from varer where varenr = 'kbsil" . self::KN_ACCOUNT . "'", __FILE__ . ' linje ' . __LINE__);
+        if ($withUsed) {
+            $this->seedItem('kbsil' . self::KN_ACCOUNT, 'Brugt jakke', '50.00');
+        }
+    }
+
+    private function itemTemplate(): string
+    {
+        return "\$cols=1;\n\$rows=1;\n\$txtlen=40;\n<top>\n<div id=\"main\">\n</top>\n\n" .
+            "<p>\nVare: \$varenr<br>\nTekst: \$beskrivelse<br>\nTekst2: \$minbeskrivelse<br>\n</p>\n\n" .
+            "<bottom>\n</div>\n/bottom;";
+    }
+
+    /**
+     * @return array<string, array{array<string, string>, string, string}>
+     */
+    public static function kommissionItemCalls(): array
+    {
+        $kn = 'knsil' . self::KN_ACCOUNT;
+        $kb = 'kbsil' . self::KN_ACCOUNT;
+        return [
+            'kn item number only'               => [['varenr' => $kn], $kn, 'Ny jakke'],
+            'kn barcode only'                   => [['stregkode' => $kn], $kn, 'Ny jakke'],
+            'kn item number with its account'   => [['varenr' => $kn, 'account' => self::KN_ACCOUNT], $kn, 'Ny jakke'],
+            'kn item number with condition new' => [['varenr' => $kn, 'condition' => 'new'], $kn, 'Ny jakke'],
+            'kb item number only (control)'     => [['varenr' => $kb], $kb, 'Brugt jakke'],
+        ];
+    }
+
+    /**
+     * SST-1165: lager/labelprint.php called with varenr= or stregkode= of a kn item, without id and without account or
+     * condition. newlabel.php set the condition to «n», but looks a kn item up only for «new», so it printed the kb item's
+     * number and text.
+     *
+     * @param array<string, string> $call
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('kommissionItemCalls')]
+    public function testAKommissionItemNumberWithoutIdPrintsThatItem(array $call, string $varenr, string $text): void
+    {
+        $this->seedNewAndUsedItems();
+
+        $html = $this->renderLabel(['txt' => $this->itemTemplate(), 'id' => 0] + $call);
+
+        self::assertStringContainsString("Vare: $varenr<br>", $html);
+        self::assertStringContainsString("Tekst: $text<br>", $html);
+    }
+
+    /**
+     * SST-1165: a kn item number whose item does not exist (here: only the kb item is gone, and the kn item number
+     * names another account) looked the item up with varer.id = '', which fails on PostgreSQL. A plain print has
+     * nothing to print then, so it stops with a message and writes no label.
+     */
+    public function testAPlainPrintOfAKommissionItemThatDoesNotExistStopsWithAMessage(): void
+    {
+        $this->seedNewAndUsedItems(false);
+
+        $run = $this->renderLabelInChildProcess(['varenr' => 'knsil1357']);
+
+        self::assertStringContainsString('Der findes ingen vare til labelen', $run['out']);
+        self::assertStringNotContainsString('Uforudset', $run['out'], 'no database error');
+        self::assertStringNotContainsString('invalid input syntax', $run['out'] . $run['err']);
+        self::assertFalse($run['file'], 'no label file is left behind');
+    }
+
+    /**
+     * A Mit salg print (printIds of a mylabel row) prints from the mylabel row, also when the consignor has no item of
+     * that condition; the item is looked up with id 0, not with an empty id.
+     */
+    public function testAMitSalgPrintWithoutAMatchingItemStillPrintsItsMylabelRow(): void
+    {
+        $this->seedNewAndUsedItems();
+        db_modify("delete from varer where varenr = 'knsil" . self::KN_ACCOUNT . "'", __FILE__ . ' linje ' . __LINE__);
+        $acc = db_fetch_array(db_select("select id from adresser where kontonr = '" . self::KN_ACCOUNT . "'", __FILE__ . ' linje ' . __LINE__));
+        db_modify("delete from mylabel where account_id = " . (int)$acc['id'], __FILE__ . ' linje ' . __LINE__);
+        db_modify(
+            "insert into mylabel (account_id, price, description, barcode, hidden, created) values " .
+            "(" . (int)$acc['id'] . ", 75, 'Mit salg kjole', 'BC2468', FALSE, '010126')",
+            __FILE__ . ' linje ' . __LINE__
+        );
+        $row = db_fetch_array(db_select("select id from mylabel where account_id = " . (int)$acc['id'], __FILE__ . ' linje ' . __LINE__));
+
+        $run = $this->renderLabelInChildProcess(['account' => self::KN_ACCOUNT, 'condition' => 'new', 'printIds' => (string)$row['id']]);
+
+        self::assertStringNotContainsString('Uforudset', $run['out'], 'no database error');
+        self::assertStringNotContainsString('invalid input syntax', $run['out'] . $run['err']);
+        self::assertIsString($run['file'], 'the label file is written');
+        self::assertStringContainsString('Tekst2: Mit salg kjole<br>', $run['file']);
+    }
+
+    /**
+     * Runs newlabel.php in a child PHP process (it may exit) against this class's tenant, as lager/labelprint.php does.
+     *
+     * @param array<string, string> $args varenr, stregkode, account, condition, printIds
+     * @return array{out: string, err: string, file: string|false} The page output, stderr and the label file (false when none).
+     */
+    private function renderLabelInChildProcess(array $args): array
+    {
+        $filename = tempnam(sys_get_temp_dir(), 'sst1165_char_');
+        unlink($filename);
+        $filename .= '.html';
+        $vars = [
+            'txt' => $this->itemTemplate(), 'account' => $args['account'] ?? '', 'condition' => $args['condition'] ?? '',
+            'printIds' => $args['printIds'] ?? '', 'id' => 0, 'labelId' => null, 'img' => null,
+            'stregkode' => $args['stregkode'] ?? null, 'varenr' => $args['varenr'] ?? null, 'page' => null, 'single' => 0,
+            'qty' => null, 'brotherTD' => 0, 'filename' => $filename, 'sprog_id' => 1,
+        ];
+        $root = self::$repoRoot;
+        $script = 'chdir(' . var_export("$root/lager", true) . ');'
+            . '$_SERVER["REQUEST_URI"] = "/saldi/lager/labelprint.php"; $_SERVER["REMOTE_ADDR"] = "127.0.0.1";'
+            . 'require ' . var_export("$root/tests/characterization/support/database/TestDatabase.php", true) . ';'
+            . 'ob_start(); require ' . var_export("$root/includes/connect.php", true) . ';'
+            . 'require_once ' . var_export("$root/includes/std_func.php", true) . '; ob_end_clean();'
+            . '$db = ' . var_export(self::$database->name(), true) . '; $db_type = "postgresql";'
+            . '$connection = TestDatabase::connect($db);'
+            . 'extract(' . var_export($vars, true) . ');'
+            . 'include ' . var_export("$root/lager/labelprint_includes/newlabel.php", true) . ';'
+            . 'echo "\nLABEL DONE\n";';
+        $process = proc_open([PHP_BINARY, '-d', 'display_errors=stderr', '-d', 'log_errors=0', '-r', $script],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        self::assertIsResource($process);
+        fclose($pipes[0]);
+        $out = (string)stream_get_contents($pipes[1]);
+        $err = (string)stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($process);
+        self::assertStringNotContainsString('Fatal error', $err);
+        $file = is_file($filename) ? (string)file_get_contents($filename) : false;
+        if (is_file($filename)) {
+            unlink($filename);
+        }
+        return ['out' => $out, 'err' => $err, 'file' => $file];
     }
 }

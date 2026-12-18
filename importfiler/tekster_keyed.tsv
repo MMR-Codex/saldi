@@ -10292,6 +10292,7 @@ journal.export.title	Eksportér alle kladdens gemte linjer til en CSV-fil (regne
 journal.export.unsaved	Kladden har ændringer, som ikke er gemt. Filen får kun de gemte linjer med. Vil du eksportere alligevel?	The journal has changes that are not saved. The file only includes the saved lines. Export anyway?	Kladden har endringer som ikke er lagret. Filen tar bare med de lagrede linjene. Vil du eksportere likevel?
 journal.post.outside_fiscal_year	Kladden er ikke bogført. Bilag %s har datoen %s, som ligger uden for det aktive regnskabsår (%s - %s).	The journal was not posted. Voucher %s is dated %s, which is outside the active fiscal year (%s - %s).	Kladden er ikke bokført. Bilag %s har datoen %s, som ligger utenfor det aktive regnskapsåret (%s - %s).
 kassekladde.bilag.renumbered_other_year	Bilagsnummer %s hører til et andet regnskabsår end linjens dato. Linjen er gemt som bilag %s.	Voucher number %s belongs to another fiscal year than the line's date. The line was saved as voucher %s.	Bilagsnummer %s tilhører et annet regnskapsår enn linjens dato. Linjen er lagret som bilag %s.
+labelprint.item_missing	Der findes ingen vare til labelen. Labelen er ikke udskrevet.	There is no item for the label. The label was not printed.	Det finnes ingen vare til etiketten. Etiketten er ikke skrevet ut.
 login.back	Tilbage til login	Back to login	Tilbake til innlogging
 login.forgot.again	Send igen	Send again	Send på nytt
 login.forgot.code_valid	Koden gælder i 1 time.	The code is valid for 1 hour.	Koden gjelder i 1 time.

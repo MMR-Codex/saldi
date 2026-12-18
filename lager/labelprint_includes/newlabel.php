@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ----------/lager//labelprint_includes/newlabel.php--lap 4.1.0---2024-01-23	---
+// ----------/lager//labelprint_includes/newlabel.php--ver 5.1.1---2026-12-18	---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -20,7 +20,7 @@
 // but WITHOUT ANY KIND OF CLAIM OR WARRANTY.
 // See GNU General Public License for more details.
 //
-// Copyright (c) 2020-2024 saldi.dk aps
+// Copyright (c) 2020-2026 Danosoft ApS
 // ----------------------------------------------------------------------
 // 
 // 20200702 PHR Added support for more labels.
@@ -51,6 +51,8 @@
 // 20260916 LOE SST-790: $dkkpris is blanked on a zero price too (review follow-up).
 // 20261009 CL/NTR $enhedspris/$enhed branch reads $r['salgspris'] instead of the non-existent
 //                 $r['pris'] (varer has no pris column), matching the sibling else branch.
+// 20261218 CL/MMR SST-1165 The condition taken from a kommission item number or barcode is «new» (kn) or «used» (kb), as Mit salg sends it, so a kn item is looked up as kn___<account>, not kb.
+//                 When no item matches the account and condition, a label that has no Mit salg row to print from stops with a message, and a Mit salg label looks the item up with id 0, not with an empty id.
 
 $line=explode("\n",$txt);
 $top=$txt='';
@@ -108,7 +110,7 @@ if (($varenr || $stregkode) && (!$account || !$condition)) {
 		$b = substr($stregkode,5,4);
 	}
 	if (($a == 'b' || $a == 'n')  && is_numeric($b)) {
-		$condition=$a;
+		$condition = ($a == 'n') ? 'new' : 'used'; # as Mit salg sends it, and as the item lookup and mylabel.condition below read it
 		$account=$b;
 	}
 }
@@ -146,8 +148,14 @@ for ($l=0;$l<count($labels);$l++) {
 			$qtxt.="')";
 		}
 		$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-		$id=$r['id'];
-		$varenr=$r['varenr'];
+		if (!$r && !$labels[$l] && !$page) { # no item, and no Mit salg row to print the label from
+			fclose($fp);
+			unlink($filename);
+			alert(findtekst('labelprint.item_missing|Der findes ingen vare til labelen. Labelen er ikke udskrevet.', $sprog_id ?? 1));
+			exit;
+		}
+		$id = $r ? $r['id'] : 0; # 0, not '': varer.id = '' fails on PostgreSQL; a Mit salg label still prints from its mylabel row
+		$varenr = $r ? $r['varenr'] : NULL;
 		$qtxt=NULL;
 		if ($labels[$l]) {
 			$qtxt = "select * from mylabel ";
