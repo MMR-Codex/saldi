@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-17 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-18 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -251,6 +251,7 @@
 // 20261215 CDX/NTR Sort order lines with equal positions by ID, including when Kredit copies a posted invoice.
 // 20261217 CL/MMR SST-1159 Opening an order without a delivery address no longer stops with «column "shop_id" does not exist» on a database whose ordrer table has no shop_id column.
 //                 There no order counts as a webshop order, so the delivery fields are filled as on any other order.
+// 20261218 CL/MMR SD-665 An empty, blank or text Pos. on an order line counts as 0 again (PHP 7 behaviour), so Gem and Opslag no longer stop with «Unsupported operand types: string * int».
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -1964,7 +1965,8 @@ if ($b_submit) {
 		$posnr_ny[$x] = trim(if_isset($_POST[$y], 0));
 		if ($posnr_ny[$x] != "-" && $posnr_ny[$x] != "->" && $posnr_ny[$x] != "<-" && !strpos($posnr_ny[$x], '+')) {
 			if ($posnr_ny[$x] == '0') $posnr_ny[$x] = "0,01";
-			$posnr_ny[$x] = afrund((100 * str_replace(",", ".", $posnr_ny[$x])), 0);
+			# SD-665 an empty, blank or text Pos. counts as 0 as on PHP 7; on PHP 8 the bare string made Gem and Opslag fatal
+			$posnr_ny[$x] = afrund((100 * (float)str_replace(",", ".", $posnr_ny[$x])), 0);
 			#      if ($x==0 && $posnr_ny[$x]) $posnr_ny[$x]*=100;  
 		}
 		$y = "vare" . $x;
