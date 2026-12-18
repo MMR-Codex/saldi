@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ----------/lager/labelprint.php----------------ver 5.1.1---2026-11-13 ---
+// ----------/lager/labelprint.php----------------ver 5.1.1---2026-12-18 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -42,6 +42,8 @@
 // 20261112 LOE SST-967 The Mit Salg session this page prints for keeps its own module gate lifted.
 // 20261112 LOE SST-967 Review 19 stopped this page minting the row; withdrawn, see 20261113.
 // 20261113 LOE SST-967 The row is minted here again as on master, because Mit Salg deletes its own (MB-157).
+// 20261218 CL/MMR SST-1165 When newlabel.php finds no item it says so and sets $labelStopped: nothing is printed, and the Mit salg session row is still removed.
+//                 The label includes in that block use __DIR__.
 
 @session_start();
 $s_id=session_id();
@@ -181,10 +183,14 @@ for ($x=0;$x<count($banned);$x++) {
 if (!$stregkode && $varenr) $stregkode = $varenr;
 if (!$img && $stregkode) $img=barcode($stregkode); #20210407
 $filename="../temp/$db/label".rand(100, 999)."html";
-if ($mylabel) include("labelprint_includes/newlabel.php");
-else include("labelprint_includes/oldlabel.php");
-if ($brotherTD) include("labelprint_includes/BrotherTD.php");
-else {
+$labelStopped = false; # newlabel.php sets it when it finds no item to print the label for
+if ($mylabel) include(__DIR__ . "/labelprint_includes/newlabel.php");
+else include(__DIR__ . "/labelprint_includes/oldlabel.php");
+if ($labelStopped) {
+	# newlabel.php has shown why and removed its file: no print, but the Mit salg cleanup below still runs
+} elseif ($brotherTD) {
+	include(__DIR__ . "/labelprint_includes/BrotherTD.php");
+} else {
 	include ($filename);
 	print "<body onLoad=\"javascript:window.print();\">\n";
 }

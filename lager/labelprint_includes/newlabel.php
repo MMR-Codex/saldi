@@ -52,7 +52,7 @@
 // 20261009 CL/NTR $enhedspris/$enhed branch reads $r['salgspris'] instead of the non-existent
 //                 $r['pris'] (varer has no pris column), matching the sibling else branch.
 // 20261218 CL/MMR SST-1165 The condition taken from a kommission item number or barcode is «new» (kn) or «used» (kb), as Mit salg sends it, so a kn item is looked up as kn___<account>, not kb.
-//                 When no item matches the account and condition, the label stops with a message instead of looking the item up with an empty id.
+//                 When no item matches the account and condition, the label stops with a message and $labelStopped (back to labelprint.php) instead of looking the item up with an empty id.
 //                 The values put into the account, item and mylabel queries are cast or escaped (printIds, page, account and condition come from the URL).
 
 $line=explode("\n",$txt);
@@ -149,11 +149,12 @@ for ($l=0;$l<count($labels);$l++) {
 			$qtxt.="')";
 		}
 		$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-		if (!$r) { # no item to print the label for (Mit salg always has one: mysale/mylabel.php stops without it)
+		if (!$r) { # no item to print the label for (mysale/mylabel.php stops without it, but a stale print link gets here)
 			fclose($fp);
 			unlink($filename);
 			alert(findtekst('labelprint.item_missing|Der findes ingen vare til labelen. Labelen er ikke udskrevet.', $sprog_id ?? 1));
-			exit;
+			$labelStopped = true; # lager/labelprint.php prints nothing, and still removes the Mit salg session row
+			return;
 		}
 		$id=$r['id'];
 		$varenr=$r['varenr'];

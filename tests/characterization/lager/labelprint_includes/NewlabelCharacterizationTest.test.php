@@ -580,6 +580,7 @@ final class NewlabelCharacterizationTest extends TestCase
         self::assertStringNotContainsString('Uforudset', $run['out'], 'no database error');
         self::assertStringNotContainsString('invalid input syntax', $run['out'] . $run['err']);
         self::assertFalse($run['file'], 'no label file is left behind');
+        self::assertStringContainsString('LABEL STOPPED', $run['out'], 'newlabel.php tells lager/labelprint.php not to print');
     }
 
     /**
@@ -601,8 +602,9 @@ final class NewlabelCharacterizationTest extends TestCase
     /**
      * SST-1165: with no item for the account and condition (the consignor has only the kb item, here with a visible Mit
      * salg row on page 1), the item was looked up with varer.id = '' (a database error on PostgreSQL) or, for a kn item
-     * number, the kb item was printed. Mit salg itself never prints without the item (mysale/mylabel.php stops with «fejl
-     * i varenr»), so the label stops with a message: no label file, no print, no database error and no warning from the
+     * number, the kb item was printed. Nothing can be printed without the item (Mit salg's page stops without it, but a
+     * stale print link still gets here), so the label stops with a message: no label file, the print is skipped
+     * (\$labelStopped, see LabelprintMitSalgTest for the whole page), no database error and no warning from the
      * missing item, and no mylabel row is stamped as printed.
      *
      * @param array<string, string> $call
@@ -629,7 +631,7 @@ final class NewlabelCharacterizationTest extends TestCase
         self::assertStringContainsString('Der findes ingen vare til labelen', $run['out']);
         self::assertStringNotContainsString('Uforudset', $run['out'], 'no database error');
         self::assertStringNotContainsString('invalid input syntax', $run['out'] . $run['err']);
-        self::assertStringNotContainsString('LABEL DONE', $run['out'], 'the page stops');
+        self::assertStringContainsString('LABEL STOPPED', $run['out'], 'newlabel.php tells lager/labelprint.php not to print');
         self::assertFalse($run['file'], 'no label file is left behind');
         self::assertStringNotContainsString('on false', $run['err'], 'no warning from a missing item row');
         $stamped = db_fetch_array(db_select("select lastprint from mylabel where id = " . (int)$row['id'], __FILE__ . ' linje ' . __LINE__));
@@ -661,7 +663,8 @@ final class NewlabelCharacterizationTest extends TestCase
     }
 
     /**
-     * Runs newlabel.php in a child PHP process (it may exit) against this class's tenant, as lager/labelprint.php does.
+     * Runs newlabel.php in a child PHP process against this class's tenant, as lager/labelprint.php does, and prints
+     * «LABEL STOPPED» or «LABEL DONE» after it from the \$labelStopped it hands back.
      *
      * @param array<string, string> $args varenr, stregkode, account, condition, printIds, page
      * @return array{out: string, err: string, file: string|false} The page output, stderr and the label file (false when none).
@@ -686,8 +689,9 @@ final class NewlabelCharacterizationTest extends TestCase
             . '$db = ' . var_export(self::$database->name(), true) . '; $db_type = "postgresql";'
             . '$connection = TestDatabase::connect($db);'
             . 'extract(' . var_export($vars, true) . ');'
+            . '$labelStopped = false;'
             . 'include ' . var_export("$root/lager/labelprint_includes/newlabel.php", true) . ';'
-            . 'echo "\nLABEL DONE\n";';
+            . 'echo "\nLABEL " . ($labelStopped ? "STOPPED" : "DONE") . "\n";';
         $process = proc_open([PHP_BINARY, '-d', 'display_errors=stderr', '-d', 'log_errors=0', '-r', $script],
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
         self::assertIsResource($process);
