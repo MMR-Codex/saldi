@@ -52,7 +52,8 @@
 // 20261009 CL/NTR $enhedspris/$enhed branch reads $r['salgspris'] instead of the non-existent
 //                 $r['pris'] (varer has no pris column), matching the sibling else branch.
 // 20261218 CL/MMR SST-1165 The condition taken from a kommission item number or barcode is «new» (kn) or «used» (kb), as Mit salg sends it, so a kn item is looked up as kn___<account>, not kb.
-//                 When no item matches the account and condition, a label that has no Mit salg row to print from stops with a message, and a Mit salg label looks the item up with id 0, not with an empty id.
+//                 When no item matches the account and condition, the label stops with a message instead of looking the item up with an empty id.
+//                 The values put into the account, item and mylabel queries are cast or escaped (printIds, page, account and condition come from the URL).
 
 $line=explode("\n",$txt);
 $top=$txt='';
@@ -138,31 +139,31 @@ for ($l=0;$l<count($labels);$l++) {
 		}
 	}
 	if ($account && $condition) {
-		$qtxt =" select id from adresser where kontonr = '$account' and art='D'";
+		$qtxt =" select id from adresser where kontonr = '" . db_escape_string($account) . "' and art='D'";
 		$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-		$accountId=$r['id'];
-		if ($id) $qtxt =" select id,varenr from varer where id='$id'";
+		$accountId = $r ? (int)$r['id'] : 0;
+		if ($id) $qtxt =" select id,varenr from varer where id='" . (int)$id . "'";
 		else {
 			$qtxt =" select id,varenr from varer where varenr like lower('";
-			($condition=='new')?$qtxt.= "kn___$account":$qtxt.= "kb___$account";
+			$qtxt.= (($condition=='new') ? 'kn___' : 'kb___') . db_escape_string($account);
 			$qtxt.="')";
 		}
 		$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-		if (!$r && !$labels[$l] && !$page) { # no item, and no Mit salg row to print the label from
+		if (!$r) { # no item to print the label for (Mit salg always has one: mysale/mylabel.php stops without it)
 			fclose($fp);
 			unlink($filename);
 			alert(findtekst('labelprint.item_missing|Der findes ingen vare til labelen. Labelen er ikke udskrevet.', $sprog_id ?? 1));
 			exit;
 		}
-		$id = $r ? $r['id'] : 0; # 0, not '': varer.id = '' fails on PostgreSQL; a Mit salg label still prints from its mylabel row
-		$varenr = $r ? $r['varenr'] : NULL;
+		$id=$r['id'];
+		$varenr=$r['varenr'];
 		$qtxt=NULL;
 		if ($labels[$l]) {
 			$qtxt = "select * from mylabel ";
-			$qtxt.= "where account_id = '$accountId' and id='$labels[$l]' and hidden = FALSE";
+			$qtxt.= "where account_id = '$accountId' and id='" . (int)$labels[$l] . "' and hidden = FALSE";
 		} elseif ($page) {
 			$qtxt = "select * from mylabel ";
-			$qtxt.= "where account_id = '$accountId' and page='$page' and condition='$condition' and hidden = FALSE order by row,col";
+			$qtxt.= "where account_id = '$accountId' and page='" . (int)$page . "' and condition='" . db_escape_string($condition) . "' and hidden = FALSE order by row,col";
 		}
 		if ($qtxt) {
 			$q=db_select($qtxt,__FILE__ . " linje " . __LINE__);
@@ -191,7 +192,7 @@ for ($l=0;$l<count($labels);$l++) {
 			}
 		}
 	}
-	$r=db_fetch_array(db_select("select * from varer where id='$id'",__FILE__ . " linje " . __LINE__));
+	$r=db_fetch_array(db_select("select * from varer where id='" . (int)$id . "'",__FILE__ . " linje " . __LINE__));
 	$momsfri='on';
 	$salgspris=$r['salgspris']; #20160505
 	$gruppe=$r['gruppe'];
