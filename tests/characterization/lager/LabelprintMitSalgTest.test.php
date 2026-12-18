@@ -14,6 +14,7 @@
 //
 // History:
 // 20261218 CL/MMR Created (SST-1165).
+// 20261218 CL/MMR The class makes temp/<db>/ when a fresh checkout has none (Codex).
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -29,6 +30,36 @@ final class LabelprintMitSalgTest extends CharacterizationTestCase
 
     /** @var list<string> sessions the test opened the page with, whose online rows it removes */
     private array $sessions = [];
+
+    /** The tenant's temp folder, made by the test when a fresh checkout has none; removed again if the test made it. */
+    private static ?string $madeTempDir = null;
+
+    public static function setUpBeforeClass(): void
+    {
+        parent::setUpBeforeClass();
+        // A Saldi installation has temp/<db>/ (the label file is written there); a fresh checkout has not.
+        $dir = CharacterizationEnv::repoRoot() . '/temp/' . CharacterizationEnv::testDb();
+        if (!is_dir($dir)) {
+            mkdir($dir, 0777, true);
+            self::$madeTempDir = $dir;
+        }
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        if (self::$madeTempDir !== null) {
+            $files = new RecursiveIteratorIterator(
+                new RecursiveDirectoryIterator(self::$madeTempDir, FilesystemIterator::SKIP_DOTS),
+                RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($files as $file) {
+                $file->isDir() ? rmdir($file->getPathname()) : unlink($file->getPathname());
+            }
+            rmdir(self::$madeTempDir);
+            self::$madeTempDir = null;
+        }
+        parent::tearDownAfterClass();
+    }
 
     protected function setUp(): void
     {
@@ -59,6 +90,9 @@ final class LabelprintMitSalgTest extends CharacterizationTestCase
         self::rows("DELETE FROM varer WHERE varenr IN ('knsil" . self::ACCOUNT . "', 'kbsil" . self::ACCOUNT . "')");
         self::rows("DELETE FROM adresser WHERE id = $1", [$this->accountId]);
         self::rows("DELETE FROM labels WHERE labelname = 'Probe' AND account_id = 0");
+        foreach ($this->sessions as $sid) {
+            @unlink(CharacterizationEnv::repoRoot() . "/temp/nav_$sid.json"); # the page's navigation file for the session
+        }
         if ($this->sessions !== []) {
             $master = CharacterizationEnv::connect(CharacterizationEnv::masterDb());
             try {

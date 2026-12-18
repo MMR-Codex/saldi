@@ -54,6 +54,26 @@
 // 20261218 CL/MMR SST-1165 The condition taken from a kommission item number or barcode is «new» (kn) or «used» (kb), as Mit salg sends it, so a kn item is looked up as kn___<account>, not kb.
 //                 When no item matches the account and condition, the label stops with a message and $labelStopped (back to labelprint.php) instead of looking the item up with an empty id.
 //                 The values put into the account, item and mylabel queries are cast or escaped (printIds, page, account and condition come from the URL).
+//                 Provenance block for the variables lager/labelprint.php hands in (Codex).
+
+/**
+ * Set by lager/labelprint.php, the entry page that includes this file (from the URL, the label layout and its own setup):
+ * @var string      $txt          The label layout.
+ * @var string      $filename     The temporary label file this file writes and labelprint.php prints.
+ * @var int         $id           Item id, 0 for none.
+ * @var string|null $varenr
+ * @var string|null $stregkode
+ * @var int         $account      Customer account number, 0 for none.
+ * @var string|null $condition    'new' or 'used'.
+ * @var string|null $page         Mit salg page number.
+ * @var string|null $printIds     Comma-separated mylabel ids.
+ * @var string|null $labelId
+ * @var int         $single
+ * @var int         $brotherTD
+ * @var bool        $labelStopped Set here when no item is found; labelprint.php then prints nothing.
+ * Injected by ../includes/online.php via the entry page that includes this file:
+ * @var int         $sprog_id
+ */
 
 $line=explode("\n",$txt);
 $top=$txt='';

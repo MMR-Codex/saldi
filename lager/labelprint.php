@@ -43,7 +43,7 @@
 // 20261112 LOE SST-967 Review 19 stopped this page minting the row; withdrawn, see 20261113.
 // 20261113 LOE SST-967 The row is minted here again as on master, because Mit Salg deletes its own (MB-157).
 // 20261218 CL/MMR SST-1165 When newlabel.php finds no item it says so and sets $labelStopped: nothing is printed, and the Mit salg session row is still removed.
-//                 The label includes in that block use __DIR__.
+//                 The label includes in that block, and the temporary label file, use __DIR__.
 
 @session_start();
 $s_id=session_id();
@@ -182,7 +182,7 @@ for ($x=0;$x<count($banned);$x++) {
 }
 if (!$stregkode && $varenr) $stregkode = $varenr;
 if (!$img && $stregkode) $img=barcode($stregkode); #20210407
-$filename="../temp/$db/label".rand(100, 999)."html";
+$filename=__DIR__ . "/../temp/$db/label".rand(100, 999)."html";
 $labelStopped = false; # newlabel.php sets it when it finds no item to print the label for
 if ($mylabel) include(__DIR__ . "/labelprint_includes/newlabel.php");
 else include(__DIR__ . "/labelprint_includes/oldlabel.php");
