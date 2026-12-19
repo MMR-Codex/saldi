@@ -16,21 +16,26 @@
 //       2 = session id (must match the seeded online row)
 //       3 = the fake shop folder (an absolute local path)
 //       4 = optional: file the page's HTML is written to (an alert); "" for none
+//       5 = optional: file every PHP diagnostic raised in api/hent_ordrer.php is written to, one per line as
+//           "<line><TAB><message>", apart from the HTML; "" for none. The page's output stays quiet (E_ERROR | E_PARSE)
+//           because the legacy includes are warning-noisy, but the handler sees every level.
 //
 // Prints CHARTEST_PAGE_DONE on stdout when the page ran to its end; the tests assert on database state.
 // A fatal error is repeated on stderr, so CharacterizationTestCase::runChild() fails the test with it.
 //
 // History:
 // 20261219 CL/MMR SST-1197 Created.
+//                 Diagnostics of api/hent_ordrer.php are written to a file of their own (Codex).
 
 if ($argc < 4) {
-    fwrite(STDERR, "usage: php run_shop_import_page.php <query string> <session_id> <shop folder> [<html file>]\n");
+    fwrite(STDERR, "usage: php run_shop_import_page.php <query string> <session_id> <shop folder> [<html file> [<diagnostics file>]]\n");
     exit(2);
 }
 $chartestQuery = $argv[1];
 $chartestSessionId = $argv[2];
 $chartestShop = rtrim($argv[3], '/');
 $chartestHtmlFile = $argv[4] ?? '';
+$chartestDiagnosticsFile = $argv[5] ?? '';
 
 parse_str($chartestQuery, $chartestGet);
 if (str_contains($chartestShop, '://') || $chartestShop === '' || $chartestShop[0] !== '/' || !is_dir($chartestShop)) {
@@ -46,6 +51,15 @@ foreach (explode(',', (string)($chartestGet['nye_ordrer'] ?? '')) as $chartestSh
 }
 
 error_reporting(E_ERROR | E_PARSE); // the legacy page is warning-noisy; keep child output usable
+if ($chartestDiagnosticsFile !== '') {
+    // An error handler is called whatever error_reporting() says; returning false leaves PHP's own handling as it was.
+    set_error_handler(static function (int $level, string $message, string $file, int $line) use ($chartestDiagnosticsFile): bool {
+        if (str_ends_with($file, '/api/hent_ordrer.php')) {
+            file_put_contents($chartestDiagnosticsFile, $line . "\t" . $message . "\n", FILE_APPEND);
+        }
+        return false;
+    });
+}
 
 $_SERVER['REQUEST_METHOD'] = 'GET';
 $_SERVER['REQUEST_URI'] = '/saldi/api/hent_ordrer.php?' . $chartestQuery;

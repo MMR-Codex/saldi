@@ -33,7 +33,8 @@
 //                 A refused invoice is rolled back, and the other orders in the call are still fetched.
 //                 The payment row is the one bogfor() writes; the second row written here after it is gone.
 //                 The order total is the sum of the lines: the total in the order file's first line no longer starts the sum, so the amount paid is not counted twice.
-//                 An order whose customer has no phone number (or one that is not a number) is imported instead of stopping.
+//                 An order whose customer has no phone number (or one that is not a number) is imported instead of stopping, also as the first customer.
+//                 A shop order id from nye_ordrer must be digits (shop_ordrer.shop_id is an integer), and the file name given to wget is quoted for the shell.
 @session_start();
 $s_id=session_id();
 $permission_key = 'any';
@@ -151,11 +152,13 @@ function overfoer_data($shopurl,$shop_ordre_id){
 	global $prefix;
 	global $ref;
 
-	$filnavn=trim($shopurl)."/".$prefix."_".trim($shop_ordre_id);
+	$shop_ordre_id=trim($shop_ordre_id);
+	if (!ctype_digit($shop_ordre_id)) return(0); # shop_ordrer.shop_id is an integer: anything else from nye_ordrer is not a shop order (and never reaches SQL or the shell)
+	$filnavn=trim($shopurl)."/".$prefix."_".$shop_ordre_id;
 	$betalingsbet='Kontant';
 	$betalingsdage=0;
 	if (!$fp=fopen($filnavn,'r')) {
-		system("cd ../temp/$db\nwget --no-check-certificate $filnavn");
+		system("cd ../temp/$db\nwget --no-check-certificate ".escapeshellarg($filnavn));
 		$tmparray=explode("/",$filnavn);
 		$tmp=$tmparray[count($tmparray)-1];
 		$filnavn="../temp/$db/$tmp";
@@ -167,7 +170,7 @@ function overfoer_data($shopurl,$shop_ordre_id){
 		}
 	}
 	$fp2=fopen("../temp/$db/shop.log","a");
-	fwrite($fp2,$prefix."_".trim($shop_ordre_id)."\n"); 
+	fwrite($fp2,$prefix."_".$shop_ordre_id."\n"); 
 	$x=0;
 	$y=0;
 	$ordresum=0;
@@ -179,7 +182,7 @@ function overfoer_data($shopurl,$shop_ordre_id){
 			list($date,$ordre_fornavn,$ordre_efternavn,$ordre_email,$shop_ordresum,$forsendelse,$vaegt,$valuta,$betaling,$korttype)=explode(chr(9),$linje);
 		} elseif ($x==1) {
 			list($shop_konto_id,$firmanavn,$fornavn,$efternavn,$adresse,$postnr,$bynavn,$land,$tlf,$cvrnr,$email)=explode(chr(9),$linje);
-			} elseif ($x==2) {
+		} elseif ($x==2) {
 			list($lev_konto_id,$lev_firmanavn,$lev_fornavn,$lev_efternavn,$lev_adresse,$lev_postnr,$lev_bynavn,$lev_land,$lev_tlf,$lev_cvrnr,$lev_email)=explode(chr(9),$linje);
 		} elseif (trim($linje)) {
 			list($shop_vare_id[$y],$varenr[$y],$antal[$y],$beskrivelse[$y],$pris[$y])=explode(chr(9),$linje);
@@ -269,6 +272,7 @@ function overfoer_data($shopurl,$shop_ordre_id){
 				$kontonr=$num_tlf;
 			} else { 
 				$x=0;
+				$ktonr=array(); # the first customer: no account numbers yet
 				$q=db_select("select kontonr from adresser where art = 'D' order by kontonr",__FILE__ . " linje " . __LINE__);
 				while($r=db_fetch_array($q)) {
 					$ktonr[$x]=$r['kontonr'];
@@ -418,7 +422,6 @@ function fakturer_ordre($saldi_id){
 #		print "<body onload=\"javascript:alert('$svar');window.close();\">";
 #		exit;
 #	}
-	$shop_id=$r['shop_id'];
 	$qtxt="select shop_id from shop_ordrer where saldi_id='$saldi_id'";
 	$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 	$shop_id=$r['shop_id'];
