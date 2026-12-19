@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// -------- debitor/func/pos_ordre_itemscan.php ---- ver 5.1.1 -- 2026.11.30 --
+// -------- debitor/func/pos_ordre_itemscan.php ---- ver 5.1.1 -- 2026.12.19 --
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -71,6 +71,7 @@
 // 20260917 CDX/PHR Normalize zero prices for PHP 8 and set price focus before rendering inputs.
 // 20261130 CL/MMR MB-179 Opening a posted sale no longer stores the missing sale time for a user with read-only POS rights.
 //                 The time is still shown; a user with write rights stores it on the order as before.
+// 20261219 CL/MMR SST-1175 varescan() escapes the item number once for its lookups and returns it as typed, so an item number with an apostrophe (ABC'1) is found and can be sold.
 
 function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$rabat_ny,$lager_ny) {
 	print "\n<!-- Function varescan (start)-->\n";
@@ -178,7 +179,9 @@ function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$r
 	}
 
 	if ($varenr_ny) {
+		$varenrTyped = $varenr_ny; # SST-1175 the caller passes the number as typed; it is escaped once here for the lookups below
 		$varenr_ny=db_escape_string($varenr_ny);
+		$varenrEscaped = $varenr_ny;
 		$varenr_low=strtolower($varenr_ny);
 		$varenr_up=strtoupper($varenr_ny);
 		$qtxt="SELECT id,vare_id,variant_type FROM variant_varer WHERE upper(variant_stregkode) = '$varenr_up'";
@@ -338,6 +341,11 @@ function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$r
 				$qtxt.="or lower(stregkode) = '$varenr_low' or upper(stregkode) = '$varenr_up' or stregkode LIKE '$varenr_ny'";
 				if (strlen($varenr_ny)==12 && is_numeric($varenr_ny)) $qtxt.=" or stregkode='0$varenr_ny'";
 			}
+		}
+		# SST-1175 The lookups are built. From here the number is shown in the form, returned to the till and handed to
+		# find_pris() and vareopslag(), which escape it themselves, so the typed number comes back unless a barcode rule replaced it.
+		if ($varenr_ny === $varenrEscaped) {
+			$varenr_ny = $varenrTyped;
 		}
 			if ($qtxt && $r=db_fetch_array(db_select("$qtxt",__FILE__ . " linje " . __LINE__))) {
 			$beholdning[0] = $r['beholdning'];

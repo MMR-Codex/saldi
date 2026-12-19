@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.09 ---
+// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -159,6 +159,8 @@
 // 20261209 CL/MMR SST-1116: function posbogfor: only sales from the active fiscal year are posted again (fakturadate >= regnstart), as before 20261117.
 //                 Unposted sales from earlier years were posted into those years without a warning, and the opening-balance carry then rewrote the primo of every following year up to the active one.
 //                 posCloseCarries() gets the same lower bound, so an old unposted sale no longer makes the close wait for the carry's lock.
+// 20261219 CL/MMR SST-1175 The typed item number is kept as typed and escaped only in this file's own queries.
+//                 varescan(), opret_ordrelinje() and find_pris() get it once, so an item number with an apostrophe (ABC'1) can be sold.
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -1064,7 +1066,7 @@ if ($vare_id) {
 #	$modtaget2=if_isset($_POST['modtaget2']);
 	$kundeordnr = if_isset($_POST['kundeordnr']);
 	$fokus = if_isset($_POST['fokus']);
-	$varenr_ny = db_escape_string(trim(if_isset($_POST['varenr_ny'])));
+	$varenr_ny = trim($_POST['varenr_ny'] ?? ''); # SST-1175 kept as typed: varescan(), opret_ordrelinje() and find_pris() escape it, the queries here escape it themselves
 	$lager_ny = if_isset($_POST['lager_ny']);
 	$tilfravalgNy = if_isset($_POST['tilfravalgNy']);
 	if (count($lagernr)) {
@@ -1137,9 +1139,10 @@ if ($vare_id) {
 			$id = opret_posordre(NULL, $kasse);
 		$antal_ny = 1;
 		if ($id && $varenr_ny && strlen($varenr_ny) > 1) {
-			$qtxt = "select id,salgspris,beskrivelse,samlevare from varer where varenr = '$varenr_ny' or stregkode='$varenr_ny'";
+			$varenrSql = db_escape_string($varenr_ny);
+			$qtxt = "select id,salgspris,beskrivelse,samlevare from varer where varenr = '$varenrSql' or stregkode='$varenrSql'";
 			if (strlen($varenr_ny) == 12 && is_numeric($varenr_ny))
-				$qtxt .= " or stregkode='0$varenr_ny'";
+				$qtxt .= " or stregkode='0$varenrSql'";
 			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 			if ($r['samlevare']) {
 				opret_saet($id, $r['id'], usdecimal($pris_ny, 2), $momssats, $antal_ny, 'on', $lager_ny); #20261023
@@ -1579,7 +1582,8 @@ if ($vare_id) {
 					$rabat_ny *= 1;
 					db_modify("update ordrelinjer set rabat='$rabat_ny' where ordre_id='$id' and vare_id >'0' and rabat=0", __FILE__ . " linje " . __LINE__);
 				}
-				$qtxt = "select id,samlevare,varenr from varer where varenr = '$varenr_ny' or stregkode = '$varenr_ny'"; #20200929
+				$varenrSql = db_escape_string($varenr_ny);
+				$qtxt = "select id,samlevare,varenr from varer where varenr = '$varenrSql' or stregkode = '$varenrSql'"; #20200929
 				$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 				#-- Out-of-stock warning gate (Håndtering af salg af udsolgte varer) --
 				$stockWarningConfirmed = (isset($_POST['stock_warning_confirmed']) && $_POST['stock_warning_confirmed'] == '1');
@@ -1647,12 +1651,12 @@ if ($vare_id) {
 				}
 				if (!$blockOnStockWarning) {
 					if (usdecimal($pris_ny, 2) == 0.00)
-						$obstxt = "Obs, vare $varenr_ny sælges til kr 0,00";
+						$obstxt = "Obs, vare " . addslashes($varenr_ny) . " sælges til kr 0,00"; # alert() puts the text in a JavaScript string
 					if ($svar && !is_numeric($svar)) {
 						print "<BODY onLoad=\"javascript:alert('$svar')\">\n";
 						$fokus = "pris_ny";
 					} else {
-						$qtxt = "select max(id) as linje_id from ordrelinjer where ordre_id = '$id' and varenr='$varenr_ny'";
+						$qtxt = "select max(id) as linje_id from ordrelinjer where ordre_id = '$id' and varenr='" . db_escape_string($varenr_ny) . "'";
 						$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 						if ($r['linje_id'] && isset($leveret[0]) && is_numeric($leveret[0]) && $leveret[0] != 0) { #20260403
 							$qtxt = "update ordrelinjer set leveret='$leveret[0]' where id='$r[linje_id]'";

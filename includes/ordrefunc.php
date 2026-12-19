@@ -213,6 +213,7 @@
 // 20261217 CL/MMR SST-1162 bogfor_nu() and forkontrolPosteringsbalance(): a line's VAT is calculated on its invoiced share (procent), as momsupdat() does.
 // 20261217 CL/MMR SST-1162 bogfor_nu(): the VAT comparison before posting counts a line like the posting (amount discount, invoiced share), so the step to the header VAT stays a few øre (Codex).
 // 20261217 CL/MMR SST-1162 bogfor_nu(): the step of the line VAT to the header VAT is made at once instead of one øre per pass, and the order id in its query is cast (Codex).
+// 20261219 CL/MMR SST-1175 find_pris() escapes the item number in its own query, so an item number with an apostrophe (ABC'1) no longer stops the till.
 // 20261222 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped (live twin of #1568).
 //                The surcharge is given to opret_ordrelinje() at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
@@ -4926,7 +4927,8 @@ function find_pris($varenr)
 		}
 	}
 	# <- 20140704 + !$pris && herunder.
-	$qtxt = "select * from varer where varenr = '$varenr' or stregkode='$varenr' limit 1";
+	$varenrSql = db_escape_string($varenr); # SST-1175 callers pass the item number as typed or as stored
+	$qtxt = "select * from varer where varenr = '$varenrSql' or stregkode='$varenrSql' limit 1";
 	if (!$pris && $r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 		$vare_id = $r['id'];
 		$vg = $r['gruppe'];
