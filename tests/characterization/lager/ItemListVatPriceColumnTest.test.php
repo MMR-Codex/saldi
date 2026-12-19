@@ -52,7 +52,8 @@ final class ItemListVatPriceColumnTest extends CharacterizationTestCase
     /**
      * Stores the setting as the settings page does: 'on' when ticked, '' when not; null = no row.
      *
-     * @param string|null $value
+     * @param string|null $value The value to store; null leaves no row.
+     * @return void
      */
     private function setVatOnItemCard(?string $value): void
     {
@@ -69,6 +70,10 @@ final class ItemListVatPriceColumnTest extends CharacterizationTestCase
     /**
      * The grid id the page uses: the item list's id depends on the setting exactly as before
      * SST-1182 (a missing row counts as on there), the bill of materials list has a fixed id.
+     *
+     * @param string $page The page, from the repository root.
+     * @param string|null $setting The stored vatOnItemCard value; null = no row.
+     * @return string The grid id.
      */
     private static function gridId(string $page, ?string $setting): string
     {
@@ -80,6 +85,9 @@ final class ItemListVatPriceColumnTest extends CharacterizationTestCase
 
     /**
      * Opens the page and returns the price fields its grid shows.
+     *
+     * @param string $page The page, from the repository root.
+     * @param string $gridId The grid id the page uses.
      *
      * @return array{0: list<string>, 1: string} [shown price fields, html]
      */
@@ -114,7 +122,10 @@ final class ItemListVatPriceColumnTest extends CharacterizationTestCase
      * A user without a stored setup (new, or reset with clear_grid) gets the price the item card
      * shows, and the setup stored for them holds that price column.
      *
-     * @param list<string> $expected
+     * @param string $page The page, from the repository root.
+     * @param string|null $setting The stored vatOnItemCard value; null = no row.
+     * @param list<string> $expected The price columns the page shows.
+     * @return void
      */
     #[DataProvider('newSetups')]
     public function test_a_new_setup_shows_the_price_the_item_card_shows(string $page, ?string $setting, array $expected): void
@@ -157,7 +168,10 @@ final class ItemListVatPriceColumnTest extends CharacterizationTestCase
      * A stored setup (current format, a 'visible' flag per row) shows exactly the price columns it
      * holds, whatever the setting says: a price column missing from it is not added.
      *
+     * @param string $page The page, from the repository root.
+     * @param string|null $setting The stored vatOnItemCard value; null = no row.
      * @param list<string> $fields The price columns in the stored setup.
+     * @return void
      */
     #[DataProvider('storedSetups')]
     public function test_a_stored_setup_keeps_exactly_its_price_columns(string $page, ?string $setting, array $fields): void
