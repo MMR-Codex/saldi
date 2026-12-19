@@ -238,6 +238,9 @@
 //                The returside goes through nav_sanitize_returside() first: finans/ordre.php passes it straight from the request (review).
 // 20261219 CL/MMR SST-1161 batch_salg(): an order from a department with department-controlled VAT (setting maxDepVatRate_<afd>) keeps the department's VAT on its lines, as opret_ordrelinje() gave them.
 //                 The sales account's own VAT code wrote a lower rate back, momsupdat() kept the header's VAT, and the invoice was out of balance (refused since JOB-056).
+//                 A VAT-free line keeps no VAT, and a department VAT group without a VAT account is not used.
+//                 A VAT code without a VAT account stops the invoice through batchSalgStopInvoice() with the code's name instead of a PHP error.
+//                 The order id and fiscal year are cast, and the edited loop has braces on its one-line bodies (Codex).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -2137,11 +2140,12 @@ function batch_salg($id)
 	global $momsfri, $momssats;
 	global $regnaar;
 
+	$id = (int) $id;
 	$r = db_fetch_array(db_select("select art,cvrnr,afd from ordrer where id = '$id'", __FILE__ . " linje " . __LINE__));
 	$cvrnr = $r['cvrnr'];
 	$art = $r['art'];
-	# SST-1161 With department-controlled VAT (setting maxDepVatRate_<afd>) opret_ordrelinje() gives a line the VAT of the
-	# department's VAT group (SM kodenr = afd), whatever the sales account's own VAT code is; the line keeps it here too.
+	# SST-1161 With department-controlled VAT (setting maxDepVatRate_<afd>) opret_ordrelinje() gives a line that is not VAT-free
+	# the VAT of the department's VAT group (SM kodenr = afd), whatever the sales account's own VAT code is; the line keeps it here too.
 	$departmentVatCode = (int) $r['afd'];
 	if ($departmentVatCode) {
 		$qtxt = "select id from settings where var_name = 'maxDepVatRate_$departmentVatCode'";
@@ -2193,15 +2197,17 @@ function batch_salg($id)
 	$mrabatvare = NULL; #20160824
 	for ($x = 0; $x < count($batch_id); $x++) {
 		$kostpris = 0;
-		$qtxt = "select bogf_konto,kostpris,fast_db,id,m_rabat,omvbet,procent,projekt,pris,rabat,saet,samlevare ";
+		$qtxt = "select bogf_konto,kostpris,fast_db,id,m_rabat,momsfri,omvbet,procent,projekt,pris,rabat,saet,samlevare ";
 		$qtxt .= "from ordrelinjer where id = '$batch_linje_id[$x]'";
 		$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 		$row = db_fetch_array($q);
 		$ordre_linje_id = $row['id'];
 		$omvbet = ($row['omvbet'] && $art != 'PO'); # 20261119 a reverse-charge line on an invoice carries no VAT
+		$lineVatFree = ($row['momsfri'] == 'on'); # SST-1161 a VAT-free line takes no department VAT
 		$pris = $row['pris'] - ($row['pris'] * $row['rabat'] / 100);
-		if ($row['procent'] || $row['procent'] == '0')
+		if ($row['procent'] || $row['procent'] == '0') {
 			$pris *= $row['procent'] / 100; #20150817
+		}
 		$linjekostpris = $row['kostpris'] * 1;
 		$projekt = $row['projekt'];
 		$bogf_konto = $row['bogf_konto'];
@@ -2221,8 +2227,9 @@ function batch_salg($id)
 			db_modify("update batch_salg set antal=0, fakturadate='$fakturadate' where id='$batch_id[$x]'", __FILE__ . " linje " . __LINE__);
 			$mrabatpris = NULL;
 			$mrabatvare = NULL;
-		} else
+		} else {
 			db_modify("update batch_salg set pris=$pris, fakturadate='$fakturadate' where id='$batch_id[$x]'", __FILE__ . " linje " . __LINE__);
+		}
 		if ($batch_kob_id[$x]) {
 			$query = db_select("select pris, ordre_id from batch_kob where id = '$batch_kob_id[$x]'", __FILE__ . " linje " . __LINE__);
 			if ($row = db_fetch_array($query)) {
@@ -2252,14 +2259,15 @@ function batch_salg($id)
 		$box9 = trim($row2['box9']);
 		$box12 = trim($row2['box12']);
 		$box14 = trim($row2['box14']);
-		if ($box12 && cvrnr_omr(cvrnr_land($cvrnr, $baseCountry), $baseCountry) == "EU")
+		if ($box12 && cvrnr_omr(cvrnr_land($cvrnr, $baseCountry), $baseCountry) == "EU") {
 			$bf_kto = $box12;
-		elseif ($box14 && cvrnr_omr(cvrnr_land($cvrnr, $baseCountry), $baseCountry) == "UD")
+		} elseif ($box14 && cvrnr_omr(cvrnr_land($cvrnr, $baseCountry), $baseCountry) == "UD") {
 			$bf_kto = $box14;
-		elseif ($bogf_konto)
+		} elseif ($bogf_konto) {
 			$bf_kto = $bogf_konto;
-		else
+		} else {
 			$bf_kto = $box4;
+		}
 		if ($bf_kto && !$momsfri) {
 			if (!$regnaar) {
 				$y = date('Y');
@@ -2271,24 +2279,27 @@ function batch_salg($id)
 			$qtxt = "select moms from kontoplan where kontonr = '$bf_kto' and regnskabsaar = '$regnaar'";
 			$r2 = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 			$tmp = (int) substr($r2['moms'], 1);
-			if ($departmentVatCode) {
-				$qtxt = "select id from grupper where art = 'SM' and kodenr = '$departmentVatCode' and fiscal_year = '$regnaar'";
-				if (db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+			if ($departmentVatCode && !$lineVatFree) {
+				# Only a department VAT group with a VAT account is used, as opret_ordrelinje() takes the account from it.
+				$qtxt = "select box1 from grupper where art = 'SM' and kodenr = '$departmentVatCode' and fiscal_year = '" . (int) $regnaar . "'";
+				$r3 = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+				if ($r3 && (int) $r3['box1'] > 0) {
 					$tmp = $departmentVatCode;
 				}
 			}
 			if ($tmp) {
-				$qtxt = "select box1,box2 from grupper where art = 'SM' and kodenr = '$tmp' and fiscal_year = '$regnaar'";
+				$qtxt = "select box1,box2 from grupper where art = 'SM' and kodenr = '$tmp' and fiscal_year = '" . (int) $regnaar . "'";
 				$r2 = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-				$vatAccount = $r2['box1'] * 1;
-				($r2['box2'] < $momssats) ? $varemomssats = $r2['box2'] * 1 : $varemomssats = $momssats * 1;
+				$vatAccount = (int) ifset($r2, 'box1', 0);
+				$vatRate = (float) ifset($r2, 'box2', 0);
+				$varemomssats = ($vatRate < (float) $momssats) ? $vatRate : (float) $momssats;
 				# 20261119 Reverse charge: rate 0 instead of the account's rate. The VAT account stays, so bogfor_nu() still adds
 				# the line to the other lines on its account and VAT account.
-				if ($omvbet) $varemomssats = 0;
+				if ($omvbet) {
+					$varemomssats = 0;
+				}
 				if ($varemomssats && !$vatAccount) {
-					$txt = "Manglende kontonummer for momstype $vatAccName -> $varemomssats -> $momssats";
-					alert($txt);
-					exit;
+					return batchSalgStopInvoice("Momskode S$tmp mangler kontonummer for salgsmoms");
 				}
 			} else {
 				$varemomssats = 0;
@@ -2302,8 +2313,9 @@ function batch_salg($id)
 		($r['box2'] >= '2015') ? $aut_lager = 'on' : $aut_lager = NULL;
 
 		#		if ($bogf_konto) $box4=$bogf_konto;
-		if (!$version)
-			include("../includes/version.php");
+		if (!$version) {
+			include(__DIR__ . '/version.php');
+		}
 		$qtxt = "update ordrelinjer set bogf_konto='$bf_kto',momssats='$varemomssats',vat_account='$vatAccount',projekt='$projekt' where id='$ordre_linje_id'";
 		db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 		if ($fifo && !$box9) {
@@ -2429,8 +2441,9 @@ function batch_salg($id)
 			$qtxt .= "and beskrivelse='rabat' and m_rabat=0 and KDO='1'";
 			$q2 = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 			$r2 = db_fetch_array($q2);
-			if ($r2['id'])
+			if ($r2['id']) {
 				db_modify("update batch_salg set antal='0' where linje_id='$r2[id]'", __FILE__ . " linje " . __LINE__);
+			}
 		}
 	}
 } # endfunc batch_salg
