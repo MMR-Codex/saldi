@@ -14,6 +14,7 @@
 //
 // History:
 // 20261219 CL/MMR SST-1168 Created.
+//                 A stock move written while a delivery or a return waits for the warehouse's row keeps its new row (Codex).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -72,6 +73,57 @@ final class DuplicateStockRowDeliveryTest extends CharacterizationTestCase
         $this->assertEqualsWithDelta($qty, (float)$res['lines'][0]['leveret'], 0.001, 'the line is delivered');
     }
 
+    /**
+     * The order is delivered (or returned, with a negative $qty) while another user moves 2 from warehouse 1 to warehouse
+     * 2 onto a new row: the other user holds warehouse 2's row when the delivery starts, the delivery waits for it, and
+     * the move commits. A move adds a row like that when the warehouse has none it can use, and an older lagerflyt or
+     * an import can write one too.
+     */
+    private function deliverWhileAMoveIsWritten(array $item, float $qty): void
+    {
+        $order = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => $qty]]);
+        self::rows('UPDATE ordrelinjer SET lager = 2, kred_linje_id = 0 WHERE ordre_id = $1 AND vare_id > 0', [$order['id']]);
+        $other = CharacterizationEnv::connect(CharacterizationEnv::testDb());
+        try {
+            CharacterizationEnv::rows($other, 'BEGIN');
+            CharacterizationEnv::rows($other, 'SELECT id FROM lagerstatus WHERE vare_id = $1 AND lager = 2 FOR UPDATE', [$item['id']]);
+            $errFile = tmpfile();
+            $proc = proc_open(
+                [PHP_BINARY, __DIR__ . '/../../support/run_order_lifecycle.php', 'deliver', (string)$order['id'], (string)$qty, CharacterizationEnv::testDb()],
+                [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => $errFile],
+                $pipes
+            );
+            $this->assertIsResource($proc, 'the delivery starts');
+            fclose($pipes[0]);
+            $deadline = microtime(true) + 30;
+            do {
+                // Asked on the test's own connection: inside the other user's transaction pg_stat_activity would stay as first read.
+                $waiting = self::one('SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0');
+                if ((int)$waiting['n'] > 0) {
+                    break;
+                }
+                $this->assertTrue(proc_get_status($proc)['running'], 'the delivery waits for warehouse 2\'s row');
+                usleep(20000);
+            } while (microtime(true) < $deadline);
+            $this->assertGreaterThan(0, (int)$waiting['n'], 'the delivery waits within 30 s');
+            CharacterizationEnv::rows($other, 'UPDATE lagerstatus SET beholdning = beholdning - 2 WHERE vare_id = $1 AND lager = 1', [$item['id']]);
+            CharacterizationEnv::rows($other, 'INSERT INTO lagerstatus (vare_id, variant_id, lager, beholdning) VALUES ($1, 0, 2, 2)', [$item['id']]);
+            CharacterizationEnv::rows($other, 'COMMIT');
+            $stdout = (string)stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            proc_close($proc);
+            rewind($errFile);
+            $stderr = (string)stream_get_contents($errFile);
+            fclose($errFile);
+        } finally {
+            pg_close($other);
+        }
+        $lines = array_values(array_filter(explode("\n", trim($stdout))));
+        $res = $lines !== [] ? json_decode(end($lines), true) : null;
+        $this->assertIsArray($res, "the delivery answered no JSON line.\nstdout: $stdout\nstderr: $stderr");
+        $this->assertEqualsWithDelta($qty, (float)$res['lines'][0]['leveret'], 0.001, 'the line is delivered');
+    }
+
     /** @return list<float> warehouse 2's rows, oldest first */
     private static function warehouse2(array $item): array
     {
@@ -120,6 +172,32 @@ final class DuplicateStockRowDeliveryTest extends CharacterizationTestCase
 
         $this->assertSame([1.0], self::warehouse2($item), 'warehouse 2 has one row with 1 + 1 - 1 (it was 0)');
         $this->assertStockAgrees($item, 5.0);
+    }
+
+    /**
+     * A delivery of 1 while 2 are moved to warehouse 2 onto a new row: warehouse 2 ends at 2 + 2 - 1 = 3 and warehouse
+     * 1 at 2. The first version of the fix deleted the new row, so the 2 moved were lost (warehouse 2 = 1).
+     */
+    public function test_a_delivery_keeps_a_row_a_move_writes_meanwhile(): void
+    {
+        $item = $this->itemWithStock([2.0]);
+
+        $this->deliverWhileAMoveIsWritten($item, 1.0);
+
+        $this->assertEqualsWithDelta(3.0, array_sum(self::warehouse2($item)), 0.001, 'warehouse 2 has 2 + 2 - 1');
+        $this->assertEqualsWithDelta(2.0, (float)self::one('SELECT sum(beholdning) AS b FROM lagerstatus WHERE vare_id = $1 AND lager = 1', [$item['id']])['b'], 0.001, 'warehouse 1 has 4 - 2');
+        $this->assertStockAgrees($item, 5.0);
+    }
+
+    /** The same with a return of 1: warehouse 2 ends at 2 + 2 + 1 = 5, the card and the warehouses at 7. */
+    public function test_a_return_keeps_a_row_a_move_writes_meanwhile(): void
+    {
+        $item = $this->itemWithStock([2.0]);
+
+        $this->deliverWhileAMoveIsWritten($item, -1.0);
+
+        $this->assertEqualsWithDelta(5.0, array_sum(self::warehouse2($item)), 0.001, 'warehouse 2 has 2 + 2 + 1');
+        $this->assertStockAgrees($item, 7.0);
     }
 
     /** With one row, as normal, nothing changes. */
