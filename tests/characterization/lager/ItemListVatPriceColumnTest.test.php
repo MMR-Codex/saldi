@@ -86,8 +86,10 @@ final class ItemListVatPriceColumnTest extends CharacterizationTestCase
     }
 
     /**
-     * The PHP diagnostics in a child's stderr, without the known ones the grid already had before
-     * SST-1182 (includes/grid.php declares optional $searchTerms before required parameters).
+     * The PHP diagnostics in a child's stderr, without the known ones these pages already had before
+     * SST-1182: includes/grid.php declares optional $searchTerms before required parameters, and on
+     * live tbl_exists() in includes/db_query.php reads a row from false for a missing table (master
+     * no longer does).
      *
      * @param string $stderr The child's stderr.
      * @return list<string> The remaining «PHP Warning/Notice/Deprecated/...» lines.
@@ -100,6 +102,9 @@ final class ItemListVatPriceColumnTest extends CharacterizationTestCase
                 continue;
             }
             if (preg_match('~PHP Deprecated:  Optional parameter \$searchTerms declared before required parameter \$(offset|sort) .* in \S+/includes/grid\.php on line \d+~', $line)) {
+                continue;
+            }
+            if (preg_match('~PHP Warning:  Trying to access array offset on false in \S+/includes/db_query\.php on line \d+~', $line)) {
                 continue;
             }
             $lines[] = $line;
