@@ -19,6 +19,7 @@
 // 20261113 CDX/NTR Align warning locations with the branch's added permission declaration and history line.
 // 20261116 CL/MMR SST-1023 The legacy warning lines move down six lines because the save block and the history above the window grew; the warnings themselves are unchanged.
 // 20261219 CL/MMR SST-1174 The legacy warning lines move down four lines (a history line, the line's variant and the variant condition above the window); the warnings themselves are unchanged.
+//                 The real includes/std_func.php is loaded for the window's ifset().
 namespace BatchWindowFixture {
 
     /** One query's worth of rows, handed back by db_fetch_array() one at a time. */
@@ -125,6 +126,9 @@ namespace BatchWindowFixture {
 }
 
 namespace {
+
+    // The window reads the line's variant with ifset(); the real helper is used, as in BatchWindowSaveTest (doc/ai/convention_ifset.md).
+    require_once __DIR__ . '/../../../includes/std_func.php';
 
     use PHPUnit\Framework\TestCase;
 

@@ -10,6 +10,7 @@
 //
 // History:
 // 20261219 CL/MMR SST-1174 Created.
+// 20261219 CL/MMR SST-1174 Codex round 1: Gem with one unit of each variant, and with a later batch of the line's variant, then delivery.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -145,6 +146,61 @@ final class BatchVariantPickTest extends CharacterizationTestCase
         $this->assertEqualsWithDelta(1.0, self::rest($second), 0.001);
         $this->assertEqualsWithDelta(5.0, self::rest($b['A']['batch']), 0.001);
         $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001);
+    }
+
+    /**
+     * Saves the batch window (Gem) for $line with $picks as batch id => quantity, as a form drawn before SST-1174
+     * (which listed every variant's batches) posts it.
+     *
+     * @param array<int, float> $picks
+     */
+    private function saveWindow(int $line, int $itemId, float $qty, array $picks, array $rests): void
+    {
+        $body = ['submit' => 'Gem', 'vare_id' => $itemId, 'antal' => $qty, 'lager' => '', 'art' => 'DO', 'status' => 1, 'batch_antal' => count($picks)];
+        $x = 0;
+        foreach ($picks as $batchId => $antal) {
+            $x++;
+            $body["batch_kob_id_$x"] = $batchId;
+            $body["valg_$x"] = $antal;
+            $body["rest_$x"] = $rests[$batchId];
+        }
+        $this->runChildJson('run_batch_window_page.php', ["linje_id=$line", http_build_query($body), CharacterizationEnv::sessionId()]);
+    }
+
+    public function test_a_choice_of_one_of_each_variant_is_delivered_from_the_lines_own_variant(): void
+    {
+        $item = $this->stockItem(true);
+        $b = self::twoBatches($item);
+        [$order, $line] = $this->order($item, 2, $b['A']['variant']);
+        $this->saveWindow($line, $item['id'], 2, [$b['B']['batch'] => 1, $b['A']['batch'] => 1], [$b['B']['batch'] => 4, $b['A']['batch'] => 5]);
+        $this->assertSame('2', self::one('SELECT count(*) AS n FROM reservation WHERE linje_id = $1', [$line])['n'], 'Gem saved both choices');
+
+        $this->deliver($order, 2);
+
+        $this->assertSame([$b['A']['batch']], self::soldFrom($line), "both units from A's batch");
+        $this->assertEqualsWithDelta(3.0, self::rest($b['A']['batch']), 0.001, "A's batch");
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001, "B's batch");
+        $this->assertSame('0', self::one('SELECT count(*) AS n FROM reservation WHERE linje_id = $1', [$line])['n'], 'no reservation is left behind');
+    }
+
+    public function test_a_choice_of_a_later_batch_of_the_variant_is_kept_when_the_other_variants_part_is_dropped(): void
+    {
+        $item = $this->stockItem(true);
+        $b = self::twoBatches($item);
+        $later = (int)self::one(
+            "INSERT INTO batch_kob (linje_id, vare_id, ordre_id, kobsdate, fakturadate, due_date, antal, rest, pris, lager, variant_id)
+             VALUES (0, $1, 0, now(), now(), now() + interval '90 days', 3, 3, 100, 1, $2) RETURNING id",
+            [$item['id'], $b['A']['variant']]
+        )['id'];
+        [$order, $line] = $this->order($item, 2, $b['A']['variant']);
+        $this->saveWindow($line, $item['id'], 2, [$b['B']['batch'] => 1, $later => 1], [$b['B']['batch'] => 4, $later => 3]);
+
+        $this->deliver($order, 2);
+
+        $this->assertEqualsWithDelta(2.0, self::rest($later), 0.001, 'the batch picked by hand gives its 1');
+        $this->assertEqualsWithDelta(4.0, self::rest($b['A']['batch']), 0.001, "the missing 1 from A's first-expiring batch");
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001, "B's batch");
+        $this->assertEqualsWithDelta(2.0, (float)self::one('SELECT sum(antal) AS n FROM batch_salg WHERE linje_id = $1', [$line])['n'], 0.001);
     }
 
     public function test_a_variant_without_batch_control_is_sold_from_its_own_purchase(): void

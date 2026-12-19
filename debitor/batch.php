@@ -127,7 +127,7 @@ if ($row = db_fetch_array($query)) {
 	$leveres=$row['leveres'];
 	$posnr=$row['posnr'];
 	$vare_id=$row['vare_id'];
-	$variant_id = (int)($row['variant_id'] ?? 0);
+	$variant_id = (int)ifset($row, 'variant_id', 0);
 	$varenr=$row['varenr'];
 	$serienr=$row['serienr'];
 	$query = db_select("select status, art, konto_id, ref from ordrer where id = '$row[ordre_id]'",__FILE__ . " linje " . __LINE__);
