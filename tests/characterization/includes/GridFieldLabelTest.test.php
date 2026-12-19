@@ -5,6 +5,20 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
+/**
+ * @phpstan-type CodeColumn array{
+ *     field: string,
+ *     headerName: string,
+ *     description: string,
+ *     width: float,
+ *     align: string,
+ *     hidden: bool,
+ *     customHeaderName: string,
+ *     customDescription: string,
+ *     fieldLabel?: string,
+ *     headerTexts?: list<string>
+ * }
+ */
 // grid.php defines its functions unconditionally, so it is loaded in its own process.
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -20,8 +34,8 @@ final class GridFieldLabelTest extends TestCase
      *
      * @param string $field The field key.
      * @param string $headerName The header the code shows.
-     * @param array $options Extra column keys.
-     * @return array
+     * @param array{fieldLabel?: string, headerTexts?: list<string>} $options Extra column keys.
+     * @return CodeColumn
      */
     private function codeColumn($field, $headerName, $options = array())
     {
@@ -35,7 +49,7 @@ final class GridFieldLabelTest extends TestCase
     /**
      * The item list's two price columns as lager/lister/vareliste.php defines them.
      *
-     * @return array
+     * @return list<CodeColumn>
      */
     private function priceColumns()
     {

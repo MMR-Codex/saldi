@@ -38,6 +38,11 @@
 // 20260916 SS Declared $permission_key (roles & permissions, phase 3)
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261219 CL/MMR SST-1180 The sales-price columns are named «Salgspris ekskl. moms» and «Salgspris inkl. moms», also in the kolonner editor's «Felt» list.
+
+/**
+ * Injected by ../../includes/online.php, included below:
+ * @var int|string $sprog_id
+ */
 @session_start();
 $s_id = session_id();
 
