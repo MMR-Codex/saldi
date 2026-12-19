@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.10
+// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.19
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -85,6 +85,7 @@
 // 20261124 CL/ASR The CRM's tables and columns are made by one login at a time (crm_ensure_schema() takes a lock); two first logins after a deploy ran the same ALTER and the second stopped on "already exists".
 //                 A login that finds them all takes no lock and runs no step (crm_schema_complete(): one look at the columns, one at the index).
 // 20261210 CL/MMR A company the roles migration left without an Administrator gets one once (perm_ensure_an_administrator(), flag permissions/admin_fallback).
+// 20261219 CL/MMR SST-1180 The reworded help answer about the price in the item list (help.lvar.q.q3.step1/step2) replaces its cached old rows.
 
 /**
  * Injected by includes/connect.php via the entry page that includes this file:
@@ -1084,5 +1085,19 @@ if (isset($GLOBALS['db'], $GLOBALS['sqdb'])) {
 	include_once(__DIR__ . '/structure/partnerPanelSchema.php');
 	partner_panel_schema();
 }
+
+// 20261219 CL/MMR SST-1180 The item list names its price columns «Salgspris ekskl. moms» and «Salgspris inkl. moms», also in the
+// kolonner editor's «Felt» list, so the help answer about the price in the list says that now. Rows still holding the old
+// wording are removed so findtekst() re-seeds them.
+deleteStaleTekst('help.lvar.q.q3.step1', array(
+	'Under overskriften **Salgspris** står der, om prisen er inkl. eller ekskl. moms.',
+	'Under the heading **Sales price** it says whether the price is incl. or excl. VAT.',
+	'Under overskriften **Salgspris** står det om prisen er inkl. eller ekskl. mva.',
+));
+deleteStaleTekst('help.lvar.q.q3.step2', array(
+	'Den anden pris kan slås til under **Kolonner**: feltet salgspris er uden moms, momspris med moms.',
+	'The other price can be switched on under **Columns**: the field salgspris is without VAT, momspris with VAT.',
+	'Den andre prisen kan slås på under **Kolonner**: feltet salgspris er uten mva, momspris med mva.',
+));
 
 ?>
