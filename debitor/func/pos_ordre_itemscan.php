@@ -74,7 +74,8 @@
 // 20261214 CL/SS MB-222 The "er udgået" alert uses item_is_closed(), as the item card and the item list do.
 // 20261219 CL/MMR SST-1175 varescan() escapes the item number once for its lookups and returns it as typed, so an item number with an apostrophe (ABC'1) is found and can be sold.
 // 20261219 CL/MMR SST-1202 A barcode with the price in the code reads the item its mask found; $qtxt held the stock group lookup by then.
-//                 An item without an item group skips the VG lookup instead of asking for kodenr = ''.
+//                 Its item group lookup, which only fed a branch that never ran, is removed: for an item without a group it asked for kodenr = ''.
+//                 The "er udgået" alert names the item's own number (it read the undefined $varenr[0]) as a JSON-encoded JavaScript string.
 
 require_once __DIR__ . '/../../includes/stdFunc/itemClosed.php';
 
@@ -360,6 +361,7 @@ function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$r
 			$min_lager[0]  = $r['min_lager'];
 			$itemGroup[0]  = $r['gruppe'];
 			$lukket[0]     = $r['lukket'];
+			$itemNo        = $r['varenr']; # SST-1202 for the "er udgået" alert below
 			$kostpris[0]   = $r['kostpris'];
 			$beskrivelse[0] = $r['beskrivelse'];
 			if ($varenr_ny != if_isset($_POST['antal_ny'], '0')){ #Then a new item is NOT scannet into the quantity field
@@ -376,14 +378,10 @@ function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$r
 			}
 			if ($prisIkode) {
 				$pris[0]=find_pris($varenr_ny)*1;
-				$r2 = false;
-				if ((int)$r['gruppe']) { # SST-1202 an item without an item group has no VG row
-					$qtxt = "select box6, box7 from grupper where art = 'VG' and kodenr = '". (int)$r['gruppe'] ."'";
-					$r2 = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-				}
-				$momsfri = $r2['box7'];
-				if ($r2['momsfri']) $kostpris[0]=$pris[0]*$kostpris[0];
-				else $kostpris[0]=$pris[0]*100/(100+$momssats)*$kostpris[0];
+				# SST-1202 The item group lookup (box6, box7) that stood here only fed a VAT-free branch reading $r2['momsfri'], a key
+				# it never selected, so that branch never ran. The lookup is gone (it asked for kodenr = '' for an item without a group);
+				# the cost price in the tooltip is computed ex VAT, as before. Reading box7 instead changes that cost: a separate change.
+				$kostpris[0]=$pris[0]*100/(100+$momssats)*$kostpris[0];
 				$varenr_ny=$vnr;
 			} elseif($lotPris) {
 				$pris[0]   = $lotPris;
@@ -405,7 +403,7 @@ function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$r
 #			return ("fejl".chr(9)."".chr(9)."Varenr: $varenr_ny eksisterer ikke");
 		}
 		if (item_is_closed($lukket[0])) {
-			alert("$varenr[0] $beskrivelse[0] er udgået!");
+			print "<script>alert(" . json_encode("$itemNo $beskrivelse[0] er udgået!", JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) . ");</script>\n"; # SST-1202
 		}
 		if ($variant_type) {
 			$varianter=explode(chr(9),$variant_type);

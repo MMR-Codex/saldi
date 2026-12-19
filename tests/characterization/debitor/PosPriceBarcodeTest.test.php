@@ -7,8 +7,11 @@
 // so the item itself was read with "select kodenr from grupper where art = 'VG' and box8 = 'on'": a grupper row,
 // not the item. With a stock group the item group was then empty («Uforudset hændelse», kodenr = '', an error mail)
 // and the item's description was lost; without any stock group the till found nothing and opened the item lookup.
-// The masked-barcode branch now reads the item it found. An item without an item group skips the VG lookup (it asked
-// for kodenr = '' too) and gets the answer opret_ordrelinje() has always given: «... er ikke tilknyttet en varegruppe!».
+// The masked-barcode branch now reads the item it found. The item group lookup that followed only fed a branch that never
+// ran and is gone, so an item without an item group no longer asks for kodenr = '' either; it gets the answer
+// opret_ordrelinje() has always given: «... er ikke tilknyttet en varegruppe!». A closed (udgået) item says so with its
+// own number. The card price (12,00) differs from the price in the code (50,00), so the price shown is the code's.
+// Besides SQL errors, the price label branch and the alert raise no PHP warning of their own.
 //
 // Each case is driven as the till's browser drives it, through support/run_pos_ordre_page.php.
 //
@@ -81,11 +84,11 @@ final class PosPriceBarcodeTest extends CharacterizationTestCase
         ];
     }
 
-    /** @return array{id:int, varenr:string} a scale item, 40,00 kr. ex VAT on its card, with this masked barcode */
+    /** @return array{id:int, varenr:string} a scale item, 12,00 kr. ex VAT on its card, with this masked barcode */
     private function item(string $barcode, bool $group = true): array
     {
         $varenr = 'SCALE' . (count($this->items) + 1);
-        $item = self::$fx->item(['varenr' => $varenr, 'beskrivelse' => 'Vaegtvare ' . $varenr, 'salgspris' => 40.00, 'beholdning' => 10]);
+        $item = self::$fx->item(['varenr' => $varenr, 'beskrivelse' => 'Vaegtvare ' . $varenr, 'salgspris' => 12.00, 'beholdning' => 10]);
         $this->items[] = (int)$item['id'];
         self::rows('UPDATE varer SET stregkode = $1 WHERE id = $2', [$barcode, (int)$item['id']]);
         if (!$group) {
@@ -132,6 +135,19 @@ final class PosPriceBarcodeTest extends CharacterizationTestCase
         return array_values($errors);
     }
 
+    /**
+     * The PHP warnings varescan()'s file raised in the request on what the price label branch and the closed alert read:
+     * a missing group row (offset on false), a key the group lookup never selected (momsfri), the undefined $varenr.
+     * (Its other warnings, e.g. the unposted antal_ny, come with every scan, plain items too.)
+     *
+     * @return list<string>
+     */
+    private static function scanWarnings(array $page): array
+    {
+        return array_values(array_filter($page['warnings'], static fn(string $w): bool => str_starts_with($w, 'debitor/func/pos_ordre_itemscan.php:')
+            && preg_match('/on false|on null|momsfri|box7|\$varenr\b/', $w) === 1));
+    }
+
     /** @return list<array{vare_id:string, beskrivelse:string, antal:string, pris:string}> the item lines of the test's till sales */
     private function lines(): array
     {
@@ -152,6 +168,7 @@ final class PosPriceBarcodeTest extends CharacterizationTestCase
 
         $scan = $this->till('id=0&kasse=1', ['varenr_ny' => $scanned, 'fokus' => 'varenr_ny']);
         $this->assertSame([], self::sqlErrors($scan), 'the scan runs no broken SQL');
+        $this->assertSame([], self::scanWarnings($scan), 'the scan raises no PHP warning in varescan()');
         $this->assertStringNotContainsString("name='vareopslag'", $scan['html'], 'the scan does not open the item lookup');
         $form = self::form($scan);
         $this->assertSame('50,00', ifset($form['fields'], 'pris_old'), 'the till shows the price in the code');
@@ -160,6 +177,7 @@ final class PosPriceBarcodeTest extends CharacterizationTestCase
         $form['fields']['antal_ny'] = '1';
         $confirm = $this->till($form['query'], $form['fields']);
         $this->assertSame([], self::sqlErrors($confirm), 'Enter after the quantity runs no broken SQL');
+        $this->assertSame([], self::scanWarnings($confirm), 'Enter after the quantity raises no PHP warning in varescan()');
         $this->assertSame([['vare_id' => (string)$item['id'], 'beskrivelse' => 'Vaegtvare ' . $item['varenr'], 'antal' => '1', 'pris' => '40']],
             $this->lines(), 'one line of the item at 50,00 kr. with VAT (40,00 ex VAT)');
     }
@@ -174,14 +192,32 @@ final class PosPriceBarcodeTest extends CharacterizationTestCase
 
         $scan = $this->till('id=0&kasse=1', ['varenr_ny' => $scanned, 'fokus' => 'varenr_ny']);
         $this->assertSame([], self::sqlErrors($scan), 'the scan runs no broken SQL');
+        $this->assertSame([], self::scanWarnings($scan), 'the scan raises no PHP warning in varescan()');
         $form = self::form($scan);
         $this->assertSame('Vaegtvare ' . $item['varenr'], ifset($form['fields'], 'beskrivelse_old'), 'the till read the item: its description');
 
         $form['fields']['antal_ny'] = '1';
         $confirm = $this->till($form['query'], $form['fields']);
         $this->assertSame([], self::sqlErrors($confirm), 'Enter after the quantity runs no broken SQL');
+        $this->assertSame([], self::scanWarnings($confirm), 'Enter after the quantity raises no PHP warning in varescan()');
         $this->assertStringContainsString('er ikke tilknyttet en varegruppe', $confirm['html'],
             'Enter after the quantity says the item has no item group, as opret_ordrelinje() does');
         $this->assertSame([], $this->lines(), 'an item without a group sells no line');
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('labels')]
+    public function test_a_price_label_of_a_closed_item_says_so_with_its_number_and_description(string $scanned, string $barcode, bool $stockGroup): void
+    {
+        $item = $this->item($barcode);
+        self::rows("UPDATE varer SET lukket = '1' WHERE id = $1", [$item['id']]);
+        if (!$stockGroup) {
+            self::rows("UPDATE grupper SET box8 = '' WHERE art = 'VG'");
+        }
+
+        $scan = $this->till('id=0&kasse=1', ['varenr_ny' => $scanned, 'fokus' => 'varenr_ny']);
+        $this->assertSame([], self::sqlErrors($scan), 'the scan runs no broken SQL');
+        $this->assertSame([], self::scanWarnings($scan), 'the scan raises no PHP warning in varescan()');
+        $this->assertSame(1, preg_match('/<script>alert\(("[^"]*")\);<\/script>/', $scan['html'], $m), 'the till alerts once');
+        $this->assertSame($item['varenr'] . ' Vaegtvare ' . $item['varenr'] . ' er udgået!', json_decode($m[1]), 'the alert names the item number and description');
     }
 }
