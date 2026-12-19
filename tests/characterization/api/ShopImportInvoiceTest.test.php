@@ -14,7 +14,10 @@
 // Pins: with shop_fakt=1 every order in the call is imported and invoiced (status 3 or more, an invoice number,
 // one payment row), the page runs to its end and the lock file is removed; an order whose invoice is refused is
 // rolled back to the imported order, gets no payment row, and the next order in the call is still imported and
-// invoiced; a customer with no phone number (or one that is not a number) is imported with an e-mail address.
+// invoiced; a customer with no phone number (or one that is not a number) is imported with an e-mail address, also
+// as the very first customer (account numbers 1000, 1001); a shop order id that is not digits is skipped and the
+// rest of the call is imported. The invoicing raises no PHP diagnostic in fakturer_ordre() (the runner records the
+// page's diagnostics apart from its HTML).
 //
 // The "shop" is a local folder with the order files; the runner refuses to start unless every file is there, so
 // the page never falls back to wget. Made-up data only.
@@ -23,6 +26,7 @@
 //
 // History:
 // 20261219 CL/MMR SST-1197 Created.
+//                 The first customer without a phone number, a shop order id that is not digits, and no diagnostics in fakturer_ordre() (Codex).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -43,6 +47,9 @@ final class ShopImportInvoiceTest extends CharacterizationTestCase
 
     private static int $nextShopId = 9100;
 
+    /** Debtors moved out of sight (art 'D' -> 'd') for the first-customer test; put back in tearDown(). */
+    private bool $debtorsHidden = false;
+
     protected function setUp(): void
     {
         $this->shopSettings = self::rows("SELECT * FROM grupper WHERE art = 'DIV' AND kodenr = '5'");
@@ -58,6 +65,10 @@ final class ShopImportInvoiceTest extends CharacterizationTestCase
 
     protected function tearDown(): void
     {
+        if ($this->debtorsHidden) {
+            self::rows("UPDATE adresser SET art = 'D' WHERE art = 'd'");
+            $this->debtorsHidden = false;
+        }
         self::rows("DELETE FROM grupper WHERE art = 'DIV' AND kodenr = '5'");
         foreach ($this->shopSettings as $row) {
             $columns = array_keys($row);
@@ -158,19 +169,59 @@ final class ShopImportInvoiceTest extends CharacterizationTestCase
     private function import(array $shopIds): array
     {
         $html = $this->shopDir . '/page.html';
+        $diagnostics = $this->shopDir . '/diagnostics.txt';
+        foreach ([$html, $diagnostics] as $file) {
+            if (is_file($file)) {
+                unlink($file);
+            }
+        }
         $res = self::runChild('run_shop_import_page.php', [
             'prefix=' . self::PREFIX . '&nye_ordrer=' . implode(',', $shopIds),
             CharacterizationEnv::sessionId(),
             $this->shopDir,
             $html,
+            $diagnostics,
         ]);
         $res['html'] = is_file($html) ? (string)file_get_contents($html) : '';
+        $res['diagnostics'] = [];
+        foreach (is_file($diagnostics) ? file($diagnostics, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : [] as $entry) {
+            [$line, $message] = explode("\t", $entry, 2) + [1 => ''];
+            $res['diagnostics'][] = ['line' => (int)$line, 'message' => $message];
+        }
         $this->assertStringContainsString('CHARTEST_PAGE_DONE', $res['stdout'], "the page ran to its end.\nstderr: {$res['stderr']}\nhtml: {$res['html']}");
         $this->assertFileDoesNotExist(
             CharacterizationEnv::repoRoot() . '/api/' . CharacterizationEnv::testDb() . '.lock',
             'the lock file is removed, so the next call is not held up'
         );
         return $res;
+    }
+
+    /**
+     * The diagnostics the page raised inside fakturer_ordre(), the invoicing this ticket made run.
+     *
+     * @param list<array{line:int, message:string}> $diagnostics
+     * @return list<string>
+     */
+    private static function invoicingDiagnostics(array $diagnostics): array
+    {
+        $source = file(CharacterizationEnv::repoRoot() . '/api/hent_ordrer.php', FILE_IGNORE_NEW_LINES);
+        $first = $last = 0;
+        foreach ($source as $i => $text) {
+            if (!$first && str_starts_with($text, 'function fakturer_ordre(')) {
+                $first = $i + 1;
+            } elseif ($first && $text === '}') {
+                $last = $i + 1;
+                break;
+            }
+        }
+        self::assertGreaterThan($first, $last, 'fakturer_ordre() is found in api/hent_ordrer.php');
+        $found = [];
+        foreach ($diagnostics as $d) {
+            if ($d['line'] >= $first && $d['line'] <= $last) {
+                $found[] = $d['line'] . ': ' . $d['message'];
+            }
+        }
+        return $found;
     }
 
     /** @return array<string,mixed>|null the Saldi order the import made for a shop order */
@@ -209,6 +260,7 @@ final class ShopImportInvoiceTest extends CharacterizationTestCase
             $this->assertEqualsWithDelta($sum * 1.25, self::sumOf($card, 'debet') - self::sumOf($card, 'kredit'), 0.001, "the card account receives what shop order $shopId cost");
             $this->assertEqualsWithDelta(self::sumOf($ledger, 'debet'), self::sumOf($ledger, 'kredit'), 0.001, "shop order $shopId balances");
         }
+        $this->assertSame([], self::invoicingDiagnostics($res['diagnostics']), 'the invoicing raises no PHP diagnostic');
     }
 
     public function test_a_refused_invoice_is_rolled_back_and_the_next_order_is_still_fetched(): void
@@ -235,6 +287,7 @@ final class ShopImportInvoiceTest extends CharacterizationTestCase
             $this->assertSame([], self::rows('SELECT id FROM pos_betalinger WHERE ordre_id = $1', [$order['id']]), "shop order $shopId has no payment row");
             $this->assertSame([], self::rows('SELECT id FROM transaktioner WHERE ordre_id = $1', [$order['id']]), "nothing of shop order $shopId is posted");
         }
+        $this->assertSame([], self::invoicingDiagnostics($res['diagnostics']), 'the refused invoicing raises no PHP diagnostic');
     }
 
     public function test_a_customer_without_a_phone_number_is_imported(): void
@@ -254,5 +307,46 @@ final class ShopImportInvoiceTest extends CharacterizationTestCase
             $this->assertGreaterThanOrEqual(1000, (int)$customer['kontonr'], "shop order $shopId's customer gets the next free account number");
             $this->assertSame('1', (string)self::one('SELECT count(*) AS n FROM ordrelinjer WHERE ordre_id = $1 AND vare_id = $2', [$order['id'], $item['id']])['n'], "shop order $shopId has its line");
         }
+    }
+
+    public function test_the_first_customer_without_a_phone_number_gets_account_1000(): void
+    {
+        $this->shopSetup(false);
+        $item = self::$fx->item(['stocked' => false]);
+        // No debtor yet, as in a new ledger: the account number search starts on an empty list.
+        self::rows("UPDATE adresser SET art = 'd' WHERE art = 'D'");
+        $this->debtorsHidden = true;
+        $noPhone = $this->shopOrder([['varenr' => $item['varenr'], 'antal' => 1, 'pris' => 100.0]], '', 'foerste.kunde@example.invalid');
+        $textPhone = $this->shopOrder([['varenr' => $item['varenr'], 'antal' => 1, 'pris' => 100.0]], 'ring-efter-kl-16', 'anden.kunde@example.invalid');
+
+        $res = $this->import([$noPhone, $textPhone]);
+
+        foreach ([$noPhone => ['foerste.kunde@example.invalid', '1000'], $textPhone => ['anden.kunde@example.invalid', '1001']] as $shopId => [$email, $kontonr]) {
+            $order = $this->importedOrder((string)$shopId);
+            $this->assertNotNull($order, "shop order $shopId is imported.\nhtml: {$res['html']}");
+            $customer = self::one('SELECT kontonr, email FROM adresser WHERE id = $1', [$order['konto_id']]);
+            $this->assertSame([$email, $kontonr], [$customer['email'] ?? null, (string)($customer['kontonr'] ?? '')], "shop order $shopId's customer gets the next free account number");
+        }
+        $this->assertSame(
+            [],
+            array_values(array_filter($res['diagnostics'], static fn(array $d): bool => str_contains($d['message'], 'ktonr') || str_contains($d['message'], 'in_array'))),
+            'the account number search has a list to search, also when it is empty'
+        );
+    }
+
+    public function test_a_shop_order_id_that_is_not_digits_is_skipped(): void
+    {
+        $this->shopSetup(false);
+        $item = self::$fx->item(['stocked' => false]);
+        $valid = $this->shopOrder([['varenr' => $item['varenr'], 'antal' => 1, 'pris' => 100.0]]);
+        $bad = "1'or'1";
+        // The runner only starts when every order has a file, so the page never falls back to wget.
+        copy($this->shopDir . '/' . self::PREFIX . '_' . $valid, $this->shopDir . '/' . self::PREFIX . '_' . $bad);
+        $before = (int)self::one('SELECT count(*) AS n FROM shop_ordrer')['n'];
+
+        $res = $this->import([$bad, $valid]);
+
+        $this->assertNotNull($this->importedOrder($valid), "the valid shop order after it is imported.\nhtml: {$res['html']}");
+        $this->assertSame($before + 1, (int)self::one('SELECT count(*) AS n FROM shop_ordrer')['n'], 'only the valid shop order is recorded');
     }
 }
