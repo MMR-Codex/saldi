@@ -170,7 +170,7 @@ function overfoer_data($shopurl,$shop_ordre_id){
 		}
 	}
 	$fp2=fopen("../temp/$db/shop.log","a");
-	fwrite($fp2,$prefix."_".$shop_ordre_id."\n"); 
+	fwrite($fp2,$prefix."_".$shop_ordre_id."\n");
 	$x=0;
 	$y=0;
 	$ordresum=0;
