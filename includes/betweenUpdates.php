@@ -88,6 +88,7 @@
 // 20261130 CL/LH The automatic AI scan's columns on pool_files (includes/structure/poolScanSchema.php), last in the file.
 // 20261201 CDX/NTR Load the pool scan schema helper from includes/structure.
 // 20261210 CL/MMR A company the roles migration left without an Administrator gets one once (perm_ensure_an_administrator(), flag permissions/admin_fallback).
+// 20261219 CL/MMR SST-1180 The reworded help answer about the price in the item list (help.lvar.q.q3.step1/step2) replaces its cached old rows.
 // 20261220 CL/ASR Columns the update chain adds that a company on the current version can still lack (includes/structure/tenantColumnRepair.php), last in the file.
 
 /**
@@ -1117,5 +1118,19 @@ if (isset($GLOBALS['db'], $GLOBALS['sqdb']) && is_string($GLOBALS['db']) && $GLO
 	include_once(__DIR__ . '/structure/tenantColumnRepair.php');
 	tenant_column_repair();
 }
+
+// 20261219 CL/MMR SST-1180 The item list names its price columns «Salgspris ekskl. moms» and «Salgspris inkl. moms», also in the
+// kolonner editor's «Felt» list, so the help answer about the price in the list says that now. Rows still holding the old
+// wording are removed so findtekst() re-seeds them.
+deleteStaleTekst('help.lvar.q.q3.step1', array(
+	'Under overskriften **Salgspris** står der, om prisen er inkl. eller ekskl. moms.',
+	'Under the heading **Sales price** it says whether the price is incl. or excl. VAT.',
+	'Under overskriften **Salgspris** står det om prisen er inkl. eller ekskl. mva.',
+));
+deleteStaleTekst('help.lvar.q.q3.step2', array(
+	'Den anden pris kan slås til under **Kolonner**: feltet salgspris er uden moms, momspris med moms.',
+	'The other price can be switched on under **Columns**: the field salgspris is without VAT, momspris with VAT.',
+	'Den andre prisen kan slås på under **Kolonner**: feltet salgspris er uten mva, momspris med mva.',
+));
 
 ?>
