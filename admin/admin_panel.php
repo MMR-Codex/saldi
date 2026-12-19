@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- admin/admin_panel.php --- ver 5.1.1 --- 2026-12-08 ---
+// --- admin/admin_panel.php --- ver 5.1.1 --- 2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -29,6 +29,7 @@
 // 20261124 CDX/NTR Use shared database compatibility helpers and the operator-panel structure include.
 // 20261124 CL/ASR Nulstil regnskab selects the ledger's database after db_connect(), which selects none on MySQL/MariaDB.
 // 20261208 CL/LH Nulstil regnskab ends a successful reset with a 303 redirect to this page (message in the session), so reloading the page no longer sends the reset again.
+// 20261219 CL/MMR SST-1181 Nulstil regnskab can also be sent from the operator panel's Indstillinger tab (return_to=operator_panel): the same reset runs here, and the answer, done or refused, goes back to that tab.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -247,6 +248,19 @@ function admin_panel_reset_redirect_url($regnskab_id, $message, $message_type) {
     return 'admin_panel.php?' . http_build_query(array('regnskab_id' => (int)$regnskab_id, 'klassisk' => 1));
 }
 
+/**
+ * Where Nulstil regnskab sends the browser back to when the form came from the operator panel (SST-1181): the account's
+ * Indstillinger tab there, with the message as the panel's own note (msg, and mk=warn when nothing was reset).
+ * Built from the id only, so the posted form cannot send the browser anywhere else.
+ */
+function admin_panel_reset_operator_url($regnskab_id, $message, $message_type) {
+    $query = array('regnskab_id' => (int)$regnskab_id, 'tab' => 'indstillinger', 'msg' => array(mb_substr((string)$message, 0, 500)));
+    if ($message_type !== 'success') {
+        $query['mk'] = 'warn';
+    }
+    return 'operator_panel.php?' . http_build_query($query) . '#nulstil';
+}
+
 /** The message a redirect left in the session, once: array(message, type), or null. */
 function admin_panel_take_flash() {
     if (empty($_SESSION['admin_panel_flash']) || !is_array($_SESSION['admin_panel_flash'])) return null;
@@ -384,6 +398,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // Reconnect master
             include("../includes/connect.php");
             $db = $admin_db;
+        }
+        if (ifset($_POST, 'return_to', '') === 'operator_panel') {
+            header('Location: ' . admin_panel_reset_operator_url($regnskab_id, $message, $message_type), true, 303);
+            exit;
         }
         if ($message_type === 'success') {
             header('Location: ' . admin_panel_reset_redirect_url($regnskab_id, $message, $message_type), true, 303);

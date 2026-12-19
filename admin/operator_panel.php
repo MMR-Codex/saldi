@@ -1,13 +1,15 @@
 <?php
 // 20261124 CDX/NTR Use shared database compatibility helpers and the operator-panel structure include.
 // 20261126 CL/ASR An account without a single plan shows what the billing ledger's recurring orders have instead (an older product, several plans or no order), in the list and on the overview tab.
+// 20261219 CL/MMR SST-1181 The Indstillinger tab has «Nulstil regnskab» again (it had only been on the classic admin panel, which sends staff here).
+//                 The form posts to admin_panel.php (action reset_ledger), so the same reset, name check, CSRF check and audit log run there; the answer comes back to this tab.
 ob_start();
 //                ___   _   _   ___  _     ___  _ _
 //               / __| / \ | | |   \| |   |   \| / /
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- admin/operator_panel.php --- ver 5.1.1 --- 2026-11-26 ---
+// --- admin/operator_panel.php --- ver 5.1.1 --- 2026-12-19 ---
 // 20261012 CL/ASR Operator copy of admin/admin_panel.php for Saldi staff only (vr_require_operator). The original page is
 //                  unchanged for bookkeepers and everyone else; this copy carries the operator panel's changes.
 // LICENSE
@@ -463,6 +465,16 @@ if ($filter_regnskab) {
 		print "<div><button type=\"submit\" class=\"vr-btn\">".findtekst('3|Gem', $sprog_id)."</button></div></form></div></section>";
 		}
 		print "</div>\n";
+		if ($reg['db'] && $reg['db'] != $sqdb) { # 20261219 CL/MMR SST-1181 Nulstil regnskab, run by admin_panel.php (reset_ledger)
+			if (empty($_SESSION['csrf_token'])) $_SESSION['csrf_token'] = bin2hex(random_bytes(32)); # the token admin_panel.php checks (perm_require_post_csrf())
+			$rsName = trim((string)$reg['regnskab']);
+			print "<section class=\"vr-sect\" id=\"nulstil\" style=\"margin-top:22px\"><h2>".vr_t('Nulstil regnskab','Reset account')."</h2><div class=\"vr-card\"><form method=\"post\" action=\"admin_panel.php?regnskab_id=$rid\" class=\"vr-form\" onsubmit=\"return confirm(".vr_h(json_encode(vr_t('Nulstil regnskabet? Det kan ikke fortrydes.','Reset the account? This cannot be undone.'))).");\">";
+			print "<input type=\"hidden\" name=\"action\" value=\"reset_ledger\"><input type=\"hidden\" name=\"regnskab_id\" value=\"$rid\"><input type=\"hidden\" name=\"return_to\" value=\"operator_panel\"><input type=\"hidden\" name=\"csrf_token\" value=\"".vr_h($_SESSION['csrf_token'])."\">";
+			print "<p class=\"vr-sub\">".vr_t('Sletter alle ordrer, fakturaer, posteringer, kassekladder og bilag i','Deletes all orders, invoices, entries, journals and vouchers in')." <b>".vr_h($rsName)."</b>".vr_t(', og regnskabet starter forfra i ét regnskabsår. Brugerne og deres personlige indstillinger beholdes. PBS-tilmeldingerne slettes altid; beholdes debitorerne, beholder debitorkortet sin PBS-markering og sit aftalenummer. Kan ikke fortrydes, så tag en sikkerhedskopi først, hvis regnskabet har været i brug.',', and the account starts over with one fiscal year. The users and their personal settings are kept. The PBS enrolments are always deleted; when the customers are kept, the customer card keeps its PBS flag and agreement number. This cannot be undone, so take a backup first if the account has been in use.')."</p>";
+			print "<label class=\"vr-chk\"><input type=\"checkbox\" name=\"keep_accounts\" value=\"1\"> ".vr_t('Behold debitorer &amp; kreditorer','Keep customers &amp; suppliers')."</label><label class=\"vr-chk\"><input type=\"checkbox\" name=\"keep_items\" value=\"1\"> ".vr_t('Behold varer (beholdningen sættes til 0)','Keep items (stock is set to 0)')."</label>";
+			print "<label>".vr_t('Skriv regnskabets navn for at bekræfte','Type the account name to confirm')."<input class=\"vr-inp\" type=\"text\" name=\"confirm_name\" autocomplete=\"off\" required placeholder=\"".vr_h($rsName)."\"></label>";
+			print "<div><button type=\"submit\" class=\"vr-btn vr-danger\">".vr_t('Nulstil regnskab','Reset account')."</button></div></form></div></section>\n";
+		}
 	} else {
 		print "<section class=\"vr-sect\"><h2>".vr_t('Log','Log')."</h2><div class=\"vr-card\"><table class=\"vr-t\"><thead><tr><th>".vr_t('Tidspunkt','Time')."</th><th>".vr_t('Hvem','Who')."</th><th>".vr_t('Hvad','What')."</th><th>".vr_t('Detaljer','Details')."</th></tr></thead><tbody>";
 		$q = db_select("select l.*, b.brugernavn, p.name as pname from partner_log l left join brugere b on b.id = l.actor_bruger_id left join partners p on p.id = l.actor_partner_id where l.regnskab_id = '$rid' order by l.id desc limit 300", __FILE__ . " linje " . __LINE__); $n = 0;
