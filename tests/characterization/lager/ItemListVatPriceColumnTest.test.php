@@ -18,6 +18,8 @@
 //
 // History:
 // 20261219 CL/MMR SST-1182 Created.
+// 20261219 CL/MMR SST-1182 (Codex r1) An unusable stored setup (invalid JSON, blank, empty list) gets the default price.
+//                 Removed and legacy price rows are covered, and the child's PHP diagnostics are checked.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -84,6 +86,28 @@ final class ItemListVatPriceColumnTest extends CharacterizationTestCase
     }
 
     /**
+     * The PHP diagnostics in a child's stderr, without the known ones the grid already had before
+     * SST-1182 (includes/grid.php declares optional $searchTerms before required parameters).
+     *
+     * @param string $stderr The child's stderr.
+     * @return list<string> The remaining «PHP Warning/Notice/Deprecated/...» lines.
+     */
+    private static function unexpectedDiagnostics(string $stderr): array
+    {
+        $lines = [];
+        foreach (preg_split('/\R/', $stderr) as $line) {
+            if (!preg_match('/PHP (Warning|Notice|Deprecated|Fatal error|Parse error|Recoverable fatal error)/', $line)) {
+                continue;
+            }
+            if (preg_match('~PHP Deprecated:  Optional parameter \$searchTerms declared before required parameter \$(offset|sort) .* in \S+/includes/grid\.php on line \d+~', $line)) {
+                continue;
+            }
+            $lines[] = $line;
+        }
+        return $lines;
+    }
+
+    /**
      * Opens the page and returns the price fields its grid shows.
      *
      * @param string $page The page, from the repository root.
@@ -96,6 +120,7 @@ final class ItemListVatPriceColumnTest extends CharacterizationTestCase
         $res = self::runChild('run_item_list_page.php', [CharacterizationEnv::sessionId(), $page, '']);
         $html = $res['stdout'];
         $this->assertSame(0, $res['exit'], "$page ends normally.\nstderr: {$res['stderr']}");
+        $this->assertSame([], self::unexpectedDiagnostics($res['stderr']), "$page logs no new PHP diagnostic");
         $this->assertStringContainsString("id=\"datatable-$gridId\"", $html, "$page draws grid $gridId");
         $shown = [];
         foreach (self::PRICE_FIELDS as $field) {
@@ -147,17 +172,31 @@ final class ItemListVatPriceColumnTest extends CharacterizationTestCase
         $this->assertSame($expected, $again, 'price columns on the next visit');
     }
 
-    /** @return array<string, array{string, string|null, list<string>}> */
+    /** @return array<string, array{string, string|null, list<array{field: string, width: string, align: string, visible?: bool}>, list<string>}> */
     public static function storedSetups(): array
     {
         $cases = [];
         $pages = ['vareliste' => 'lager/lister/vareliste.php', 'styklister' => 'lager/lister/styklister.php'];
         $settings = ['on' => 'on', 'off' => '', 'missing' => null];
-        $setups = ['only salgspris' => ['salgspris'], 'only momspris' => ['momspris'], 'both' => ['salgspris', 'momspris'], 'none' => []];
+        $row = static function (string $field, ?bool $visible): array {
+            $r = ['field' => $field, 'width' => '0.5', 'align' => 'right'];
+            if ($visible !== null) {
+                $r['visible'] = $visible;
+            }
+            return $r;
+        };
+        $setups = [
+            'only salgspris' => [[$row('salgspris', true)], ['salgspris']],
+            'only momspris' => [[$row('momspris', true)], ['momspris']],
+            'both' => [[$row('salgspris', true), $row('momspris', true)], ['salgspris', 'momspris']],
+            'none' => [[], []],
+            'both removed' => [[$row('salgspris', false), $row('momspris', false)], []],
+            'legacy only salgspris' => [[$row('salgspris', null)], ['salgspris']],
+        ];
         foreach ($pages as $pageName => $page) {
             foreach ($settings as $settingName => $setting) {
-                foreach ($setups as $setupName => $fields) {
-                    $cases["$pageName, setting $settingName, $setupName"] = [$page, $setting, $fields];
+                foreach ($setups as $setupName => [$priceRows, $expected]) {
+                    $cases["$pageName, setting $settingName, $setupName"] = [$page, $setting, $priceRows, $expected];
                 }
             }
         }
@@ -165,23 +204,26 @@ final class ItemListVatPriceColumnTest extends CharacterizationTestCase
     }
 
     /**
-     * A stored setup (current format, a 'visible' flag per row) shows exactly the price columns it
-     * holds, whatever the setting says: a price column missing from it is not added.
+     * A stored setup shows exactly the price columns it holds, whatever the setting says: a price
+     * column missing from it is not added, a removed one (visible false) stays out. Current rows
+     * carry a 'visible' flag; a legacy setup (no flags, saved before SD-685) keeps its price too.
      *
      * @param string $page The page, from the repository root.
      * @param string|null $setting The stored vatOnItemCard value; null = no row.
-     * @param list<string> $fields The price columns in the stored setup.
+     * @param list<array{field: string, width: string, align: string, visible?: bool}> $priceRows The stored price rows.
+     * @param list<string> $expected The price columns the page shows.
      * @return void
      */
     #[DataProvider('storedSetups')]
-    public function test_a_stored_setup_keeps_exactly_its_price_columns(string $page, ?string $setting, array $fields): void
+    public function test_a_stored_setup_keeps_exactly_its_price_columns(string $page, ?string $setting, array $priceRows, array $expected): void
     {
         $this->setVatOnItemCard($setting);
         $gridId = self::gridId($page, $setting);
-        $setup = [['field' => 'varenr', 'visible' => true, 'width' => '0.5', 'align' => 'left']];
-        foreach ($fields as $field) {
-            $setup[] = ['field' => $field, 'visible' => true, 'width' => '0.5', 'align' => 'right'];
+        $varenr = ['field' => 'varenr', 'width' => '0.5', 'align' => 'left'];
+        if ($priceRows === [] || array_key_exists('visible', $priceRows[0])) {
+            $varenr['visible'] = true;
         }
+        $setup = array_merge([$varenr], $priceRows);
         self::rows('DELETE FROM datatables WHERE user_id = $1 AND tabel_id = $2', [self::$userId, $gridId]);
         self::rows(
             "INSERT INTO datatables (user_id, column_setup, search_setup, filter_setup, tabel_id)
@@ -190,6 +232,64 @@ final class ItemListVatPriceColumnTest extends CharacterizationTestCase
         );
 
         [$shown] = $this->shownPriceFields($page, $gridId);
-        $this->assertSame($fields, $shown, 'price columns of the stored setup');
+        $this->assertSame($expected, $shown, 'price columns of the stored setup');
+        [$again] = $this->shownPriceFields($page, $gridId);
+        $this->assertSame($expected, $again, 'price columns on the next visit');
+    }
+
+    /** @return array<string, array{string, string|null, string, list<string>}> */
+    public static function unusableSetups(): array
+    {
+        $cases = [];
+        $pages = ['vareliste' => 'lager/lister/vareliste.php', 'styklister' => 'lager/lister/styklister.php'];
+        $settings = ['on' => ['on', ['momspris']], 'off' => ['', ['salgspris']], 'missing' => [null, ['salgspris']]];
+        $values = ['invalid JSON' => 'invalid', 'blank' => '', 'empty list' => '[]'];
+        foreach ($pages as $pageName => $page) {
+            foreach ($settings as $settingName => [$setting, $expected]) {
+                foreach ($values as $valueName => $value) {
+                    $cases["$pageName, setting $settingName, $valueName"] = [$page, $setting, $value, $expected];
+                }
+            }
+        }
+        return $cases;
+    }
+
+    /**
+     * A stored row whose column_setup lists no column (invalid JSON, blank, an empty list) is no
+     * usable setup: the grid falls back to the code's visible columns, so the page shows the price
+     * a new setup shows, also on the next visit. The grid stores a usable setup in place of invalid
+     * JSON or a blank value, and that setup holds the same price.
+     *
+     * @param string $page The page, from the repository root.
+     * @param string|null $setting The stored vatOnItemCard value; null = no row.
+     * @param string $columnSetup The stored column_setup text.
+     * @param list<string> $expected The price columns the page shows.
+     * @return void
+     */
+    #[DataProvider('unusableSetups')]
+    public function test_an_unusable_stored_setup_shows_the_default_price(string $page, ?string $setting, string $columnSetup, array $expected): void
+    {
+        $this->setVatOnItemCard($setting);
+        $gridId = self::gridId($page, $setting);
+        self::rows('DELETE FROM datatables WHERE user_id = $1 AND tabel_id = $2', [self::$userId, $gridId]);
+        self::rows(
+            "INSERT INTO datatables (user_id, column_setup, search_setup, filter_setup, tabel_id)
+             VALUES ($1, $2, '[]', '{}', $3)",
+            [self::$userId, $columnSetup, $gridId]
+        );
+
+        [$shown] = $this->shownPriceFields($page, $gridId);
+        $this->assertSame($expected, $shown, 'price columns with an unusable stored setup');
+        [$again] = $this->shownPriceFields($page, $gridId);
+        $this->assertSame($expected, $again, 'price columns on the next visit');
+
+        $stored = self::one('SELECT column_setup FROM datatables WHERE user_id = $1 AND tabel_id = $2', [self::$userId, $gridId]);
+        $this->assertNotNull($stored, 'the row is still there');
+        $decoded = json_decode((string)$stored['column_setup'], true);
+        if ($columnSetup !== '[]') {
+            $this->assertIsArray($decoded, 'the grid stored a usable setup in place of the unusable one');
+            $storedPrices = array_values(array_intersect(array_column($decoded, 'field'), self::PRICE_FIELDS));
+            $this->assertSame($expected, $storedPrices, 'price columns in the stored setup');
+        }
     }
 }

@@ -49,7 +49,7 @@ Regards:) 20260220 LOE
 //                The user's saved search, page size, offset and sorting stay as they are.
 //                A print view also ignores clear_grid, menu and search requests and saves or resets no scroll position.
 // 20261218 CL/MJ SST-1166 The print rules come from grid/printStyle.php, so a printed list has all the rows of the page shown.
-// 20261219 CL/MMR SST-1182 grid_has_stored_setup() tells a page whether the user already has a stored setup for a grid.
+// 20261219 CL/MMR SST-1182 grid_has_stored_column_setup() tells a page whether the user already has a usable stored column setup for a grid.
 ######################### >>>>>>>EndNotice<<<<<<<<<<<<##############################
 include_once(__DIR__ . '/grid/text.php');
 include_once(__DIR__ . '/grid/printStyle.php');
@@ -578,22 +578,31 @@ function decode_grid_json_array($json, $fallback = array()) {
 }
 
 /**
- * SST-1182: whether the logged-in user already has a stored setup (a datatables row) for a grid.
+ * SST-1182: whether the logged-in user already has a usable stored column setup for a grid.
  *
  * A stored setup lists the columns the user sees, and a code column missing from it is surfaced
  * unless the code hides it (merge_column_setup()). A page that changes which column a new setup
  * starts with can hide both alternatives while a setup is stored, so that setup keeps exactly the
  * columns it has, and give the new default only to a new or reset setup (clear_grid).
  *
+ * Only a column_setup that decodes to a non-empty array counts. No row, an empty value, invalid
+ * JSON or an empty array make create_datagrid() fall back to the code's visible columns
+ * (decode_grid_json_array(), merge_column_setup()), so those get the code's defaults too.
+ *
  * @param string $id The grid id, as passed to create_datagrid().
- * @return bool True when the user has a stored setup for the grid.
+ * @return bool True when the user's stored column setup for the grid lists at least one column.
  */
-function grid_has_stored_setup($id) {
+function grid_has_stored_column_setup($id) {
     global $bruger_id;
 
     $idSql = db_escape_string((string)$id);
-    $q = "SELECT 1 AS found FROM datatables WHERE user_id = " . (int)$bruger_id . " AND tabel_id = '$idSql'";
-    return (bool)db_fetch_array(db_select($q, __FILE__ . " line " . __LINE__));
+    $q = "SELECT column_setup FROM datatables WHERE user_id = " . (int)$bruger_id . " AND tabel_id = '$idSql'";
+    $r = db_fetch_array(db_select($q, __FILE__ . " line " . __LINE__));
+    if (!$r) {
+        return false;
+    }
+    $setup = decode_grid_json_array($r['column_setup'], null);
+    return is_array($setup) && count($setup) > 0;
 }
 
 
