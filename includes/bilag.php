@@ -55,6 +55,7 @@
 // 20261219 CL/MMR SST-1130 upload_bilag() stores a file under a name tagged with its original name (bilagStoredName()).
 //                 vis_bilag() copies every file of the entry to temp from the file stored for that name (bilagStoredFile()), also when temp was emptied or holds another entry's file with the same name.
 //                 A name whose file cannot be found removes the old temp copy and shows a message, instead of a 404 or another file.
+//                 The copy is never written through a link in temp (a link with its name is removed first, a linked temp/<db> gets no copy), and a removed temp/<db> is made again.
 @session_start();
 $s_id=session_id();
 $css="../css/standard.css";
@@ -435,13 +436,23 @@ function vis_bilag($kilde_id,$kilde,$bilag_id,$fokus,$filnavn,$nfs_mappe){
 		$entry = db_fetch_array(db_select("select dokument from $kilde where id='" . intval($bilag_id) . "'",__FILE__ . " linje " . __LINE__));
 		$names = explode('|', (string) ifset($entry, 'dokument', ''));
 		$missing = array();
+		// temp/<db> is made at login; when it has been removed since, it is made again. A temp/<db> that is a link gets
+		// nothing written or removed through it.
+		$tempLinked = is_link("../temp/$db");
+		if (!$tempLinked && !is_dir("../temp/$db")) mkdir("../temp/$db", 0777, true);
 		foreach ($names as $name) {
 			$copyName = bilagFileName($name);
 			if ($copyName === '') continue;
+			if ($tempLinked) {
+				$missing[] = $copyName;
+				continue;
+			}
 			$fra = bilagStoredFile($folder, $prefix, $bilag_id, $names, $name);
 			$til = "../temp/".$db."/".$copyName;
+			// A link with the copy's name goes first, so the copy is never written through it.
+			if (is_link($til)) unlink($til);
 			if ($fra !== '' && copy($fra, $til)) continue;
-			if (is_link($til) || is_file($til)) unlink($til);
+			if (is_file($til)) unlink($til);
 			$missing[] = $copyName;
 		}
 		if ($missing) {

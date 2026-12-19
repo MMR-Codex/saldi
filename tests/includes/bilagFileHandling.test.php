@@ -161,6 +161,7 @@ namespace {
 	 * 20261219 CL/MMR vis_bilag copies each of the entry's names from the file stored for that name (tagged, old doc_<id>, or a certain match of an untagged file), also with temp emptied or holding another entry's file;
 	 *                 a name without a file loses its temp copy and is named in a message (SST-1130).
 	 *                 The one-line stubs with several statements are split, one statement per line (php-statements guardrail from master).
+	 *                 The temp copy is not written through a link with its name, and a removed temp/<db> is made again (SST-1130).
 	 */
 	final class bilagFileHandling extends TestCase
 	{
@@ -703,6 +704,26 @@ namespace {
 			$output = $this->showHistorik(5, 7, 'gone.pdf');
 			$this->assertFileDoesNotExist($this->tempFile('gone.pdf'));
 			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: gone.pdf', $output);
+		}
+
+		/**
+		 * SST-1130: the copy in temp is never written through a link that has its name (the link's target stays as it
+		 * was), and a temp/<db> removed since login is made again.
+		 */
+		public function testTheTempCopyIsNeverWrittenThroughALinkAndTempIsMadeAgain(): void
+		{
+			file_put_contents($this->docFolder(5) . '/doc_7_1766140000_1111_' . substr(sha1('test.pdf'), 0, 16), '%PDF-1.4 A');
+			file_put_contents($this->root . '/outside.pdf', 'outside');
+			symlink($this->root . '/outside.pdf', $this->tempFile('test.pdf'));
+			State::$dokument = 'test.pdf';
+			$this->showHistorik(5, 7, 'test.pdf');
+			$this->assertFalse(is_link($this->tempFile('test.pdf')));
+			$this->assertSame('%PDF-1.4 A', file_get_contents($this->tempFile('test.pdf')));
+			$this->assertSame('outside', file_get_contents($this->root . '/outside.pdf'));
+			unlink($this->tempFile('test.pdf'));
+			rmdir(dirname($this->tempFile('test.pdf')));
+			$this->showHistorik(5, 7, 'test.pdf');
+			$this->assertSame('%PDF-1.4 A', file_get_contents($this->tempFile('test.pdf')));
 		}
 
 		/** SST-1130: the frame's own upload stores the file under the tagged name too. */
