@@ -73,6 +73,7 @@
 //                 The time is still shown; a user with write rights stores it on the order as before.
 // 20261214 CL/SS MB-222 The "er udgået" alert uses item_is_closed(), as the item card and the item list do.
 // 20261219 CL/MMR SST-1175 varescan() escapes the item number once for its lookups and returns it as typed, so an item number with an apostrophe (ABC'1) is found and can be sold.
+// 20261219 CL/MMR SST-1201 The Varenr field gets the item number HTML-escaped, so a number with a double quote (AB"1) is shown and posted back whole.
 
 require_once __DIR__ . '/../../includes/stdFunc/itemClosed.php';
 
@@ -500,7 +501,7 @@ function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$r
 		#if ($textNew) print "<input type=\"hidden\" name = \"beskrivelse_ny\" value=\"$beskrivelse[0]\">\n"; #20210811 
 		#if ($fokus == 'beskrivelse_ny') print "<input type=\"hidden\" name = \"beskrivelse_ny\" value=\"$beskrivelse_ny\">\n"; #20210811 commented out
 		print "<tr><td width=\"30px\">";
-		print "<input class=\"inputbox\" type=\"text\" style=\"width:120px;font-size:$ifs;\" name = \"varenr_ny\" value=\"$varenr_ny\">";
+		print "<input class=\"inputbox\" type=\"text\" style=\"width:120px;font-size:$ifs;\" name = \"varenr_ny\" value=\"". htmlspecialchars((string)$varenr_ny, ENT_QUOTES) ."\">";
 		print "</td>\n"; 	
 		if ($varenr_ny) {
 			if (!$antal_old && $antal_old!='0') $antal_old='1,00'; #20140814 
