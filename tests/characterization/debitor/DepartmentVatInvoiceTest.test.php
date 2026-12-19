@@ -19,6 +19,7 @@
 //
 // History:
 // 20261219 CL/MMR SST-1161 Created.
+//                 The 19 % VAT group gets its own VAT account; a VAT-free line and VAT groups without a VAT account are tested (Codex).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -30,6 +31,9 @@ final class DepartmentVatInvoiceTest extends CharacterizationTestCase
 
     /** @var list<array{0:string, 1:array}> the statements that put back the settings a test changed */
     private array $restore = [];
+
+    /** debitor/bogfor.php's page from the last pressFakturer() */
+    private string $bogforHtml = '';
 
     protected function tearDown(): void
     {
@@ -74,24 +78,56 @@ final class DepartmentVatInvoiceTest extends CharacterizationTestCase
         $this->assertEqualsWithDelta(25.0, (float)$vatGroup['box2'], 0.001, 'precondition: the department\'s VAT is 25 %');
     }
 
+    /** A new account in the chart's spare high range, with VAT code $moms ('' for none). */
+    private static function newAccount(string $name, string $moms): int
+    {
+        $free = self::one(
+            "SELECT g AS kontonr FROM generate_series(9100, 9899) g
+             WHERE NOT EXISTS (SELECT 1 FROM kontoplan k WHERE k.kontonr = g AND k.regnskabsaar = $1) ORDER BY g LIMIT 1",
+            [self::$regnaar]
+        );
+        self::rows(
+            "INSERT INTO kontoplan (kontonr, beskrivelse, kontotype, moms, lukket, primo, saldo, regnskabsaar)
+             VALUES ($1, $2, 'D', $3, '', 0, 0, $4)",
+            [(int)$free['kontonr'], "chartest $name", $moms, self::$regnaar]
+        );
+        return (int)$free['kontonr'];
+    }
+
     /**
-     * An item whose item group sells on a new account with a 19 % VAT code (as an account for sales abroad).
+     * An item whose item group (a copy of the stock group) sells on $account, VAT-free with $vatFree.
+     *
+     * @return array{id:int, varenr:string, salgspris:float, kostpris:float, gruppe:int}
+     */
+    private static function itemOnAccount(int $account, float $price, bool $vatFree = false): array
+    {
+        $item = self::$fx->item(['salgspris' => $price, 'kostpris' => 50.00, 'beholdning' => 100]);
+        $boxes = implode(', ', array_map(static fn(int $n): string => "box$n", range(1, 14)));
+        $copied = str_replace(['box4,', 'box7,'], ['$3,', '$4,'], "$boxes,");
+        $group = self::one(
+            "INSERT INTO grupper (beskrivelse, kode, kodenr, art, fiscal_year, $boxes)
+             SELECT 'chartest salg', kode, (SELECT max(kodenr) + 1 FROM grupper WHERE art = 'VG'), art, fiscal_year, "
+            . rtrim($copied, ',') . " FROM grupper WHERE art = 'VG' AND kodenr = $1 AND fiscal_year = $2 RETURNING kodenr",
+            [$item['gruppe'], self::$regnaar, (string)$account, $vatFree ? 'on' : '']
+        );
+        self::rows('UPDATE varer SET gruppe = $1 WHERE id = $2', [(int)$group['kodenr'], $item['id']]);
+        $item['gruppe'] = (int)$group['kodenr'];
+        return $item;
+    }
+
+    /**
+     * An item whose item group sells on a new account with a 19 % VAT code (as an account for sales abroad). The 19 %
+     * VAT group has its own VAT account, so the test sees which VAT account the VAT goes to.
      *
      * @return array{item: array{id:int, varenr:string}, account:int, vatAccount:int}
      */
     private static function itemOnA19PercentAccount(float $price): array
     {
-        [$account, $vatAccount] = self::$fx->vatSalesAccountAt(19.0);
-        $item = self::$fx->item(['salgspris' => $price, 'kostpris' => 50.00, 'beholdning' => 100]);
-        $boxes = implode(', ', array_map(static fn(int $n): string => "box$n", range(1, 14)));
-        $copied = str_replace('box4,', '$3,', "$boxes,");
-        $group = self::one(
-            "INSERT INTO grupper (beskrivelse, kode, kodenr, art, fiscal_year, $boxes)
-             SELECT 'chartest salg 19 %', kode, (SELECT max(kodenr) + 1 FROM grupper WHERE art = 'VG'), art, fiscal_year, "
-            . rtrim($copied, ',') . " FROM grupper WHERE art = 'VG' AND kodenr = $1 AND fiscal_year = $2 RETURNING kodenr",
-            [$item['gruppe'], self::$regnaar, (string)$account]
-        );
-        self::rows('UPDATE varer SET gruppe = $1 WHERE id = $2', [(int)$group['kodenr'], $item['id']]);
+        [$account] = self::$fx->vatSalesAccountAt(19.0);
+        $vatAccount = self::newAccount('salgsmoms 19 %', '');
+        $code = (int)substr(trim((string)self::one('SELECT moms FROM kontoplan WHERE kontonr = $1 AND regnskabsaar = $2', [$account, self::$regnaar])['moms']), 1);
+        self::rows("UPDATE grupper SET box1 = $1 WHERE art = 'SM' AND kodenr = $2 AND fiscal_year = $3", [(string)$vatAccount, $code, self::$regnaar]);
+        $item = self::itemOnAccount($account, $price);
         return ['item' => $item, 'account' => $account, 'vatAccount' => $vatAccount];
     }
 
@@ -171,6 +207,7 @@ final class DepartmentVatInvoiceTest extends CharacterizationTestCase
         $bogfor = self::refreshTo($html, 'bogfor.php');
         $this->assertNotNull($bogfor, 'Fakturér hands the order over to debitor/bogfor.php');
         $html = $this->page('debitor/bogfor.php', $bogfor);
+        $this->bogforHtml = $html;
         return preg_match('~Svar (.*?)<br>~s', $html, $m) ? html_entity_decode($m[1], ENT_QUOTES, 'UTF-8') : '';
     }
 
@@ -230,6 +267,73 @@ final class DepartmentVatInvoiceTest extends CharacterizationTestCase
         $this->assertSame(562.5, $this->balancedReceivable($orderId), 'the receivable is 562,50');
         $this->assertSame(200.0, self::credited($orderId, $abroad['account']), 'revenue 200 on the line\'s own account');
         $this->assertSame(112.5, self::credited($orderId, self::departmentVatAccount()), 'output VAT 112,50 on the department\'s VAT account');
+        $this->assertSame(0.0, self::credited($orderId, $abroad['vatAccount']), 'nothing on the 19 % VAT account');
+    }
+
+    /**
+     * A VAT-free line keeps no VAT with department-controlled VAT on: the order page gives it 0 % and no VAT account,
+     * and invoicing keeps it so. 2 x 125 at 25 % and 200 VAT-free = 450 + 62,50 VAT.
+     */
+    public function test_a_vat_free_line_from_a_department_with_department_vat_stays_vat_free(): void
+    {
+        $this->departments();
+        $this->departmentVatOn();
+        $free = self::itemOnAccount(self::newAccount('salg momsfri', ''), 200.00, true);
+        $ordinary = self::$fx->item(['salgspris' => 125.00, 'kostpris' => 50.00, 'beholdning' => 100]);
+        $orderId = $this->orderMadeOnThePage(self::$fx->debtor(), [[$ordinary['varenr'], '2'], [$free['varenr'], '1']]);
+        $line = self::one('SELECT momsfri, momssats, vat_account FROM ordrelinjer WHERE ordre_id = $1 AND vare_id = $2', [$orderId, $free['id']]);
+        $this->assertSame(['on', 0.0, 0], [$line['momsfri'], (float)$line['momssats'], (int)$line['vat_account']], 'precondition: the line is VAT-free');
+
+        $refusal = $this->pressFakturer($orderId);
+
+        $this->assertSame('', $refusal, 'posting is not refused');
+        $line = self::one('SELECT momssats, vat_account FROM ordrelinjer WHERE ordre_id = $1 AND vare_id = $2', [$orderId, $free['id']]);
+        $this->assertSame([0.0, 0], [(float)$line['momssats'], (int)$line['vat_account']], 'the invoiced line stays VAT-free (the department\'s 25 % was written on it)');
+        $this->assertSame([450.0, 62.5], array_map('floatval', array_values(self::one('SELECT sum, moms FROM ordrer WHERE id = $1', [$orderId]))), 'the invoice is 450 + 62,50 VAT');
+        $this->assertSame(512.5, $this->balancedReceivable($orderId), 'the receivable is 512,50');
+        $this->assertSame(62.5, self::credited($orderId, self::departmentVatAccount()), 'output VAT 62,50, on the taxable lines only');
+    }
+
+    /**
+     * A department VAT group without a VAT account is not used: invoicing gives the line its account's own VAT as
+     * before, and a PHP error no longer ends the page. The order's VAT then does not match the lines, so the balance
+     * check refuses the invoice as before, and nothing is posted.
+     */
+    public function test_a_department_vat_group_without_a_vat_account_is_not_used(): void
+    {
+        $this->departments();
+        $this->departmentVatOn();
+        $abroad = self::itemOnA19PercentAccount(200.00);
+        $orderId = $this->orderMadeOnThePage(self::$fx->debtor(), [[$abroad['item']['varenr'], '1']]);
+        $group = self::one("SELECT id, box1 FROM grupper WHERE art = 'SM' AND kodenr = $1 AND fiscal_year = $2", [self::DEPARTMENT, self::$regnaar]);
+        $this->restore[] = ['UPDATE grupper SET box1 = $1 WHERE id = $2', [$group['box1'], $group['id']]];
+        self::rows("UPDATE grupper SET box1 = '' WHERE id = $1", [$group['id']]);
+
+        $refusal = $this->pressFakturer($orderId);
+
+        $this->assertStringContainsString('balancerer ikke', $refusal, 'the balance check refuses the invoice as before');
+        $this->assertNull(self::one('SELECT id FROM transaktioner WHERE ordre_id = $1 LIMIT 1', [$orderId]), 'nothing is posted');
+        $line = self::one('SELECT momssats FROM ordrelinjer WHERE ordre_id = $1 AND vare_id = $2', [$orderId, $abroad['item']['id']]);
+        $this->assertEqualsWithDelta(25.0, (float)$line['momssats'], 0.001, 'the refused invoice leaves the saved line as it was');
+    }
+
+    /**
+     * A line whose own VAT group has no VAT account stops the invoice with a message naming the VAT code, and nothing is
+     * posted. It ended the page with a PHP error («Unsupported operand types: string * int»).
+     */
+    public function test_a_vat_group_without_a_vat_account_stops_the_invoice_with_a_message(): void
+    {
+        $this->departments();
+        $abroad = self::itemOnA19PercentAccount(200.00);
+        $orderId = $this->orderMadeOnThePage(self::$fx->debtor(), [[$abroad['item']['varenr'], '1']]);
+        $code = (int)substr(trim((string)self::one('SELECT moms FROM kontoplan WHERE kontonr = $1 AND regnskabsaar = $2', [$abroad['account'], self::$regnaar])['moms']), 1);
+        self::rows("UPDATE grupper SET box1 = '' WHERE art = 'SM' AND kodenr = $1 AND fiscal_year = $2", [$code, self::$regnaar]);
+
+        $this->pressFakturer($orderId);
+
+        $this->assertStringContainsString("Momskode S$code mangler kontonummer for salgsmoms", $this->bogforHtml, 'the invoice stops with a message');
+        $this->assertNull(self::one('SELECT id FROM transaktioner WHERE ordre_id = $1 LIMIT 1', [$orderId]), 'nothing is posted');
+        $this->assertLessThan(3, (int)self::one('SELECT status FROM ordrer WHERE id = $1', [$orderId])['status'], 'the order is not invoiced');
     }
 
     /**
@@ -259,5 +363,6 @@ final class DepartmentVatInvoiceTest extends CharacterizationTestCase
         );
         $this->assertSame(550.5, $this->balancedReceivable($orderId), 'the receivable is 550,50');
         $this->assertSame(200.0, self::credited($orderId, $abroad['account']), 'revenue 200 on the line\'s own account');
+        $this->assertSame(38.0, self::credited($orderId, $abroad['vatAccount']), 'output VAT 38 on the 19 % VAT account');
     }
 }
