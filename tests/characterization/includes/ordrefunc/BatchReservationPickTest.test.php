@@ -12,6 +12,7 @@
 // History:
 // 20261219 CL/MMR SST-1199 Created.
 // 20261219 CL/MMR SST-1199 Codex round 1: fractional splits around a reservation (0.1 + 0.7 = 0.8) and a 0.001 shortage.
+// 20261219 CL/MMR SST-1199 Codex round 2: follow-up and partial deliveries after a delivery split over two batches.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -233,6 +234,78 @@ final class BatchReservationPickTest extends CharacterizationTestCase
         $this->assertEqualsWithDelta(0.2, self::rest($b['X']), 0.0001);
         $this->assertEqualsWithDelta(0.699, self::rest($b['Y']), 0.0001);
         $this->assertNull(self::one('SELECT linje_id FROM reservation WHERE linje_id = $1', [$line2]), 'no reservation is saved for order 2');
+    }
+
+    /** @return array<string, array{float}> Y's quantity */
+    public static function followUpStock(): array
+    {
+        return ['exact stock' => [2.0], 'stock to spare' => [5.0]];
+    }
+
+    private static function line(int $line): array
+    {
+        return self::one('SELECT antal, leveret FROM ordrelinjer WHERE id = $1', [$line]);
+    }
+
+    /**
+     * Order A holds 3 of X's 4. Order B of 3 is delivered 2 (1 X + 1 Y, two sale rows) and then 1: the second
+     * delivery takes 1, not 3 minus the last row's 1.
+     */
+    #[DataProvider('followUpStock')]
+    public function test_a_follow_up_delivery_after_a_split_takes_what_is_left(float $y): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 4, 'Y' => $y]);
+        [$orderA, $lineA] = $this->order($item, 3);
+        self::reserve($lineA, $item, $b['X'], 3);
+        [$orderB, $lineB] = $this->order($item, 3);
+
+        $this->deliver($orderB, 2);
+        $this->assertSame([$b['X'] => 1.0, $b['Y'] => 1.0], self::soldFrom($lineB));
+
+        $this->deliver($orderB, 1);
+
+        $this->assertSame([$b['X'] => 1.0, $b['Y'] => 2.0], self::soldFrom($lineB), 'the last 1 from Y');
+        $this->assertEqualsWithDelta(3.0, (float)self::line($lineB)['leveret'], 0.001, 'B is fully delivered');
+        $this->assertNull(self::one('SELECT linje_id FROM reservation WHERE linje_id = $1', [$lineB]), 'no reservation is left for B');
+        $this->assertEqualsWithDelta(3.0, (float)self::one('SELECT antal FROM reservation WHERE linje_id = $1', [$lineA])['antal'], 0.001, 'A still holds 3');
+        $this->assertEqualsWithDelta($y - 2, self::rest($b['Y']), 0.001);
+
+        $this->deliver($orderA, 3);
+
+        $this->assertSame([$b['X'] => 3.0], self::soldFrom($lineA));
+        $this->assertEqualsWithDelta(0.0, self::rest($b['X']), 0.001);
+
+        if ($y > 2) {
+            [$orderC, $lineC] = $this->order($item, 3);
+            $this->deliver($orderC, 3);
+            $this->assertSame([$b['Y'] => 3.0], self::soldFrom($lineC), 'a third order gets the rest of Y');
+            $this->assertEqualsWithDelta(0.0, self::rest($b['Y']), 0.001);
+        }
+    }
+
+    /** Partial deliveries smaller than what is left each take only what is delivered then, and hold nothing in between. */
+    public function test_partial_deliveries_take_only_the_quantity_delivered_now(): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 4, 'Y' => 5]);
+        [, $lineA] = $this->order($item, 3);
+        self::reserve($lineA, $item, $b['X'], 3);
+        [$orderB, $lineB] = $this->order($item, 5);
+
+        $this->deliver($orderB, 2);
+        $this->deliver($orderB, 1);
+
+        $this->assertSame([$b['X'] => 1.0, $b['Y'] => 2.0], self::soldFrom($lineB));
+        $this->assertNull(self::one('SELECT linje_id FROM reservation WHERE linje_id = $1', [$lineB]), 'nothing is held for the 2 not delivered yet');
+        $this->assertEqualsWithDelta(3.0, (float)self::line($lineB)['leveret'], 0.001);
+
+        $this->deliver($orderB, 2);
+
+        $this->assertSame([$b['X'] => 1.0, $b['Y'] => 4.0], self::soldFrom($lineB));
+        $this->assertEqualsWithDelta(5.0, (float)self::line($lineB)['leveret'], 0.001);
+        $this->assertEqualsWithDelta(3.0, self::rest($b['X']), 0.001, "A's 3 are still on X");
+        $this->assertEqualsWithDelta(1.0, self::rest($b['Y']), 0.001);
     }
 
     /** A line's own reservation is not counted as held by someone else. */

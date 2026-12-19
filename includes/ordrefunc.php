@@ -212,6 +212,7 @@
 // 20261208 CL/MMR SST-1008 bogfor() and batch_salg(): braces on the one-line bodies in the edited blocks, and the voucher include is anchored with __DIR__ (Codex).
 // 20261219 CL/MMR SST-1199 batch(): the automatic pick takes only what other order lines have not reserved on a batch, so their delivery no longer takes it below 0.
 //                 batch() and batch_salg_lev() round the quantities they add and subtract to 3 decimals, so a split such as 0.1 + 0.7 matches 0.8 (Codex).
+//                 batch(): a follow-up delivery takes the quantity delivered now, at most what all earlier deliveries left (it read only the last one) (Codex).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -1309,9 +1310,12 @@ function batch($linje_id)
 	} else
 		return; #20190315
 
-	$query = db_select("select * from batch_salg where linje_id = $linje_id", __FILE__ . " linje " . __LINE__);
-	while ($row = db_fetch_array($query))
-		$leveres = $antal - $row['antal'];
+	// 20261219 CL/MMR SST-1199 A follow-up delivery picks what is delivered now, at most what all earlier deliveries of
+	// the line left undelivered. Only the last batch_salg row was read, so a delivery split over two batches counted half.
+	$row = db_fetch_array(db_select("select count(*) as n, coalesce(sum(antal), 0) as antal from batch_salg where linje_id = $linje_id", __FILE__ . " linje " . __LINE__));
+	if ($row && (int)$row['n']) {
+		$leveres = min($leveres, round($antal - $row['antal'], 3));
+	}
 
 	if (($antal >= 0) && ($art != "DK")) {
 		$x = 0;
