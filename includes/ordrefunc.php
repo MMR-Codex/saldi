@@ -213,6 +213,7 @@
 // 20261219 CL/MMR SST-1199 batch(): the automatic pick takes only what other order lines have not reserved on a batch, so their delivery no longer takes it below 0.
 //                 batch() and batch_salg_lev() round the quantities they add and subtract to 3 decimals, so a split such as 0.1 + 0.7 matches 0.8 (Codex).
 //                 batch(): a follow-up delivery takes the quantity delivered now, at most what all earlier deliveries left (it read only the last one) (Codex).
+//                 batch_salg_lev() passes batch() the quantity it posts, as quick invoicing does not store it in ordrelinjer.leveres; batch() casts the line id (Codex).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -922,7 +923,7 @@ function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $ant
 	$res_linje_antal = 0;
 
 	if (!db_fetch_array(db_select("select * from reservation where linje_id = $linje_id", __FILE__ . " linje " . __LINE__)))
-		batch($linje_id);  #Hvis der ikke manuelt er reserveret varer tages automatisk fra den ldste indkbsordre
+		batch($linje_id, $antal);  #Hvis der ikke manuelt er reserveret varer tages automatisk fra den ldste indkbsordre
 	$query = db_select("select * from reservation where linje_id = $linje_id", __FILE__ . " linje " . __LINE__); #Finder reserverede varer som er koebt hjem
 	while (($row = db_fetch_array($query)) && ($res_sum < $antal)) {
 		$x++;
@@ -1283,8 +1284,19 @@ function krediter_pos($id)
 } # endfunc krediter_pos
 
 ###############################################################
-function batch($linje_id)
+/**
+ * Reserves purchase batches (FEFO) for an order line with batch control that has no saved choice, leaving what other
+ * order lines have reserved on a batch (SST-1199).
+ *
+ * @param int|string $linje_id The order line.
+ * @param float|string|null $qty The quantity being delivered now: batch_salg_lev() passes it, as quick invoicing has
+ *                               not stored it in ordrelinjer.leveres. Without it the stored leveres is used, at most
+ *                               what earlier deliveries of the line left (the approval callers in debitor/finans ordre.php).
+ * @return void
+ */
+function batch($linje_id, $qty = null)
 {
+	$linje_id = (int)$linje_id;
 	$lager = $valgt = NULL;
 
 	$leveres = 0;
@@ -1315,6 +1327,9 @@ function batch($linje_id)
 	$row = db_fetch_array(db_select("select count(*) as n, coalesce(sum(antal), 0) as antal from batch_salg where linje_id = $linje_id", __FILE__ . " linje " . __LINE__));
 	if ($row && (int)$row['n']) {
 		$leveres = min($leveres, round($antal - $row['antal'], 3));
+	}
+	if ($qty !== null) {
+		$leveres = round((float)$qty, 3);
 	}
 
 	if (($antal >= 0) && ($art != "DK")) {

@@ -13,6 +13,9 @@
 //   deliver  <ordre_id> <qty>   - set leveres=<qty> on every stock line, then
 //                                 levering($id, NULL, NULL): a delivery note,
 //                                 no invoice
+//   quickdeliver <ordre_id>     - levering($id, 'on', NULL) as debitor/levering.php
+//                                 runs it for quick invoicing: the rest of every
+//                                 line, leveres left as it is in the database
 //   addline  <ordre_id> <vare_id> <antal> <pris> <rabat> [varenr]
 //                               - opret_ordrelinje() the way debitor/ordre.php
 //                                 does when a line is typed in; varenr, when
@@ -28,6 +31,7 @@
 // History:
 // 20260725 CL/LH Created for the end-to-end coverage push.
 // 20261110 CL/MJ SST-959 addline takes what was typed as an optional last scenario argument, and an empty price as ''.
+// 20261219 CL/MMR SST-1199 quickdeliver scenario: levering() with hurtigfakt 'on', leveres not set first.
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_order_lifecycle.php <scenario> <args...> <tenant_db>\n");
@@ -73,6 +77,12 @@ if ($scenario === 'deliver') {
     transaktion('begin');
     db_modify("update ordrelinjer set leveres = '$qty' where ordre_id = '$ordreId' and vare_id > 0", __FILE__ . " linje " . __LINE__);
     $out['levering'] = levering($ordreId, NULL, NULL);
+    transaktion('commit');
+    $out += $snapshot($ordreId);
+} elseif ($scenario === 'quickdeliver') {
+    $ordreId = (int)$args[0];
+    transaktion('begin');
+    $out['levering'] = levering($ordreId, 'on', NULL);
     transaktion('commit');
     $out += $snapshot($ordreId);
 } elseif ($scenario === 'addline') {
