@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-08 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -210,6 +210,8 @@
 //                 The cast used to post the cost on account 1100; the base stopped on the database error.
 // 20261201 CL/MMR SST-1008 batchSalgAccountNumber() accepts «+1100» and «00000001100» like the database does, and «abc» is called invalid, not missing (Codex).
 // 20261208 CL/MMR SST-1008 bogfor() and batch_salg(): braces on the one-line bodies in the edited blocks, and the voucher include is anchored with __DIR__ (Codex).
+// 20261219 CL/MMR SST-1168 linjeopdat(): with two or more lagerstatus rows for the warehouse and variant, a delivery adds them up and keeps the sum on the oldest row.
+//                 It kept the row the database returned first with its own stock only and deleted the others, so the stock on them was lost.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -674,18 +676,32 @@ function linjeopdat($id, $gruppe, $linje_id, $beholdning, $vare_id, $antal, $pri
 			}
 		}
 		$tmp = $antal * -1;
-		$qtxt = "select id,beholdning from lagerstatus where vare_id='$vare_id' and variant_id = '$variant_id' and lager='$lager'";
-		$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__)); #20161011 + næste 2
-		if ($lager > 0)
-			$ny_beh = $r['beholdning'] + $tmp;
-		else
+		# SST-1168 An item can have more than one lagerstatus row for the same warehouse and variant. The rows are locked in a
+		# fixed order and added up; the oldest row keeps the sum with this line's change, and the others are deleted.
+		# Before, the row the database happened to return first was kept with its own stock only, and the stock on the deleted
+		# rows was lost.
+		$qtxt = "select id,beholdning from lagerstatus where vare_id='$vare_id' and variant_id = '$variant_id' and lager='$lager' order by id for update";
+		$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+		$keepId = 0;
+		$warehouseStock = 0;
+		while ($r = db_fetch_array($q)) {
+			if (!$keepId) {
+				$keepId = (int) $r['id'];
+			}
+			$warehouseStock += (float) $r['beholdning'];
+		}
+		if ($lager > 0) {
+			$ny_beh = $warehouseStock + $tmp;
+		} else {
 			$ny_beh = $beholdning;
-		if ($r['id']) {
-			$qtxt = "delete from lagerstatus where vare_id='$vare_id' and variant_id = '$variant_id' and lager='$lager' and id !='$r[id]'";
+		}
+		if ($keepId) {
+			$qtxt = "delete from lagerstatus where vare_id='$vare_id' and variant_id = '$variant_id' and lager='$lager' and id !='$keepId'";
 			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-			$qtxt = "update lagerstatus set beholdning='$ny_beh' where id='$r[id]'";
-		} else
+			$qtxt = "update lagerstatus set beholdning='$ny_beh' where id='$keepId'";
+		} else {
 			$qtxt = "insert into lagerstatus (vare_id,variant_id,beholdning,lager) values ('$vare_id','$variant_id','$tmp','$lager')";
+		}
 		db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 		if ($variant_id) {
 			db_modify("update variant_varer set variant_beholdning=variant_beholdning+$tmp where id='$variant_id'", __FILE__ . " linje " . __LINE__);
