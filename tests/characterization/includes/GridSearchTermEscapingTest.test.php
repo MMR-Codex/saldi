@@ -13,6 +13,7 @@ use PHPUnit\Framework\TestCase;
 //                  Legacy entity headers show their letters, and entity-encoded payloads stay neutralised.
 // 20261113 CL/LH SST-990 review: the kolonner editor's header and description inputs post back the
 //                  stored text unchanged, while its placeholders show the decoded code texts.
+// 20261219 CL/MMR SST-1180 grid_field_label_html() is lifted too: render_columns() names the «Felt» options with it.
 //
 //                  render_table_headers() is extracted from the source rather than reached by
 //                  including grid.php, which would run the whole grid at include time.
@@ -26,7 +27,7 @@ final class GridSearchTermEscapingTest extends TestCase
      */
     private static function defineHelpers(string $src): void
     {
-        foreach (['grid_plain_text', 'grid_html', 'grid_html_exact', 'grid_align'] as $name) {
+        foreach (['grid_plain_text', 'grid_html', 'grid_html_exact', 'grid_align', 'grid_field_label_html'] as $name) {
             if (function_exists($name)) {
                 continue;
             }
