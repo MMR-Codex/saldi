@@ -1,5 +1,6 @@
 <?php
-// -------- shop/pbs_tilmelding.php----------ver 5.1.1 ----- 2026.12.16----------
+//
+// -------- api/pbs_tilmelding.php----------ver 5.1.1 ----- 2026.12.17----------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -25,6 +26,8 @@
 // 2014.03.15 Indsat ,100 (procent) før ,'DO' i opret_ordrelinje grundet ændring af funktion
 // 20261216 CL/MMR SST-1096 opret_ordrelinje() gets the item id as its second argument; the arguments were shifted one place.
 //                 The item's momsfri is read with ifset(): varer has no such column, so the direct read warned (Codex).
+// 20261216 CL/MMR SST-1155 The account name from the address is escaped in the SQL in logon() and URL-encoded in the form address.
+// 20261217 CL/MMR SST-1155 Review: logon() includes db_query.php and connect.php from this file's own folder.
 
 
 @session_start();
@@ -145,7 +148,7 @@ if (!$alert) {
 	}
 
 	print "<table><tbody>";
-	print "<form name=\"pbs_tilmelding\" action=\"pbs_tilmelding.php?regnskab=$regnskab\" method=\"post\">";
+	print "<form name=\"pbs_tilmelding\" action=\"pbs_tilmelding.php?regnskab=" . urlencode((string)$regnskab) . "\" method=\"post\">";
 	print "<tr><td colspan=\"2\"><big><b>Udfyld personlige oplysninger</b></big></td></tr>\n";
 	print "<tr><td colspan=\"2\"><b>Tilmelding til fast støtte via betalingsservice</b></td></tr>\n";
 	print "<tr><td  style=\"width:220px\">Beløb: *</td><td align=\"left\"><input style=\"width:100px\" type=\"text\" name=\"belob\" value=\"$belob\"><font color=\"gray\">Kr. (min. 50 kr.)</font></td></tr>\n";
@@ -187,10 +190,11 @@ print "</html>";
 function logon($s_id,$regnskab,$brugernavn,$password,$sqhost,$squser,$sqpass,$sqdb) {
 	$password=md5($password);
 	$unixtime=date("U");
-	include("../includes/db_query.php");
-	include ("../includes/connect.php");
+	include(__DIR__ . '/../includes/db_query.php');
+	include(__DIR__ . '/../includes/connect.php');
 #	db_modify("delete from online where  session_id = '$s_id'",__FILE__ . " linje " . __LINE__);
-	if ($r=db_fetch_array(db_select("select * from regnskab where regnskab = '$regnskab'",__FILE__ . " linje " . __LINE__))) {
+	$regnskabSql = db_escape_string((string)$regnskab);
+	if ($r=db_fetch_array(db_select("select * from regnskab where regnskab = '$regnskabSql'",__FILE__ . " linje " . __LINE__))) {
 		if ($db = trim($r['db'])) {
 			$connection = db_connect ($sqhost,$squser,$sqpass,$db);
 			if ($connection) {
