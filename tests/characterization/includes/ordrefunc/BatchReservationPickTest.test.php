@@ -13,6 +13,7 @@
 // 20261219 CL/MMR SST-1199 Created.
 // 20261219 CL/MMR SST-1199 Codex round 1: fractional splits around a reservation (0.1 + 0.7 = 0.8) and a 0.001 shortage.
 // 20261219 CL/MMR SST-1199 Codex round 2: follow-up and partial deliveries after a delivery split over two batches.
+// 20261219 CL/MMR SST-1199 Codex round 3: quick invoicing after a partial delivery (leveres not stored).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -306,6 +307,48 @@ final class BatchReservationPickTest extends CharacterizationTestCase
         $this->assertEqualsWithDelta(5.0, (float)self::line($lineB)['leveret'], 0.001);
         $this->assertEqualsWithDelta(3.0, self::rest($b['X']), 0.001, "A's 3 are still on X");
         $this->assertEqualsWithDelta(1.0, self::rest($b['Y']), 0.001);
+    }
+
+    /**
+     * Quick invoicing (debitor/levering.php?hurtigfakt=on) after a partial delivery: levering() works out the rest in
+     * memory and does not store it in ordrelinjer.leveres, which the first delivery cleared.
+     */
+    public function test_quick_invoicing_after_a_partial_delivery_delivers_the_rest(): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 5]);
+        [$order, $line] = $this->order($item, 3);
+        $this->deliver($order, 2);
+        $this->assertEqualsWithDelta(0.0, (float)self::one('SELECT leveres FROM ordrelinjer WHERE id = $1', [$line])['leveres'], 0.001, 'the first delivery clears leveres');
+
+        self::runChild('run_order_lifecycle.php', ['quickdeliver', $order, CharacterizationEnv::testDb()]);
+
+        $this->assertSame([$b['X'] => 3.0], self::soldFrom($line));
+        $this->assertEqualsWithDelta(3.0, (float)self::line($line)['leveret'], 0.001);
+        $this->assertEqualsWithDelta(2.0, self::rest($b['X']), 0.001);
+        $this->assertNull(self::one('SELECT linje_id FROM reservation WHERE linje_id = $1', [$line]), 'nothing is held');
+    }
+
+    /** The same with another order's hold on the first-expiring batch: the rest comes from the free batch. */
+    public function test_quick_invoicing_leaves_another_orders_hold(): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 4, 'Y' => 5]);
+        [$orderA, $lineA] = $this->order($item, 3);
+        self::reserve($lineA, $item, $b['X'], 3);
+        [$orderB, $lineB] = $this->order($item, 3);
+        $this->deliver($orderB, 2);
+
+        self::runChild('run_order_lifecycle.php', ['quickdeliver', $orderB, CharacterizationEnv::testDb()]);
+
+        $this->assertSame([$b['X'] => 1.0, $b['Y'] => 2.0], self::soldFrom($lineB));
+        $this->assertEqualsWithDelta(3.0, (float)self::line($lineB)['leveret'], 0.001);
+        $this->assertEqualsWithDelta(3.0, (float)self::one('SELECT antal FROM reservation WHERE linje_id = $1', [$lineA])['antal'], 0.001, 'A still holds 3');
+
+        $this->deliver($orderA, 3);
+
+        $this->assertEqualsWithDelta(0.0, self::rest($b['X']), 0.001);
+        $this->assertEqualsWithDelta(3.0, self::rest($b['Y']), 0.001);
     }
 
     /** A line's own reservation is not counted as held by someone else. */
