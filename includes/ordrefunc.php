@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-15 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -236,6 +236,7 @@
 //                linjeopdat() does the same when a line's own delivery of an item without batch control is taken back.
 // 20261215 CL/SS SST-821 sidehoved() menu T: Tilbage follows the returside (e.g. Kassespor, popup luk.php) instead of always the order list; order-list and order targets keep the order list.
 //                The returside goes through nav_sanitize_returside() first: finans/ordre.php passes it straight from the request (review).
+// 20261219 CL/MMR SST-1199 batch(): the automatic pick takes only what other order lines have not reserved on a batch, so their delivery no longer takes it below 0.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -1413,12 +1414,15 @@ function batch($linje_id)
 			}
 			$k_ordreantal = $x;
 			if (!$valgt) {
-				if ($rest[$x] >= $lev_rest) {
+				// 20261219 CL/MMR SST-1199 Only what other order lines have not reserved on the batch can be picked,
+				// as the batch window shows it; picking their units let their delivery take the batch below 0.
+				$fri = max(0, round($rest[$x] - $reserveret[$x], 3));
+				if ($fri >= $lev_rest) {
 					$valg[$x] = $lev_rest;
 					$lev_rest = 0;
 				} else {
-					$valg[$x] = $rest[$x];
-					$lev_rest = $lev_rest - $rest[$x];
+					$valg[$x] = $fri;
+					$lev_rest = $lev_rest - $fri;
 				}
 			}
 		}

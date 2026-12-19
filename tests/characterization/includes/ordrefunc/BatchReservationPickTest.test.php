@@ -1,0 +1,197 @@
+<?php
+// tests/characterization/includes/ordrefunc/BatchReservationPickTest.test.php
+//
+// SST-1199: batch() picks the purchase batches (batch_kob) for a line with batch control that has no choice saved in
+// «Vælg fra købsordre». It added up what other order lines had reserved on each batch, but picked from the batch's
+// full rest. A line could get units another order had reserved; when that order was delivered with its reservation,
+// the batch's rest went below 0 while another batch of the item still had stock. batch() now picks only what is not
+// reserved by other lines, as the batch window shows it. All data is made up.
+//
+// Requires the docker-compose stack - skips cleanly otherwise.
+//
+// History:
+// 20261219 CL/MMR SST-1199 Created.
+
+require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
+
+final class BatchReservationPickTest extends CharacterizationTestCase
+{
+    /** An item group with stock and batch control, copied from the fixture's stock group. */
+    private static int $batchGroup = 0;
+
+    private function deliver(int $orderId, float $qty): void
+    {
+        self::runChild('run_order_lifecycle.php', ['deliver', $orderId, $qty, CharacterizationEnv::testDb()]);
+    }
+
+    private static function lineId(int $orderId): int
+    {
+        return (int)self::one('SELECT id FROM ordrelinjer WHERE ordre_id = $1 AND vare_id > 0', [$orderId])['id'];
+    }
+
+    /** A stock item in an item group with batch control. */
+    private function batchItem(): array
+    {
+        $item = self::$fx->item(['beholdning' => 0.0, 'kostpris' => 50.00]);
+        if (self::$batchGroup === 0) {
+            $from = self::one("SELECT * FROM grupper WHERE art = 'VG' AND kodenr::text = $1 AND fiscal_year = $2", [(string)$item['gruppe'], self::$regnaar]);
+            unset($from['id']);
+            $from['kodenr'] = (string)(9440 + random_int(0, 99));
+            $from['beskrivelse'] = 'Batch-kontrol (SST-1199 test)';
+            $from['box9'] = 'on';
+            $cols = array_keys($from);
+            $marks = implode(', ', array_map(fn (int $i): string => '$' . ($i + 1), array_keys($cols)));
+            self::rows('INSERT INTO grupper (' . implode(', ', $cols) . ") VALUES ($marks)", array_values($from));
+            self::$batchGroup = (int)$from['kodenr'];
+        }
+        self::rows('UPDATE varer SET gruppe = $1 WHERE id = $2', [self::$batchGroup, $item['id']]);
+        $item['gruppe'] = self::$batchGroup;
+        return $item;
+    }
+
+    /**
+     * Batches of $item on warehouse 1, in the order given; the first expires first, so FEFO takes it first.
+     *
+     * @param array<string, float> $quantities name => quantity
+     * @return array<string, int> name => batch id
+     */
+    private static function batches(array $item, array $quantities): array
+    {
+        $out = [];
+        $day = 10;
+        $total = 0.0;
+        foreach ($quantities as $name => $qty) {
+            $out[$name] = (int)self::one(
+                'INSERT INTO batch_kob (linje_id, vare_id, ordre_id, kobsdate, fakturadate, due_date, antal, rest, pris, lager, variant_id)
+                 VALUES (0, $1, 0, $2, $2, $3, $4, $4, 100, 1, 0) RETURNING id',
+                [$item['id'], date('Y-m-d', strtotime("-$day days")), date('Y-m-d', strtotime('+' . (10 * $day) . ' days')), $qty]
+            )['id'];
+            $day++;
+            $total += $qty;
+        }
+        self::rows('INSERT INTO lagerstatus (vare_id, variant_id, beholdning, lager) VALUES ($1, 0, $2, 1)', [$item['id'], $total]);
+        self::rows('UPDATE varer SET beholdning = $1 WHERE id = $2', [$total, $item['id']]);
+        return $out;
+    }
+
+    /** An order with $qty of $item on warehouse 1; returns [order id, line id]. */
+    private function order(array $item, float $qty): array
+    {
+        $sale = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => $qty]]);
+        $line = self::lineId($sale['id']);
+        self::rows('UPDATE ordrelinjer SET lager = 1 WHERE id = $1', [$line]);
+        return [$sale['id'], $line];
+    }
+
+    /** What «Gem» in the batch window (debitor/batch.php) saves for a choice of $qty on $batch. */
+    private static function reserve(int $line, array $item, int $batch, float $qty): void
+    {
+        self::rows('INSERT INTO reservation (linje_id, vare_id, batch_kob_id, antal, lager) VALUES ($1, $2, $3, $4, 1)', [$line, $item['id'], $batch, $qty]);
+    }
+
+    private static function rest(int $batchId): float
+    {
+        return (float)self::one('SELECT rest FROM batch_kob WHERE id = $1', [$batchId])['rest'];
+    }
+
+    /** batch id => quantity the line was delivered from. @return array<int, float> */
+    private static function soldFrom(int $line): array
+    {
+        $out = [];
+        foreach (self::rows('SELECT batch_kob_id, antal FROM batch_salg WHERE linje_id = $1 ORDER BY id', [$line]) as $r) {
+            $out[(int)$r['batch_kob_id']] = ($out[(int)$r['batch_kob_id']] ?? 0) + (float)$r['antal'];
+        }
+        return $out;
+    }
+
+    /** The ticket's steps: X fully reserved by order 1, order 2 without a choice, then order 1. */
+    public function test_a_line_without_a_choice_does_not_take_units_another_order_reserved(): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 4, 'Y' => 5]);
+        [$order1, $line1] = $this->order($item, 4);
+        self::reserve($line1, $item, $b['X'], 4);
+        [$order2, $line2] = $this->order($item, 2);
+
+        $this->deliver($order2, 2);
+
+        $this->assertSame([$b['Y'] => 2.0], self::soldFrom($line2), 'order 2 is delivered from Y, not from the units order 1 holds on X');
+        $this->assertEqualsWithDelta(4.0, self::rest($b['X']), 0.001);
+        $this->assertEqualsWithDelta(3.0, self::rest($b['Y']), 0.001);
+
+        $this->deliver($order1, 4);
+
+        $this->assertSame([$b['X'] => 4.0], self::soldFrom($line1), 'order 1 gets its reservation');
+        $this->assertEqualsWithDelta(0.0, self::rest($b['X']), 0.001, 'X ends at 0, not -2');
+        $this->assertEqualsWithDelta(3.0, self::rest($b['Y']), 0.001);
+        $this->assertNull(self::one('SELECT linje_id FROM reservation WHERE linje_id IN ($1, $2)', [$line1, $line2]), 'no reservation is left behind');
+    }
+
+    /** What another order holds is skipped; the rest of the batch is still picked first. */
+    public function test_the_unreserved_part_of_a_batch_is_still_picked_first(): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 4, 'Y' => 5]);
+        [$order1, $line1] = $this->order($item, 3);
+        self::reserve($line1, $item, $b['X'], 3);
+        [$order2, $line2] = $this->order($item, 2);
+
+        $this->deliver($order2, 2);
+
+        $this->assertSame([$b['X'] => 1.0, $b['Y'] => 1.0], self::soldFrom($line2), 'the free 1 on X, then 1 from Y');
+
+        $this->deliver($order1, 3);
+
+        $this->assertEqualsWithDelta(0.0, self::rest($b['X']), 0.001);
+        $this->assertEqualsWithDelta(4.0, self::rest($b['Y']), 0.001);
+    }
+
+    /** No free stock left: the delivery stops with the existing message and writes nothing. */
+    public function test_a_delivery_stops_when_other_orders_hold_all_the_stock(): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 4]);
+        [$order1, $line1] = $this->order($item, 4);
+        self::reserve($line1, $item, $b['X'], 4);
+        [$order2, $line2] = $this->order($item, 2);
+
+        $this->deliver($order2, 2);
+
+        $this->assertSame([], self::soldFrom($line2), 'nothing is delivered');
+        $this->assertEqualsWithDelta(4.0, self::rest($b['X']), 0.001);
+        $this->assertNull(self::one('SELECT linje_id FROM reservation WHERE linje_id = $1', [$line2]), 'no reservation is saved for order 2');
+        $this->assertEqualsWithDelta(4.0, (float)self::one('SELECT beholdning FROM varer WHERE id = $1', [$item['id']])['beholdning'], 0.001, 'the stock is rolled back');
+
+        $this->deliver($order1, 4);
+
+        $this->assertEqualsWithDelta(0.0, self::rest($b['X']), 0.001, 'order 1 still gets its 4');
+    }
+
+    /** Without reservations elsewhere the pick is as before: the first-expiring batch is emptied first. */
+    public function test_a_pick_without_other_reservations_is_as_before(): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 4, 'Y' => 5]);
+        [$order, $line] = $this->order($item, 6);
+
+        $this->deliver($order, 6);
+
+        $this->assertSame([$b['X'] => 4.0, $b['Y'] => 2.0], self::soldFrom($line));
+        $this->assertEqualsWithDelta(0.0, self::rest($b['X']), 0.001);
+        $this->assertEqualsWithDelta(3.0, self::rest($b['Y']), 0.001);
+    }
+
+    /** A line's own reservation is not counted as held by someone else. */
+    public function test_a_lines_own_reservation_is_delivered_as_chosen(): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 4, 'Y' => 5]);
+        [$order, $line] = $this->order($item, 2);
+        self::reserve($line, $item, $b['Y'], 2);
+
+        $this->deliver($order, 2);
+
+        $this->assertSame([$b['Y'] => 2.0], self::soldFrom($line));
+        $this->assertEqualsWithDelta(4.0, self::rest($b['X']), 0.001);
+    }
+}
