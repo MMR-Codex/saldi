@@ -1,16 +1,16 @@
 <?php
 // tests/characterization/support/run_admin_page.php
 //
-// Child-process runner for two admin panel pages, admin/aaben_regnskab.php
-// (open a ledger from Vis regnskaber) and admin/restore.php (Indlæs
-// sikkerhedskopi). Same contract as run_chart_of_accounts_page.php: the pages
-// start a session and include connect/online at top level, so they run as a
+// Child-process runner for admin panel pages: admin/aaben_regnskab.php
+// (open a ledger from Vis regnskaber), admin/restore.php (Indlæs
+// sikkerhedskopi), admin/admin_panel.php and admin/operator_panel.php. Same
+// contract as run_chart_of_accounts_page.php: the pages start a session and include connect/online at top level, so they run as a
 // child process with a session the test seeded in the master database's
 // `online` table. The query string and the body are parsed with parse_str(),
 // the way PHP builds $_GET and $_POST, so "db[]=x" gives an array. A refusal
 // ends the page with exit(), so the result is printed from a shutdown function.
 //
-// argv: 1 = page, aaben_regnskab.php or restore.php
+// argv: 1 = page, aaben_regnskab.php, restore.php, admin_panel.php or operator_panel.php
 //       2 = query string, e.g. "db_id=-3"
 //       3 = form-urlencoded body to POST, or "" for a GET
 //       4 = session id (must match the seeded online row)
@@ -20,17 +20,18 @@
 //
 // History:
 // 20261218 CL/MMR Created for AdminRestoreLinkTest (SST-1061).
+// 20261219 CL/MMR admin_panel.php and operator_panel.php too, for OperatorPanelLedgerResetFlowTest (SST-1181).
 
 if ($argc < 5) {
-    fwrite(STDERR, "usage: php run_admin_page.php <aaben_regnskab.php|restore.php> <query string> <body or \"\"> <session_id>\n");
+    fwrite(STDERR, "usage: php run_admin_page.php <aaben_regnskab.php|restore.php|admin_panel.php|operator_panel.php> <query string> <body or \"\"> <session_id>\n");
     exit(2);
 }
 $chartestPage = $argv[1];
 $chartestQuery = $argv[2];
 $chartestBody = $argv[3];
 $chartestSessionId = $argv[4];
-if (!in_array($chartestPage, ['aaben_regnskab.php', 'restore.php'], true)) {
-    fwrite(STDERR, "page must be aaben_regnskab.php or restore.php\n");
+if (!in_array($chartestPage, ['aaben_regnskab.php', 'restore.php', 'admin_panel.php', 'operator_panel.php'], true)) {
+    fwrite(STDERR, "page must be aaben_regnskab.php, restore.php, admin_panel.php or operator_panel.php\n");
     exit(2);
 }
 

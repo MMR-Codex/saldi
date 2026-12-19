@@ -20,6 +20,7 @@ use PHPUnit\Framework\TestCase;
  *
  * History:
  * 20261208 CL/LH Created.
+ * 20261219 CL/MMR SST-1181 The block's redirect is chosen by admin_panel_reset_target(); a post from this page keeps the behaviour above.
  */
 final class LedgerResetRedirectTest extends TestCase
 {
@@ -96,10 +97,15 @@ final class LedgerResetRedirectTest extends TestCase
     {
         $block = self::resetBlock();
         $this->assertMatchesRegularExpression(
-            '/if \(\$message_type === \'success\'\) \{\s*header\(\'Location: \' \. admin_panel_reset_redirect_url\(\$regnskab_id, \$message, \$message_type\), true, 303\);\s*exit;\s*\}\s*\}\s*$/',
+            '/\$reset_target = admin_panel_reset_target\(\$regnskab_id, \$message, \$message_type, \$reset_to_operator_panel\);\s*if \(\$reset_target !== null\) \{\s*header\(\'Location: \' \. \$reset_target, true, 303\);\s*exit;\s*\}\s*\}\s*$/',
             $block,
-            'after a successful reset the block ends with a 303 redirect and exit, so a reload is a GET'
+            'the block ends with the redirect admin_panel_reset_target() chooses (303 and exit), so a reload is a GET'
         );
+        self::lift('admin_panel_reset_redirect_url');
+        self::lift('admin_panel_reset_operator_url');
+        self::lift('admin_panel_reset_target');
+        $this->assertSame('admin_panel.php?regnskab_id=42&klassisk=1', admin_panel_reset_target(42, 'Regnskabet Test er nulstillet (3 posteringer slettet).', 'success', false), 'a successful reset from this page comes back here');
+        $this->assertNull(admin_panel_reset_target(42, 'Navnet passer ikke med regnskabets navn. Intet er nulstillet.', 'error', false), 'a refusal is shown on this page, without a redirect, as before');
         $this->assertStringContainsString('perm_require_post_csrf(false);', $block, 'the reset still needs the session token');
         $this->assertLessThan(
             strpos(self::source(), '<!DOCTYPE html>'),

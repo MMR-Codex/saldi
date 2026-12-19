@@ -26,6 +26,7 @@ use PHPUnit\Framework\TestCase;
  *
  * History:
  * 20261219 CL/MMR Created (SST-1181).
+ * 20261219 CL/MMR Codex round 1: admin_panel_reset_target() decides the redirect; the missing-account page shows the note.
  */
 final class OperatorPanelLedgerResetTest extends TestCase
 {
@@ -122,15 +123,32 @@ final class OperatorPanelLedgerResetTest extends TestCase
     public function test_a_post_from_the_operator_panel_goes_back_there_whether_the_reset_ran_or_not(): void
     {
         $block = self::resetBlock();
-        $back = strpos($block, "if (ifset(\$_POST, 'return_to', '') === 'operator_panel') {");
-        $this->assertNotFalse($back, 'the block knows a post from the operator panel');
-        $this->assertMatchesRegularExpression(
-            '/if \(ifset\(\$_POST, \'return_to\', \'\'\) === \'operator_panel\'\) \{\s*header\(\'Location: \' \. admin_panel_reset_operator_url\(\$regnskab_id, \$message, \$message_type\), true, 303\);\s*exit;\s*\}/',
-            $block,
-            'a 303 back to the operator panel, then exit'
-        );
-        $this->assertLessThan(strpos($block, "if (\$message_type === 'success') {"), $back, 'before the classic redirect, and not only on success');
+        $read = strpos($block, "\$reset_to_operator_panel = (ifset(\$_POST, 'return_to', '') === 'operator_panel');");
+        $this->assertNotFalse($read, 'return_to is read with the other inputs');
+        $this->assertLessThan(strpos($block, 'resetAccount('), $read, 'before anything is reset');
+        $this->assertStringContainsString('admin_panel_reset_target($regnskab_id, $message, $message_type, $reset_to_operator_panel)', $block);
         $this->assertStringContainsString('perm_require_post_csrf(false);', $block, 'the reset still needs the session token');
+
+        foreach (['admin_panel_reset_redirect_url', 'admin_panel_reset_operator_url', 'admin_panel_reset_target'] as $name) {
+            if (!function_exists($name)) {
+                eval(self::functionSource($name));
+            }
+        }
+        $done = admin_panel_reset_target(42, 'Regnskabet Test er nulstillet (3 posteringer slettet).', 'success', true);
+        $refused = admin_panel_reset_target(42, 'Regnskab ikke fundet. Intet er nulstillet.', 'error', true);
+        $this->assertStringStartsWith('operator_panel.php?regnskab_id=42&tab=indstillinger&', (string) $done, 'a reset from the operator panel goes back there');
+        $this->assertStringStartsWith('operator_panel.php?regnskab_id=42&tab=indstillinger&', (string) $refused, 'and so does a refusal');
+        $this->assertStringContainsString('mk=warn', (string) $refused);
+    }
+
+    public function test_an_account_that_does_not_exist_still_shows_the_note(): void
+    {
+        $source = self::source(self::OPERATOR_PANEL);
+        $this->assertMatchesRegularExpression(
+            "/if \(!\\\$reg\) \{\s*vr_open\([^;]*\);\s*vr_note\(\\\$notes, vr_flash_kind\(\)\);[^\n]*\n\s*vr_close\(\);/",
+            $source,
+            'the page for a missing account draws the note the redirect carried («Regnskab ikke fundet. Intet er nulstillet.»)'
+        );
     }
 
     public function test_the_way_back_is_the_same_accounts_settings_tab_with_the_message(): void
