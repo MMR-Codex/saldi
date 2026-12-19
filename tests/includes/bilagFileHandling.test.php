@@ -21,10 +21,30 @@ namespace BilagFileHandlingFixture {
 	}
 
 	// Shell calls are recorded, never run.
-	function system($command, &$code = null) { State::$shell[] = (string) $command; $code = 0; return ''; }
-	function exec($command, &$output = null, &$code = null) { State::$shell[] = (string) $command; $output = array(); $code = 0; return ''; }
-	function shell_exec($command) { State::$shell[] = (string) $command; return ''; }
-	function passthru($command, &$code = null) { State::$shell[] = (string) $command; $code = 0; return null; }
+	function system($command, &$code = null)
+	{
+		State::$shell[] = (string) $command;
+		$code = 0;
+		return '';
+	}
+	function exec($command, &$output = null, &$code = null)
+	{
+		State::$shell[] = (string) $command;
+		$output = array();
+		$code = 0;
+		return '';
+	}
+	function shell_exec($command)
+	{
+		State::$shell[] = (string) $command;
+		return '';
+	}
+	function passthru($command, &$code = null)
+	{
+		State::$shell[] = (string) $command;
+		$code = 0;
+		return null;
+	}
 	// Image tools are recorded, never run.
 	// External FTP: the commands are recorded and the file a «get» asks for is written into the work folder.
 	function ncftpRun($host, $user, $pass, $commands, $workDir, $logFile, $appendLog = false)
@@ -54,7 +74,11 @@ namespace BilagFileHandlingFixture {
 		}
 		return array('bilag' => 0, 'transdate' => '2026-12-04', 'beskrivelse' => '', 'd_type' => 'F', 'debet' => 0, 'k_type' => 'F', 'kredit' => 0, 'faktura' => '', 'amount' => 0, 'kladde_id' => 9);
 	}
-	function db_modify($sql, $where) { State::$writes[] = (string) $sql; return true; }
+	function db_modify($sql, $where)
+	{
+		State::$writes[] = (string) $sql;
+		return true;
+	}
 	function db_escape_string($value) { return str_replace("'", "''", (string) $value); }
 	function findtekst($key, $language) { return 'tekst ' . $key; }
 	function dkdato($date) { return (string) $date; }
@@ -134,6 +158,7 @@ namespace {
 	 * 20261214 CL/MMR The read-only temp folder part runs only where chmod 0555 makes the folder unwritable; root in the CI container still writes there (SST-1080).
  * 20261219 CL/MMR The fake convert writes to its last argument (pdf: prefix) and can fail in several ways (convert-mode); a failed conversion keeps the image byte for byte and leaves no pdf,
  *                 a pdf that appears during the conversion is kept, a large image is shrunk by convert (no mogrify), and the Bilagspulje uses the same helper (SST-1085).
+ *                 The one-line stubs with several statements are split, one statement per line (php-statements guardrail from master).
 	 */
 	final class bilagFileHandling extends TestCase
 	{

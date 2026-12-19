@@ -451,7 +451,9 @@ function bilagPdfLooksComplete($path) {
 function bilagPublishNewFile($source, $target) {
 	if (bilagPoolEntryExists($target)) return false;
 	// A name taken in the meantime is an expected outcome, answered by the return value, not a PHP warning.
-	set_error_handler(function () { return true; });
+	set_error_handler(function () {
+		return true;
+	});
 	try {
 		if (link($source, $target)) return true;
 		clearstatcache();
