@@ -159,6 +159,8 @@ namespace {
 	 * 20261219 CL/MMR The fake convert writes to its last argument (pdf: prefix) and can fail in several ways (convert-mode); a failed conversion keeps the image byte for byte and leaves no pdf,
 	 *                 a pdf that appears during the conversion is kept, a large image is shrunk by convert (no mogrify), and the Bilagspulje uses the same helper (SST-1085).
 	 *                 The one-line stubs with several statements are split, one statement per line (php-statements guardrail from master).
+	 *                 Codex round 1: the fake convert writes a pdf a reader opens (wholePdf()); a pdf that only looks like one (unreadable) and an image
+	 *                 replaced during the conversion (swap) keep the image; the pdf check walks xref, trailer, catalogue and page tree; only a taken name is silent (SST-1085).
 	 */
 	final class bilagFileHandling extends TestCase
 	{
@@ -200,19 +202,24 @@ namespace {
 			// Fake mogrify/convert: write their arguments (one per line) next to themselves. convert writes to its last
 			// argument (without a pdf: prefix): a small whole pdf when the file "convert-works" is there, else what the
 			// file "convert-mode" says (SST-1085: partial = a cut-off pdf and status 1, truncated = a cut-off pdf and
-			// status 0, notpdf = other bytes and status 0, fail = nothing and status 1, race:<name> = another pdf appears
-			// under <name> while convert runs, then a whole pdf). Without either it writes nothing and ends with status 0.
+			// status 0, notpdf = other bytes and status 0, unreadable = header, page token and %%EOF but no xref or
+			// trailer, status 0, fail = nothing and status 1, race:<name> = another pdf appears under <name> while convert
+			// runs, then a whole pdf, swap = the image is replaced by another file (rename) while convert runs, then a
+			// whole pdf). Without either it writes nothing and ends with status 0. A whole pdf is bin/whole.pdf (wholePdf()).
 			mkdir($this->root . '/bin');
+			file_put_contents($this->root . '/bin/whole.pdf', self::wholePdf());
 			foreach (array('mogrify', 'convert') as $tool) {
 				$script = "#!/bin/sh\ndir=\$(dirname \"\$0\")\nfor a in \"\$@\"; do printf '%s\\n' \"\$a\"; done >> \"\$dir/$tool.args\"\n";
 				if ($tool === 'convert') {
 					$script .= "for last in \"\$@\"; do :; done\nout=\${last#pdf:}\nmode=''\n[ -f \"\$dir/convert-mode\" ] && mode=\$(cat \"\$dir/convert-mode\")\n[ -f \"\$dir/convert-works\" ] && mode=works\n"
-						. "whole() { printf '%%PDF-1.4\\n1 0 obj\\n<< /Type /Page >>\\nendobj\\n%%%%EOF\\n' > \"\$out\"; }\n"
+						. "whole() { cat \"\$dir/whole.pdf\" > \"\$out\"; }\n"
 						. "case \"\$mode\" in\n"
 						. "works) whole; exit 0 ;;\n"
 						. "partial) printf '%%PDF-1.4\\n1 0 obj\\n<< /Type /Page >>\\nstream cut off here' > \"\$out\"; exit 1 ;;\n"
 						. "truncated) printf '%%PDF-1.4\\n1 0 obj\\n<< /Type /Page >>\\nstream cut off here' > \"\$out\"; exit 0 ;;\n"
 						. "notpdf) printf 'GIF89a not a pdf at all, but long enough to pass a size test' > \"\$out\"; exit 0 ;;\n"
+						. "unreadable) printf '%%PDF-1.4\\n1 0 obj\\n<< /Type /Page >>\\nendobj\\n%%%%EOF\\n' > \"\$out\"; exit 0 ;;\n"
+						. "swap) printf 'another image' > \"\$dir/swap.tmp\"; mv \"\$dir/swap.tmp\" \"\$1\"; whole; exit 0 ;;\n"
 						. "fail) exit 1 ;;\n"
 						. "race:*) printf '%%PDF-1.4 written by another request\\n' > \"\$(dirname \"\$out\")/\${mode#race:}\"; whole; exit 0 ;;\n"
 						. "esac\nexit 0\n";
@@ -400,6 +407,8 @@ namespace {
 				'cut-off pdf, status 0' => array('truncated', false),
 				'not a pdf, status 0' => array('notpdf', false),
 				'nothing, status 1' => array('fail', false),
+				'header, page and %%EOF but no xref, status 0' => array('unreadable', false),
+				'header, page and %%EOF but no xref, status 0, large image' => array('unreadable', true),
 				'cut-off pdf, status 1, large image' => array('partial', true),
 				'nothing, status 1, large image' => array('fail', true),
 			);
@@ -487,6 +496,109 @@ namespace {
 			$this->assertStringContainsString('bilagPoolConvertImage(dirname($fullName), basename($fullName), $exec_path)', $source);
 			$this->assertStringContainsString('require_once __DIR__ . "/../bilagFileFunc.php";', $source);
 			$this->assertDoesNotMatchRegularExpression('#exec\("\$exec_path/(mogrify|convert)#', $source);
+		}
+
+		/**
+		 * SST-1085 (Codex round 1): a file with %PDF-, a page token and %%EOF but no cross-reference table or trailer is
+		 * not a pdf a reader can open; the image stays, on the old page and through the helper the Bilagspulje calls.
+		 */
+		public function testAPdfThatOnlyLooksLikeOneKeepsTheImage(): void
+		{
+			file_put_contents($this->root . '/bin/convert-mode', 'unreadable');
+			file_put_contents($this->pool('scan.png'), 'png bytes');
+			$output = $this->browse('scan.png');
+			$this->assertSame(array('scan.png'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+			$this->assertSame('png bytes', file_get_contents($this->pool('scan.png')));
+			$this->assertStringNotContainsString('http-equiv="refresh"', $output);
+			$pool = '../documents/' . self::DB . '/pulje';
+			$this->assertSame('', bilagPoolConvertImage($pool, 'scan.png', $GLOBALS['exec_path']));
+			$this->assertSame(array('scan.png'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+		}
+
+		/**
+		 * SST-1085 (Codex round 1): an image replaced by another file while convert runs (another request renames a new
+		 * scan.png into the pool) is not removed, and the pdf of the old image is not published; no hidden file is left.
+		 */
+		public function testAnImageReplacedDuringTheConversionIsKept(): void
+		{
+			file_put_contents($this->root . '/bin/convert-mode', 'swap');
+			file_put_contents($this->pool('scan.png'), 'png bytes');
+			$output = $this->browse('scan.png');
+			$this->assertSame(array('scan.png'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+			$this->assertSame('another image', file_get_contents($this->pool('scan.png')));
+			$this->assertStringNotContainsString('http-equiv="refresh"', $output);
+			$pool = '../documents/' . self::DB . '/pulje';
+			$this->assertSame('', bilagPoolConvertImage($pool, 'scan.png', $GLOBALS['exec_path']));
+			$this->assertSame(array('scan.png'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+			$this->assertSame('another image', file_get_contents($this->pool('scan.png')));
+		}
+
+		/** SST-1085 (Codex round 1): the pdf check reads the file as a reader does: xref, trailer, catalogue, page tree and a page. */
+		public function testThePdfCheckFollowsTheCrossReferenceTable(): void
+		{
+			$check = function (string $bytes): bool {
+				file_put_contents($this->root . '/check.pdf', $bytes);
+				return bilagPdfLooksComplete($this->root . '/check.pdf');
+			};
+			$whole = self::wholePdf();
+			$this->assertTrue($check($whole), 'a whole one-page pdf');
+			$this->assertFalse($check("%PDF-1.4\n1 0 obj\n<< /Type /Page >>\nendobj\n%%EOF\n"), 'no xref and no trailer');
+			$this->assertFalse($check(substr($whole, 0, -40)), 'cut off before the end');
+			$this->assertFalse($check(self::wholePdf(0)), 'a page tree without pages');
+			$this->assertFalse($check(preg_replace('/startxref\n\d+/', "startxref\n9", $whole)), 'startxref points at no xref');
+			$this->assertFalse($check(str_replace('/Root 1 0 R', '/Root 7 0 R', $whole)), 'the root is not in the table');
+			$this->assertFalse($check(str_replace('/Type /Catalog', '/Type /Catalogue', $whole)), 'the root is no catalogue');
+		}
+
+		/**
+		 * SST-1085 (Codex round 1): publishing a pdf answers a taken name silently (another request was first), but any
+		 * other failure, such as a folder that does not exist, still shows its warning.
+		 */
+		public function testPublishingIsSilentOnlyAboutATakenName(): void
+		{
+			$warnings = array();
+			set_error_handler(function (int $errno, string $message) use (&$warnings): bool {
+				$warnings[] = $message;
+				return true;
+			});
+			try {
+				file_put_contents($this->root . '/new.pdf', 'new');
+				file_put_contents($this->root . '/taken.pdf', 'taken');
+				$this->assertFalse(bilagPublishNewFile($this->root . '/new.pdf', $this->root . '/taken.pdf'));
+				$this->assertFalse(bilagPublishNewFile($this->root . '/new.pdf', $this->root . '/missing/x.pdf'));
+				$this->assertTrue(bilagPublishNewFile($this->root . '/new.pdf', $this->root . '/free.pdf'));
+			} finally {
+				restore_error_handler();
+			}
+			$this->assertSame('taken', file_get_contents($this->root . '/taken.pdf'));
+			$this->assertSame('new', file_get_contents($this->root . '/free.pdf'));
+			$this->assertCount(1, $warnings, 'only the missing folder gives a warning');
+			$this->assertStringContainsString('No such file or directory', $warnings[0]);
+		}
+
+		/**
+		 * A small pdf that a reader opens: catalogue, page tree with $count pages listed and one page, a cross-reference
+		 * table with the real offsets and a trailer.
+		 */
+		private static function wholePdf(int $count = 1): string
+		{
+			$objects = array(
+				1 => '<< /Type /Catalog /Pages 2 0 R >>',
+				2 => "<< /Type /Pages /Kids [3 0 R] /Count $count >>",
+				3 => '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>',
+			);
+			$pdf = "%PDF-1.4\n";
+			$offsets = array();
+			foreach ($objects as $number => $body) {
+				$offsets[] = strlen($pdf);
+				$pdf .= "$number 0 obj\n$body\nendobj\n";
+			}
+			$xref = strlen($pdf);
+			$pdf .= "xref\n0 4\n0000000000 65535 f \n";
+			foreach ($offsets as $offset) {
+				$pdf .= sprintf("%010d 00000 n \n", $offset);
+			}
+			return $pdf . "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n";
 		}
 
 		/** @return array<string, array{string[], string}> */

@@ -39,8 +39,10 @@
 //                 bilagPoolTempCopy() clears every entry there, hidden names included, and copies only when the copy's own name is then free (no link, folder or file left) and the folder is not a link.
 //                 A temp folder that cannot be written is left as it is and gets no copy (no unlink warning).
 // 20261219 CL/MMR SST-1085 An image in the pool is converted by bilagPoolConvertImage(), for the old page and the Bilagspulje (docPool.php): convert reads the image (shrunk with -resize, never mogrify on the original) and writes a temporary file in the pool.
-//                 The pdf is published only when convert ends with status 0 and the new file looks like a whole pdf (bilagPdfLooksComplete()), and never over an existing <name>.pdf (bilagPublishNewFile(): link(), else an exclusive create).
+//                 The pdf is published only when convert ends with status 0 and the new file opens as a pdf (bilagPdfLooksComplete()), and never over an existing <name>.pdf (bilagPublishNewFile(): link(), else an exclusive create).
 //                 Only then the image is removed; on any failure the image and an existing pdf stay byte for byte as they were and the temporary file is removed.
+//                 The pdf check reads the file as a pdf reader does (xref, trailer, catalogue, page tree, a page), the image is taken out with one rename and removed only when it is still the converted file (bilagPoolSwapImage()).
+//                 Only a taken name or missing hard-link support is answered silently (bilagFileCall()); other file warnings are shown.
 
 /**
  * A voucher file name as a folder holds it: a bare name, never a path.
@@ -396,10 +398,10 @@ function bilagPoolPrepare($poolDir, $name, $execPath) {
  * The image itself is only read: convert shrinks a file over 500 kB with -resize while it converts (mogrify used to
  * shrink the original in place) and writes a hidden temporary file in the pool (pdf: prefix, so the name needs no .pdf
  * and the Bilagspulje's folder sync, which lists *.pdf and *.xml, never sees it). The new file must come from a
- * convert that ends with status 0 and must look like a whole pdf (bilagPdfLooksComplete()); it is then published under
- * the pdf name without ever replacing an entry with that name (bilagPublishNewFile()), also one that appears while
- * convert runs. Any failure leaves the image and an existing pdf byte for byte as they were, and the temporary file
- * is removed.
+ * convert that ends with status 0 and must open as a pdf with at least one page (bilagPdfLooksComplete()). Then the
+ * image and the pdf change places in bilagPoolSwapImage(): only the very file that was converted is removed, and the
+ * pdf never replaces an entry with its name. Any failure leaves the image (or a file that took its name meanwhile) and
+ * an existing pdf byte for byte as they were, and the temporary file is removed.
  *
  * @param string $poolDir The pool folder, e.g. "../documents/<db>/pulje".
  * @param string $name The image's name in the pool.
@@ -411,37 +413,156 @@ function bilagPoolConvertImage($poolDir, $name, $execPath) {
 	if (bilagFileInFolder($poolDir, $name) === '' || !in_array(strtolower($ext), array('bmp', 'jpg', 'jpeg', 'png', 'tif', 'tiff'), true)) return '';
 	$pdfName = str_replace($ext, 'pdf', $name);
 	if (bilagFileName($pdfName) === '' || bilagPoolEntryExists("$poolDir/$pdfName")) return '';
+	$image = bilagFileIdentity("$poolDir/$name");
+	if ($image === null) return '';
 	$tmp = "$poolDir/." . bin2hex(random_bytes(8)) . '.convert';
 	$argv = array("$execPath/convert", "$poolDir/$name");
-	$size = filesize("$poolDir/$name");
-	if ($size > 500000) array_push($argv, '-resize', round(50000000 / $size, 0) . '%');
+	if ($image['size'] > 500000) array_push($argv, '-resize', round(50000000 / $image['size'], 0) . '%');
 	$argv[] = "pdf:$tmp";
-	$published = bilagRunProgram($argv) === 0 && bilagPdfLooksComplete($tmp) && bilagPublishNewFile($tmp, "$poolDir/$pdfName");
+	$published = bilagRunProgram($argv) === 0 && bilagPdfLooksComplete($tmp) && bilagPoolSwapImage($poolDir, $name, $image, $tmp, $pdfName);
 	if (is_link($tmp) || is_file($tmp)) unlink($tmp);
-	if (!$published) return '';
-	unlink("$poolDir/$name");
-	return $pdfName;
+	return $published ? $pdfName : '';
 }
 
 /**
- * Whether a file looks like a whole pdf with at least one page: it starts with %PDF-, ends with %%EOF (within the last
- * 1 kB) and has a page object (/Type /Page). A file cut off while it was written fails the end test.
+ * Who a file is: its device, inode, size and the sha1 of its bytes. Two answers are equal only for the same file with
+ * the same content, so a file that was replaced (also by a rename) or changed in place is told apart.
  *
  * @param string $path The file.
- * @return bool True when all three hold.
+ * @return array{dev: int, ino: int, size: int, sha1: string}|null Null for a link or anything but a regular file.
+ */
+function bilagFileIdentity($path) {
+	clearstatcache();
+	if (is_link($path) || !is_file($path)) return null;
+	$stat = stat($path);
+	$sha1 = sha1_file($path);
+	if ($stat === false || $sha1 === false) return null;
+	return array('dev' => (int) $stat['dev'], 'ino' => (int) $stat['ino'], 'size' => (int) $stat['size'], 'sha1' => $sha1);
+}
+
+/**
+ * Puts the converted pdf in the image's place (SST-1085). The image is first taken out of the pool under a hidden
+ * name with one rename (atomic, like the other pool writers' renames and uploads), so nobody can swap it while it is
+ * checked: only when the taken file is still the converted one ($image) and the pdf got its own name
+ * (bilagPublishNewFile()) is the image removed. Otherwise the taken file goes back under its name, never over a file
+ * that took that name meanwhile; when even that is impossible it stays under the hidden name and a warning names it
+ * (nothing is deleted).
+ *
+ * @param string $poolDir The pool folder.
+ * @param string $name The image's name.
+ * @param array{dev: int, ino: int, size: int, sha1: string} $image The converted image (bilagFileIdentity()).
+ * @param string $pdf The checked, converted pdf (temporary file).
+ * @param string $pdfName The name the pdf gets.
+ * @return bool True when the pdf is in the pool and the image is gone.
+ */
+function bilagPoolSwapImage($poolDir, $name, array $image, $pdf, $pdfName) {
+	if (bilagFileIdentity("$poolDir/$name") !== $image) return false;
+	$taken = "$poolDir/." . bin2hex(random_bytes(8)) . '.image';
+	if (!rename("$poolDir/$name", $taken)) return false;
+	if (bilagFileIdentity($taken) === $image && bilagPublishNewFile($pdf, "$poolDir/$pdfName")) {
+		unlink($taken);
+		return true;
+	}
+	if (bilagPublishNewFile($taken, "$poolDir/$name")) {
+		unlink($taken);
+	} else {
+		trigger_error("Bilagspuljen: $name kunne ikke få sit navn igen og ligger som " . basename($taken), E_USER_WARNING);
+	}
+	return false;
+}
+
+/**
+ * Whether a file opens as a pdf with at least one page (SST-1085). It is read as a pdf reader reads it: %PDF- at the
+ * start, startxref and %%EOF at the end, the cross-reference table that startxref points at, the trailer's /Root,
+ * the catalogue (/Type /Catalog) at its listed offset, its page tree (/Type /Pages, /Count of 1 or more) and the first
+ * page (/Type /Page). A file cut off while it was written, or one that only looks like a pdf, fails. Only the classic
+ * cross-reference table is read (convert writes that); any other file is not trusted, so the image is kept.
+ *
+ * @param string $path The file.
+ * @return bool True when the whole chain is there.
  */
 function bilagPdfLooksComplete($path) {
 	clearstatcache();
 	if (is_link($path) || !is_file($path)) return false;
-	$content = file_get_contents($path);
-	if (!is_string($content) || strncmp($content, '%PDF-', 5) !== 0) return false;
-	if (strpos(substr($content, -1024), '%%EOF') === false) return false;
-	return preg_match('#/Type\s*/Page(?![A-Za-z])#', $content) === 1;
+	$pdf = file_get_contents($path);
+	if (!is_string($pdf) || strncmp($pdf, '%PDF-', 5) !== 0) return false;
+	$tail = max(0, strlen($pdf) - 1024);
+	if (!preg_match_all('/startxref\s+(\d+)\s+%%EOF/', $pdf, $end, PREG_SET_ORDER, $tail)) return false;
+	$pos = (int) $end[count($end) - 1][1];
+	if ($pos >= strlen($pdf) || !preg_match('/\Gxref\s+/', $pdf, $match, 0, $pos)) return false;
+	$pos += strlen($match[0]);
+	$offsets = array();
+	while (preg_match('/\G(\d+)\s+(\d+)\s+/', $pdf, $section, 0, $pos)) {
+		$pos += strlen($section[0]);
+		if ((int) $section[2] > 1000000) return false;
+		for ($i = 0; $i < (int) $section[2]; $i++) {
+			if (!preg_match('/\G(\d{10}) (\d{5}) ([nf])\s*/', $pdf, $entry, 0, $pos)) return false;
+			$pos += strlen($entry[0]);
+			if ($entry[3] === 'n') $offsets[(int) $section[1] + $i] = (int) $entry[1];
+		}
+	}
+	if (!preg_match('/\Gtrailer\s*<<(.*?)>>\s*startxref/s', $pdf, $trailer, 0, $pos)) return false;
+	if (!preg_match('#/Root\s+(\d+)\s+\d+\s+R#', $trailer[1], $root)) return false;
+	$catalog = bilagPdfObject($pdf, $offsets, (int) $root[1]);
+	if (!preg_match('#/Type\s*/Catalog(?![A-Za-z])#', $catalog) || !preg_match('#/Pages\s+(\d+)\s+\d+\s+R#', $catalog, $kid)) return false;
+	// Down the page tree along the first child until a page; a tree of /Pages with a /Count of 0 has no page.
+	for ($depth = 0; $depth < 16; $depth++) {
+		$node = bilagPdfObject($pdf, $offsets, (int) $kid[1]);
+		if (preg_match('#/Type\s*/Page(?![A-Za-z])#', $node)) return true;
+		if (!preg_match('#/Type\s*/Pages(?![A-Za-z])#', $node) || !preg_match('#/Count\s+(\d+)#', $node, $count) || (int) $count[1] < 1) return false;
+		if (!preg_match('#/Kids\s*\[\s*(\d+)\s+\d+\s+R#', $node, $kid)) return false;
+	}
+	return false;
+}
+
+/**
+ * The text of one object of a pdf, found at the offset its cross-reference table lists ("<n> <gen> obj ... endobj").
+ *
+ * @param string $pdf The whole pdf.
+ * @param array<int, int> $offsets Object number => offset, from the cross-reference table.
+ * @param int $number The object's number.
+ * @return string The object's text between obj and endobj, or '' when it is not where the table says.
+ */
+function bilagPdfObject($pdf, array $offsets, $number) {
+	if (!isset($offsets[$number]) || $offsets[$number] >= strlen($pdf)) return '';
+	if (!preg_match('/\G' . (int) $number . '\s+\d+\s+obj\b(.*?)\bendobj\b/s', $pdf, $object, 0, $offsets[$number])) return '';
+	return $object[1];
+}
+
+/**
+ * Runs one file call (link(), fopen() with mode x) and answers the warnings it is expected to give: the name is taken
+ * («File exists», another request was first) or the file system has no hard links. Every other warning goes on to the
+ * error handler that was there before (or PHP's own), so an unexpected failure is shown as usual (SST-1085).
+ *
+ * @param callable $call The call.
+ * @return array{0: mixed, 1: string} The call's result, and 'taken', 'unsupported' or '' for the expected failure seen.
+ */
+function bilagFileCall(callable $call) {
+	$seen = '';
+	$previous = null;
+	$previous = set_error_handler(function ($errno, $message, $file = '', $line = 0) use (&$seen, &$previous) {
+		if (stripos($message, 'File exists') !== false) {
+			$seen = 'taken';
+			return true;
+		}
+		if (preg_match('/Operation not (permitted|supported)|Function not implemented|Invalid cross-device link/i', $message)) {
+			$seen = 'unsupported';
+			return true;
+		}
+		return is_callable($previous) ? (bool) call_user_func($previous, $errno, $message, $file, $line) : false;
+	});
+	try {
+		$result = $call();
+	} finally {
+		restore_error_handler();
+	}
+	return array($result, $seen);
 }
 
 /**
  * Gives a finished file a second name without ever replacing an entry with that name: a hard link (link() fails when
  * the name is taken), or, where the file system has no hard links, an exclusive create (fopen mode x) and a copy.
+ * A name taken meanwhile is answered by the return value; any other failure also shows its warning (bilagFileCall()).
  * The caller removes the source afterwards.
  *
  * @param string $source The finished file.
@@ -450,26 +571,24 @@ function bilagPdfLooksComplete($path) {
  */
 function bilagPublishNewFile($source, $target) {
 	if (bilagPoolEntryExists($target)) return false;
-	// A name taken in the meantime is an expected outcome, answered by the return value, not a PHP warning.
-	set_error_handler(function () {
-		return true;
+	list($linked, $failure) = bilagFileCall(function () use ($source, $target) {
+		return link($source, $target);
 	});
-	try {
-		if (link($source, $target)) return true;
-		clearstatcache();
-		if (bilagPoolEntryExists($target)) return false;
-		$out = fopen($target, 'xb');
-		if ($out === false) return false;
-		$in = fopen($source, 'rb');
-		$copied = ($in !== false && stream_copy_to_stream($in, $out) === filesize($source));
-		if ($in !== false) fclose($in);
-		$closed = fclose($out);
-		if ($copied && $closed) return true;
-		unlink($target);
-		return false;
-	} finally {
-		restore_error_handler();
-	}
+	if ($linked) return true;
+	if ($failure !== 'unsupported') return false;
+	clearstatcache();
+	if (bilagPoolEntryExists($target)) return false;
+	list($out) = bilagFileCall(function () use ($target) {
+		return fopen($target, 'xb');
+	});
+	if ($out === false) return false;
+	$in = fopen($source, 'rb');
+	$copied = ($in !== false && stream_copy_to_stream($in, $out) === filesize($source));
+	if ($in !== false) fclose($in);
+	$closed = fclose($out);
+	if ($copied && $closed) return true;
+	unlink($target);
+	return false;
 }
 
 /**
