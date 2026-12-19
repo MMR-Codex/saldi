@@ -132,6 +132,8 @@ namespace {
 	 *                 The temp copy also clears hidden names and is not written when its name cannot be cleared or the folder is a link (SST-1080).
 	 *                 A read-only temp folder: no copy, nothing changed, no PHP warning (checked with a scoped handler, no @) (SST-1080).
 	 * 20261214 CL/MMR The read-only temp folder part runs only where chmod 0555 makes the folder unwritable; root in the CI container still writes there (SST-1080).
+ * 20261219 CL/MMR The fake convert writes to its last argument (pdf: prefix) and can fail in several ways (convert-mode); a failed conversion keeps the image byte for byte and leaves no pdf,
+ *                 a pdf that appears during the conversion is kept, a large image is shrunk by convert (no mogrify), and the Bilagspulje uses the same helper (SST-1085).
 	 */
 	final class bilagFileHandling extends TestCase
 	{
@@ -170,12 +172,26 @@ namespace {
 				$this->savedGlobals[$name] = $GLOBALS[$name] ?? null;
 			}
 			$GLOBALS['db'] = self::DB;
-			// Fake mogrify/convert: write their arguments (one per line) next to themselves; convert writes a small
-			// pdf when the file "convert-works" is there.
+			// Fake mogrify/convert: write their arguments (one per line) next to themselves. convert writes to its last
+			// argument (without a pdf: prefix): a small whole pdf when the file "convert-works" is there, else what the
+			// file "convert-mode" says (SST-1085: partial = a cut-off pdf and status 1, truncated = a cut-off pdf and
+			// status 0, notpdf = other bytes and status 0, fail = nothing and status 1, race:<name> = another pdf appears
+			// under <name> while convert runs, then a whole pdf). Without either it writes nothing and ends with status 0.
 			mkdir($this->root . '/bin');
 			foreach (array('mogrify', 'convert') as $tool) {
 				$script = "#!/bin/sh\ndir=\$(dirname \"\$0\")\nfor a in \"\$@\"; do printf '%s\\n' \"\$a\"; done >> \"\$dir/$tool.args\"\n";
-				if ($tool === 'convert') $script .= "[ -f \"\$dir/convert-works\" ] && printf '%%PDF-1.4 converted image\\n' > \"\$2\"\nexit 0\n";
+				if ($tool === 'convert') {
+					$script .= "for last in \"\$@\"; do :; done\nout=\${last#pdf:}\nmode=''\n[ -f \"\$dir/convert-mode\" ] && mode=\$(cat \"\$dir/convert-mode\")\n[ -f \"\$dir/convert-works\" ] && mode=works\n"
+						. "whole() { printf '%%PDF-1.4\\n1 0 obj\\n<< /Type /Page >>\\nendobj\\n%%%%EOF\\n' > \"\$out\"; }\n"
+						. "case \"\$mode\" in\n"
+						. "works) whole; exit 0 ;;\n"
+						. "partial) printf '%%PDF-1.4\\n1 0 obj\\n<< /Type /Page >>\\nstream cut off here' > \"\$out\"; exit 1 ;;\n"
+						. "truncated) printf '%%PDF-1.4\\n1 0 obj\\n<< /Type /Page >>\\nstream cut off here' > \"\$out\"; exit 0 ;;\n"
+						. "notpdf) printf 'GIF89a not a pdf at all, but long enough to pass a size test' > \"\$out\"; exit 0 ;;\n"
+						. "fail) exit 1 ;;\n"
+						. "race:*) printf '%%PDF-1.4 written by another request\\n' > \"\$(dirname \"\$out\")/\${mode#race:}\"; whole; exit 0 ;;\n"
+						. "esac\nexit 0\n";
+				}
 				file_put_contents($this->root . '/bin/' . $tool, $script);
 				chmod($this->root . '/bin/' . $tool, 0755);
 			}
@@ -322,7 +338,7 @@ namespace {
 			$output = $this->browse("foto_'a'.jpg");
 			$this->assertNoShell();
 			$pool = '../documents/' . self::DB . '/pulje';
-			$this->assertSame("$pool/foto_'a'.jpg\n$pool/foto_'a'.pdf\n", file_get_contents($this->root . '/bin/convert.args'));
+			$this->assertMatchesRegularExpression('#^' . preg_quote("$pool/foto_'a'.jpg\npdf:$pool/.", '#') . '[0-9a-f]{16}\.convert\n$#', (string) file_get_contents($this->root . '/bin/convert.args'));
 			$this->assertFileExists($this->pool("foto_'a'.pdf"));
 			$this->assertFileDoesNotExist($this->pool("foto_'a'.jpg"));
 			$this->assertStringContainsString('name="puljefil" value="foto_&#039;a&#039;.pdf"', $output);
@@ -344,8 +360,108 @@ namespace {
 			file_put_contents($this->pool('stor.jpg'), str_repeat('jpeg bytes ', 60000));
 			$this->browse('stor.jpg');
 			$pool = '../documents/' . self::DB . '/pulje';
-			$this->assertSame("-resize\n76%\n$pool/stor.jpg\n", file_get_contents($this->root . '/bin/mogrify.args'));
+			// SST-1085: convert shrinks while it converts; mogrify never changes the original in place.
+			$this->assertFileDoesNotExist($this->root . '/bin/mogrify.args');
+			$this->assertMatchesRegularExpression('#^' . preg_quote("$pool/stor.jpg\n-resize\n76%\npdf:$pool/.", '#') . '[0-9a-f]{16}\.convert\n$#', (string) file_get_contents($this->root . '/bin/convert.args'));
 			$this->assertFileExists($this->pool('stor.pdf'));
+			$this->assertFileDoesNotExist($this->pool('stor.jpg'));
+		}
+
+		/** @return array<string, array{string, bool}> */
+		public static function failedConversions(): array
+		{
+			return array(
+				'cut-off pdf, status 1' => array('partial', false),
+				'cut-off pdf, status 0' => array('truncated', false),
+				'not a pdf, status 0' => array('notpdf', false),
+				'nothing, status 1' => array('fail', false),
+				'cut-off pdf, status 1, large image' => array('partial', true),
+				'nothing, status 1, large image' => array('fail', true),
+			);
+		}
+
+		/**
+		 * SST-1085: a conversion that fails (status not 0, or no whole pdf) leaves the image byte for byte as it was,
+		 * leaves no pdf and no temporary file, and the page shows the image without reloading.
+		 */
+		#[DataProvider('failedConversions')]
+		public function testAFailedConversionKeepsTheImageAndLeavesNoPdf(string $mode, bool $large): void
+		{
+			file_put_contents($this->root . '/bin/convert-mode', $mode);
+			$bytes = $large ? str_repeat('jpeg bytes ', 60000) : 'jpeg bytes';
+			file_put_contents($this->pool('scan.jpg'), $bytes);
+			$output = $this->browse('scan.jpg');
+			$this->assertFileExists($this->root . '/bin/convert.args');
+			$this->assertFileDoesNotExist($this->root . '/bin/mogrify.args');
+			$this->assertSame($bytes, file_get_contents($this->pool('scan.jpg')));
+			$this->assertSame(array('scan.jpg'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+			$this->assertStringContainsString('name="puljefil" value="scan.jpg"', $output);
+			$this->assertStringNotContainsString('http-equiv="refresh"', $output);
+		}
+
+		/**
+		 * SST-1085: a pdf with the same name that appears while convert runs (another request) is kept, and so is the
+		 * image; the new pdf is not published over it.
+		 */
+		public function testAPdfThatAppearsDuringTheConversionIsNotReplaced(): void
+		{
+			file_put_contents($this->root . '/bin/convert-mode', 'race:scan.pdf');
+			file_put_contents($this->pool('scan.jpg'), 'jpeg bytes');
+			$output = $this->browse('scan.jpg');
+			$this->assertSame('jpeg bytes', file_get_contents($this->pool('scan.jpg')));
+			$this->assertSame("%PDF-1.4 written by another request\n", file_get_contents($this->pool('scan.pdf')));
+			$this->assertSame(array('scan.jpg', 'scan.pdf'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+			$this->assertStringNotContainsString('http-equiv="refresh"', $output);
+		}
+
+		/** SST-1085: a successful conversion works as before: the checked pdf is in the pool, the image and the temporary file are gone. */
+		public function testASuccessfulConversionLeavesOnlyThePdf(): void
+		{
+			touch($this->root . '/bin/convert-works');
+			file_put_contents($this->pool('scan.png'), 'png bytes');
+			$output = $this->browse('scan.png');
+			$this->assertSame(array('scan.pdf'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+			$this->assertStringStartsWith('%PDF-1.4', (string) file_get_contents($this->pool('scan.pdf')));
+			$this->assertStringContainsString('http-equiv="refresh"', $output);
+		}
+
+		/**
+		 * SST-1085: the same helper for the Bilagspulje (includes/docsIncludes/docPool.php), called directly: the pool
+		 * is given as the page gives it ("<docFolder>/<db>/pulje"), and an existing pdf keeps both files unchanged even
+		 * when the conversion would succeed.
+		 */
+		public function testConvertImageHelperRefusesAnExistingPdfAndChecksTheResult(): void
+		{
+			$this->assertTrue(function_exists('bilagPoolConvertImage'), 'includes/bilagFileFunc.php defines bilagPoolConvertImage()');
+			$pool = '../documents/' . self::DB . '/pulje';
+			touch($this->root . '/bin/convert-works');
+			file_put_contents($this->pool('a.jpg'), 'jpeg a');
+			file_put_contents($this->pool('a.pdf'), '%PDF-1.4 the existing one');
+			$this->assertSame('', bilagPoolConvertImage($pool, 'a.jpg', $GLOBALS['exec_path']));
+			$this->assertSame('jpeg a', file_get_contents($this->pool('a.jpg')));
+			$this->assertSame('%PDF-1.4 the existing one', file_get_contents($this->pool('a.pdf')));
+			$this->assertFileDoesNotExist($this->root . '/bin/convert.args', 'convert does not run when the pdf name is taken');
+			unlink($this->root . '/bin/convert-works');
+			file_put_contents($this->root . '/bin/convert-mode', 'truncated');
+			file_put_contents($this->pool('b.tif'), 'tiff b');
+			$this->assertSame('', bilagPoolConvertImage($pool, 'b.tif', $GLOBALS['exec_path']));
+			$this->assertSame('tiff b', file_get_contents($this->pool('b.tif')));
+			$this->assertFileDoesNotExist($this->pool('b.pdf'));
+			file_put_contents($this->root . '/bin/convert-mode', 'works');
+			$this->assertSame('b.pdf', bilagPoolConvertImage($pool, 'b.tif', $GLOBALS['exec_path']));
+			$this->assertFileDoesNotExist($this->pool('b.tif'));
+			$this->assertSame(array('a.jpg', 'a.pdf', 'b.pdf'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+			$this->assertSame('', bilagPoolConvertImage($pool, 'b.pdf', $GLOBALS['exec_path']), 'a pdf is not converted');
+			$this->assertSame('', bilagPoolConvertImage($pool, '../outside/keep.txt', $GLOBALS['exec_path']), 'a path is refused');
+		}
+
+		/** SST-1085: the Bilagspulje converts through the same helper and no longer runs mogrify or convert itself. */
+		public function testTheBilagspuljeConvertsThroughTheHelper(): void
+		{
+			$source = (string) file_get_contents(__DIR__ . '/../../includes/docsIncludes/docPool.php');
+			$this->assertStringContainsString('bilagPoolConvertImage(dirname($fullName), basename($fullName), $exec_path)', $source);
+			$this->assertStringContainsString('require_once __DIR__ . "/../bilagFileFunc.php";', $source);
+			$this->assertDoesNotMatchRegularExpression('#exec\("\$exec_path/(mogrify|convert)#', $source);
 		}
 
 		/** @return array<string, array{string[], string}> */

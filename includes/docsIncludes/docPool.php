@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/docsIncludes/docPool.php --- ver 5.1.1 --- 2026-12-16 ---
+// --- includes/docsIncludes/docPool.php --- ver 5.1.1 --- 2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -245,11 +245,13 @@
 //                 A click on "Opdatér alle" opens again the listed documents found empty or archived before the click, so a restored unread document is read.
 // 20261211 CL/MMR SST-930 (review) poolFolderSyncAdded() lets the database match each row to its noted name (CASE ... THEN its index), so a name outside US-ASCII such as faktura_ø.pdf is found on a LATIN9 connection too, where db_escape_string() sends it as Windows-1252 (MB-135).
 // 20261216 CL/MMR SST-930 Merge of master: the escaping closure in poolFolderSyncAdded() has its statement on its own line (php-statements guardrail), no behaviour change.
+// 20261219 CL/MMR SST-1085 An image in the pool is converted by bilagPoolConvertImage() (includes/bilagFileFunc.php): no mogrify on the original, status and content of the new pdf checked, an existing <name>.pdf never replaced, and the image removed only when the pdf is in place.
 
 include_once(__DIR__ . "/poolAmountNormalizer.php");
 include_once(__DIR__ . "/poolContentHash.php");
 require_once __DIR__ . "/poolUpload.php";
 require_once __DIR__ . "/poolMetadata.php";
+require_once __DIR__ . "/../bilagFileFunc.php";
 include_once(__DIR__ . "/docFileFunc.php");
 require_once __DIR__ . '/documentAccess.php';
 include_once(__DIR__ . "/poolVendorSuggestion.php");
@@ -5934,24 +5936,12 @@ JS;
 		$choices = array('bmp','jpg','jpeg','png','tif','tiff');
 #		$tmp=str_replace($fullName);
 		if (in_array(strtolower($ext),$choices)) {
-			$fs = filesize($fullName);
-			if ($fs > 500000) {
-				$reduce = round (50000000 / $fs, 0);
-				exec("$exec_path/mogrify -resize $reduce% $fullName");
-			}
-			$newName =  str_replace($ext,'pdf',$fullName);
-			$tmp = str_replace($ext,'pdf',$poolFile);
-			if (file_exists("$docFolder/$db/pulje/$tmp")) $poolFile = $tmp;
-			exec("$exec_path/convert $fullName $newName");
-			if (file_exists($newName))  {
-				if (filesize($newName) > 10) {
-					unlink($fullName);
-					$fullName = $newName;
-					$corrected = 1;
-				} else {
-					unlink($newName);
-					$corrected = 0;
-				}
+			// The image stays as it is unless a checked, new pdf is in the pool; an existing pdf is never replaced (SST-1085).
+			$pdfFile = ($fullName !== '') ? bilagPoolConvertImage(dirname($fullName), basename($fullName), $exec_path) : '';
+			if ($pdfFile !== '') {
+				$fullName = dirname($fullName) . "/$pdfFile";
+				$poolFile = $pdfFile;
+				$corrected = 1;
 			}
 		}
 	}

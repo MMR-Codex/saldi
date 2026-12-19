@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/bilagFileFunc.php --- ver 5.1.1 --- 2026-12-11 ---
+// --- includes/bilagFileFunc.php --- ver 5.1.1 --- 2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -38,6 +38,9 @@
 //                 bilagPoolTempCopy() also removes links in temp/<db>/pulje, dangling ones included, as rm * did.
 //                 bilagPoolTempCopy() clears every entry there, hidden names included, and copies only when the copy's own name is then free (no link, folder or file left) and the folder is not a link.
 //                 A temp folder that cannot be written is left as it is and gets no copy (no unlink warning).
+// 20261219 CL/MMR SST-1085 An image in the pool is converted by bilagPoolConvertImage(), for the old page and the Bilagspulje (docPool.php): convert reads the image (shrunk with -resize, never mogrify on the original) and writes a temporary file in the pool.
+//                 The pdf is published only when convert ends with status 0 and the new file looks like a whole pdf (bilagPdfLooksComplete()), and never over an existing <name>.pdf (bilagPublishNewFile(): link(), else an exclusive create).
+//                 Only then the image is removed; on any failure the image and an existing pdf stay byte for byte as they were and the temporary file is removed.
 
 /**
  * A voucher file name as a folder holds it: a bare name, never a path.
@@ -354,9 +357,9 @@ function bilagPoolSelect($poolDir, $requested) {
 /**
  * The shown pool file made viewable, as the page did before (same steps and the same test of success): æ ø å Æ Ø Å are
  * spelled ae oe aa AE OE AA and ( ) ? become _ (rename, which like mv replaces a file with that name), a name without an
- * extension gets .pdf, and an image (bmp, jpg, jpeg, png, tif, tiff) is shrunk with mogrify when over 500 kB and
- * converted with convert; the pdf replaces the image when it exists and is over 10 bytes, otherwise it is removed.
- * The tools get an argument list (bilagRunProgram()), never a command line. A step that would give the file the base
+ * extension gets .pdf, and an image (bmp, jpg, jpeg, png, tif, tiff) is converted to a pdf by bilagPoolConvertImage(),
+ * which replaces the image only with a checked, new pdf (SST-1085).
+ * The tool gets an argument list (bilagRunProgram()), never a command line. A step that would give the file the base
  * name of a .desc already there is left out (bilagPoolDescTaken()). An image whose pdf name is already taken is not
  * converted, so an existing pdf is never replaced (the image stays as it is). The page reloads only when the name has changed.
  *
@@ -378,19 +381,93 @@ function bilagPoolPrepare($poolDir, $name, $execPath) {
 		if (rename("$poolDir/$name", "$poolDir/$name.pdf")) $name .= '.pdf';
 	}
 	$newName = str_replace($ext, 'pdf', $name);
-	if (strtolower($ext) != 'pdf' && in_array(strtolower($ext), array('bmp', 'jpg', 'jpeg', 'png', 'tif', 'tiff')) && !bilagPoolEntryExists("$poolDir/$newName") && !bilagPoolDescTaken($poolDir, $name, $newName)) {
-		$size = filesize("$poolDir/$name");
-		if ($size > 500000) bilagRunProgram(array("$execPath/mogrify", '-resize', round(50000000 / $size, 0) . '%', "$poolDir/$name"));
-		bilagRunProgram(array("$execPath/convert", "$poolDir/$name", "$poolDir/$newName"));
-		clearstatcache();
-		if (file_exists("$poolDir/$newName")) {
-			if (filesize("$poolDir/$newName") > 10) {
-				unlink("$poolDir/$name");
-				$name = $newName;
-			} else unlink("$poolDir/$newName");
-		}
+	if (strtolower($ext) != 'pdf' && in_array(strtolower($ext), array('bmp', 'jpg', 'jpeg', 'png', 'tif', 'tiff')) && !bilagPoolDescTaken($poolDir, $name, $newName)) {
+		$pdfName = bilagPoolConvertImage($poolDir, $name, $execPath);
+		if ($pdfName !== '') $name = $pdfName;
 	}
 	return array($name, ($name !== $shown) ? 1 : 0);
+}
+
+/**
+ * Converts a pool image (bmp, jpg, jpeg, png, tif, tiff) to a pdf with the same name and the extension text replaced by
+ * pdf (as before: str_replace() on the name, so jpg-scan.jpg becomes pdf-scan.pdf), and removes the image only when the
+ * pdf is in the pool (SST-1085).
+ *
+ * The image itself is only read: convert shrinks a file over 500 kB with -resize while it converts (mogrify used to
+ * shrink the original in place) and writes a hidden temporary file in the pool (pdf: prefix, so the name needs no .pdf
+ * and the Bilagspulje's folder sync, which lists *.pdf and *.xml, never sees it). The new file must come from a
+ * convert that ends with status 0 and must look like a whole pdf (bilagPdfLooksComplete()); it is then published under
+ * the pdf name without ever replacing an entry with that name (bilagPublishNewFile()), also one that appears while
+ * convert runs. Any failure leaves the image and an existing pdf byte for byte as they were, and the temporary file
+ * is removed.
+ *
+ * @param string $poolDir The pool folder, e.g. "../documents/<db>/pulje".
+ * @param string $name The image's name in the pool.
+ * @param string $execPath The folder that holds convert.
+ * @return string The pdf's name when the image was replaced, or '' when nothing changed.
+ */
+function bilagPoolConvertImage($poolDir, $name, $execPath) {
+	$ext = pathinfo((string) $name, PATHINFO_EXTENSION);
+	if (bilagFileInFolder($poolDir, $name) === '' || !in_array(strtolower($ext), array('bmp', 'jpg', 'jpeg', 'png', 'tif', 'tiff'), true)) return '';
+	$pdfName = str_replace($ext, 'pdf', $name);
+	if (bilagFileName($pdfName) === '' || bilagPoolEntryExists("$poolDir/$pdfName")) return '';
+	$tmp = "$poolDir/." . bin2hex(random_bytes(8)) . '.convert';
+	$argv = array("$execPath/convert", "$poolDir/$name");
+	$size = filesize("$poolDir/$name");
+	if ($size > 500000) array_push($argv, '-resize', round(50000000 / $size, 0) . '%');
+	$argv[] = "pdf:$tmp";
+	$published = bilagRunProgram($argv) === 0 && bilagPdfLooksComplete($tmp) && bilagPublishNewFile($tmp, "$poolDir/$pdfName");
+	if (is_link($tmp) || is_file($tmp)) unlink($tmp);
+	if (!$published) return '';
+	unlink("$poolDir/$name");
+	return $pdfName;
+}
+
+/**
+ * Whether a file looks like a whole pdf with at least one page: it starts with %PDF-, ends with %%EOF (within the last
+ * 1 kB) and has a page object (/Type /Page). A file cut off while it was written fails the end test.
+ *
+ * @param string $path The file.
+ * @return bool True when all three hold.
+ */
+function bilagPdfLooksComplete($path) {
+	clearstatcache();
+	if (is_link($path) || !is_file($path)) return false;
+	$content = file_get_contents($path);
+	if (!is_string($content) || strncmp($content, '%PDF-', 5) !== 0) return false;
+	if (strpos(substr($content, -1024), '%%EOF') === false) return false;
+	return preg_match('#/Type\s*/Page(?![A-Za-z])#', $content) === 1;
+}
+
+/**
+ * Gives a finished file a second name without ever replacing an entry with that name: a hard link (link() fails when
+ * the name is taken), or, where the file system has no hard links, an exclusive create (fopen mode x) and a copy.
+ * The caller removes the source afterwards.
+ *
+ * @param string $source The finished file.
+ * @param string $target The name it gets.
+ * @return bool True when $target is now the new file; false when the name was taken or the copy failed.
+ */
+function bilagPublishNewFile($source, $target) {
+	if (bilagPoolEntryExists($target)) return false;
+	// A name taken in the meantime is an expected outcome, answered by the return value, not a PHP warning.
+	set_error_handler(function () { return true; });
+	try {
+		if (link($source, $target)) return true;
+		clearstatcache();
+		if (bilagPoolEntryExists($target)) return false;
+		$out = fopen($target, 'xb');
+		if ($out === false) return false;
+		$in = fopen($source, 'rb');
+		$copied = ($in !== false && stream_copy_to_stream($in, $out) === filesize($source));
+		if ($in !== false) fclose($in);
+		$closed = fclose($out);
+		if ($copied && $closed) return true;
+		unlink($target);
+		return false;
+	} finally {
+		restore_error_handler();
+	}
 }
 
 /**
