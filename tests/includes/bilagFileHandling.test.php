@@ -158,9 +158,9 @@ namespace {
 	 *                 The temp copy also clears hidden names and is not written when its name cannot be cleared or the folder is a link (SST-1080).
 	 *                 A read-only temp folder: no copy, nothing changed, no PHP warning (checked with a scoped handler, no @) (SST-1080).
 	 * 20261214 CL/MMR The read-only temp folder part runs only where chmod 0555 makes the folder unwritable; root in the CI container still writes there (SST-1080).
- * 20261219 CL/MMR vis_bilag copies each of the entry's names from the file stored for that name (tagged, old doc_<id>, or a certain match of an untagged file), also with temp emptied or holding another entry's file;
- *                 a name without a file loses its temp copy and is named in a message (SST-1130).
- *                 The one-line stubs with several statements are split, one statement per line (php-statements guardrail from master).
+	 * 20261219 CL/MMR vis_bilag copies each of the entry's names from the file stored for that name (tagged, old doc_<id>, or a certain match of an untagged file), also with temp emptied or holding another entry's file;
+	 *                 a name without a file loses its temp copy and is named in a message (SST-1130).
+	 *                 The one-line stubs with several statements are split, one statement per line (php-statements guardrail from master).
 	 */
 	final class bilagFileHandling extends TestCase
 	{
