@@ -161,10 +161,15 @@ namespace {
 	 *                 The one-line stubs with several statements are split, one statement per line (php-statements guardrail from master).
 	 *                 Codex round 1: the fake convert writes a pdf a reader opens (wholePdf()); a pdf that only looks like one (unreadable) and an image
 	 *                 replaced during the conversion (swap) keep the image; the pdf check walks xref, trailer, catalogue and page tree; only a taken name is silent (SST-1085).
+	 *                 Codex round 2: wholePdf() draws an image on every page; bin/gs is the real Ghostscript when there is one; wrong generations, a missing page,
+	 *                 an image that cannot be drawn and a page that draws nothing keep the image; a whole multi-page pdf converts only when gs confirms it (SST-1085).
 	 */
 	final class bilagFileHandling extends TestCase
 	{
 		private const DB = 'bilagtest';
+
+		/** Whether bin/gs is the real Ghostscript (/usr/bin/gs) rather than the stand-in (SST-1085). */
+		private static bool $realGs = false;
 
 		private static bool $loaded = false;
 		/** Voucher number and focus field the page passes on in its links (bilag and fokus from the request). */
@@ -226,6 +231,15 @@ namespace {
 				}
 				file_put_contents($this->root . '/bin/' . $tool, $script);
 				chmod($this->root . '/bin/' . $tool, 0755);
+			}
+			// SST-1085: the pdf check draws the pages with Ghostscript from exec_path. The real gs when there is one (the
+			// Docker image has it); otherwise a stand-in that only reports one drawn page per /Type /Page.
+			self::$realGs = is_executable('/usr/bin/gs');
+			if (self::$realGs) {
+				symlink('/usr/bin/gs', $this->root . '/bin/gs');
+			} else {
+				file_put_contents($this->root . '/bin/gs', "#!/bin/sh\nfor last in \"\$@\"; do :; done\ngrep -a -o '/Type /Page[^s]' \"\$last\" | while read -r page; do echo '%%BoundingBox: 0 0 20 20' >&2; done\nexit 0\n");
+				chmod($this->root . '/bin/gs', 0755);
 			}
 			$GLOBALS['exec_path'] = $this->root . '/bin';
 			$GLOBALS['bruger_id'] = 1;
@@ -538,16 +552,76 @@ namespace {
 		{
 			$check = function (string $bytes): bool {
 				file_put_contents($this->root . '/check.pdf', $bytes);
-				return bilagPdfLooksComplete($this->root . '/check.pdf');
+				return bilagPdfLooksComplete($this->root . '/check.pdf', $GLOBALS['exec_path']);
 			};
 			$whole = self::wholePdf();
 			$this->assertTrue($check($whole), 'a whole one-page pdf');
+			$this->assertTrue($check(self::wholePdf(3)), 'a whole three-page pdf');
+			$this->assertSame(3, bilagPdfPages($this->root . '/check.pdf'));
 			$this->assertFalse($check("%PDF-1.4\n1 0 obj\n<< /Type /Page >>\nendobj\n%%EOF\n"), 'no xref and no trailer');
 			$this->assertFalse($check(substr($whole, 0, -40)), 'cut off before the end');
 			$this->assertFalse($check(self::wholePdf(0)), 'a page tree without pages');
 			$this->assertFalse($check(preg_replace('/startxref\n\d+/', "startxref\n9", $whole)), 'startxref points at no xref');
 			$this->assertFalse($check(str_replace('/Root 1 0 R', '/Root 7 0 R', $whole)), 'the root is not in the table');
 			$this->assertFalse($check(str_replace('/Type /Catalog', '/Type /Catalogue', $whole)), 'the root is no catalogue');
+		}
+
+		/** @return array<string, array{string, bool}> Name => [the pdf convert writes, whether it needs the real gs]. */
+		public static function malformedPdfs(): array
+		{
+			$whole = self::wholePdf();
+			$two = self::wholePdf(2);
+			return array(
+				'root reference with another generation' => array(str_replace('/Root 1 0 R', '/Root 1 1 R', $whole), false),
+				'page tree reference with another generation' => array(str_replace('/Pages 2 0 R', '/Pages 2 1 R', $whole), false),
+				'second page missing' => array(str_replace('/Kids [6 0 R 7 0 R]', '/Kids [6 0 R 9 0 R]', $two), false),
+				'page tree counts more pages than it has' => array(str_replace('/Count 2', '/Count 3', $two), false),
+				'image reference is a number' => array(str_replace('/Im0 3 0 R', '/Im0 30000', $whole), true),
+				'image data damaged' => array(self::wholePdf(1, 'x' . str_repeat("\x13\x37", 6)), true),
+				'page draws nothing' => array(str_replace('/Contents 4 0 R', '/Contents [ ] ', $whole), true),
+			);
+		}
+
+		/**
+		 * SST-1085 (Codex round 2): a pdf with wrong references, a missing page, an image that cannot be drawn or a page
+		 * that draws nothing keeps the image byte for byte, on the old page and through the helper the Bilagspulje calls:
+		 * no pdf, no hidden file, no reload.
+		 */
+		#[DataProvider('malformedPdfs')]
+		public function testAPdfThatDoesNotDrawEveryPageKeepsTheImage(string $pdf, bool $needsGs): void
+		{
+			if ($needsGs && !self::$realGs) {
+				$this->markTestSkipped('needs Ghostscript (/usr/bin/gs) to draw the pages');
+			}
+			file_put_contents($this->root . '/bin/whole.pdf', $pdf);
+			touch($this->root . '/bin/convert-works');
+			file_put_contents($this->pool('scan.png'), 'png bytes');
+			$output = $this->browse('scan.png');
+			$this->assertSame(array('scan.png'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+			$this->assertSame('png bytes', file_get_contents($this->pool('scan.png')));
+			$this->assertStringNotContainsString('http-equiv="refresh"', $output);
+			$pool = '../documents/' . self::DB . '/pulje';
+			$this->assertSame('', bilagPoolConvertImage($pool, 'scan.png', $GLOBALS['exec_path']));
+			$this->assertSame(array('scan.png'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+		}
+
+		/** SST-1085 (Codex round 2): a whole pdf of several pages (a multi-page tif) replaces the image; without gs nothing is trusted. */
+		public function testAWholeMultiPagePdfReplacesTheImageOnlyWhenGsConfirmsIt(): void
+		{
+			file_put_contents($this->root . '/bin/whole.pdf', self::wholePdf(2));
+			touch($this->root . '/bin/convert-works');
+			file_put_contents($this->pool('scan.tif'), 'tiff bytes');
+			$pool = '../documents/' . self::DB . '/pulje';
+			unlink($this->root . '/bin/gs');
+			$this->assertSame('', bilagPoolConvertImage($pool, 'scan.tif', $GLOBALS['exec_path']), 'no gs: the image is kept');
+			$this->assertSame(array('scan.tif'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+			symlink(self::$realGs ? '/usr/bin/gs' : $this->root . '/bin/convert', $this->root . '/bin/gs');
+			if (!self::$realGs) {
+				return;
+			}
+			$this->assertSame('scan.pdf', bilagPoolConvertImage($pool, 'scan.tif', $GLOBALS['exec_path']));
+			$this->assertSame(self::wholePdf(2), file_get_contents($this->pool('scan.pdf')));
+			$this->assertSame(array('scan.pdf'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
 		}
 
 		/**
@@ -577,16 +651,28 @@ namespace {
 		}
 
 		/**
-		 * A small pdf that a reader opens: catalogue, page tree with $count pages listed and one page, a cross-reference
-		 * table with the real offsets and a trailer.
+		 * A small pdf that a reader opens and that draws on every page, as convert writes it: catalogue, page tree with
+		 * $pages pages, each page drawing one 2 x 2 grey image (Flate), a cross-reference table with the real offsets and
+		 * a trailer. $imageStream replaces the image's compressed bytes (a damaged image).
 		 */
-		private static function wholePdf(int $count = 1): string
+		private static function wholePdf(int $pages = 1, ?string $imageStream = null): string
 		{
+			$image = $imageStream ?? (string) gzcompress("\x00\x80\x80\xff");
+			$content = "q 20 0 0 20 0 0 cm /Im0 Do Q";
+			$kids = array();
+			for ($page = 0; $page < $pages; $page++) {
+				$kids[] = (6 + $page) . ' 0 R';
+			}
 			$objects = array(
 				1 => '<< /Type /Catalog /Pages 2 0 R >>',
-				2 => "<< /Type /Pages /Kids [3 0 R] /Count $count >>",
-				3 => '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>',
+				2 => '<< /Type /Pages /Kids [' . implode(' ', $kids) . "] /Count $pages >>",
+				3 => '<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ' . strlen($image) . " >>\nstream\n$image\nendstream",
+				4 => '<< /Length ' . strlen($content) . " >>\nstream\n$content\nendstream",
+				5 => '<< /XObject << /Im0 3 0 R >> >>',
 			);
+			for ($page = 0; $page < $pages; $page++) {
+				$objects[6 + $page] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources 5 0 R /Contents 4 0 R >>';
+			}
 			$pdf = "%PDF-1.4\n";
 			$offsets = array();
 			foreach ($objects as $number => $body) {
@@ -594,11 +680,11 @@ namespace {
 				$pdf .= "$number 0 obj\n$body\nendobj\n";
 			}
 			$xref = strlen($pdf);
-			$pdf .= "xref\n0 4\n0000000000 65535 f \n";
+			$pdf .= "xref\n0 " . (count($objects) + 1) . "\n0000000000 65535 f \n";
 			foreach ($offsets as $offset) {
 				$pdf .= sprintf("%010d 00000 n \n", $offset);
 			}
-			return $pdf . "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n";
+			return $pdf . "trailer\n<< /Size " . (count($objects) + 1) . " /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n";
 		}
 
 		/** @return array<string, array{string[], string}> */

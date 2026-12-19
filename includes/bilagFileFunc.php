@@ -42,6 +42,7 @@
 //                 The pdf is published only when convert ends with status 0 and the new file opens as a pdf (bilagPdfLooksComplete()), and never over an existing <name>.pdf (bilagPublishNewFile(): link(), else an exclusive create).
 //                 Only then the image is removed; on any failure the image and an existing pdf stay byte for byte as they were and the temporary file is removed.
 //                 The pdf check reads the file as a pdf reader does (xref, trailer, catalogue, page tree, a page), the image is taken out with one rename and removed only when it is still the converted file (bilagPoolSwapImage()).
+//                 The pdf check counts the pages of the whole page tree with generation numbers checked (bilagPdfPages()), and Ghostscript (gs in exec_path, as ps2pdf) must draw each of them (bbox device); without gs the image is kept.
 //                 Only a taken name or missing hard-link support is answered silently (bilagFileCall()); other file warnings are shown.
 
 /**
@@ -398,7 +399,7 @@ function bilagPoolPrepare($poolDir, $name, $execPath) {
  * The image itself is only read: convert shrinks a file over 500 kB with -resize while it converts (mogrify used to
  * shrink the original in place) and writes a hidden temporary file in the pool (pdf: prefix, so the name needs no .pdf
  * and the Bilagspulje's folder sync, which lists *.pdf and *.xml, never sees it). The new file must come from a
- * convert that ends with status 0 and must open as a pdf with at least one page (bilagPdfLooksComplete()). Then the
+ * convert that ends with status 0, and its structure and Ghostscript must both confirm every page (bilagPdfLooksComplete()). Then the
  * image and the pdf change places in bilagPoolSwapImage(): only the very file that was converted is removed, and the
  * pdf never replaces an entry with its name. Any failure leaves the image (or a file that took its name meanwhile) and
  * an existing pdf byte for byte as they were, and the temporary file is removed.
@@ -419,7 +420,7 @@ function bilagPoolConvertImage($poolDir, $name, $execPath) {
 	$argv = array("$execPath/convert", "$poolDir/$name");
 	if ($image['size'] > 500000) array_push($argv, '-resize', round(50000000 / $image['size'], 0) . '%');
 	$argv[] = "pdf:$tmp";
-	$published = bilagRunProgram($argv) === 0 && bilagPdfLooksComplete($tmp) && bilagPoolSwapImage($poolDir, $name, $image, $tmp, $pdfName);
+	$published = bilagRunProgram($argv) === 0 && bilagPdfLooksComplete($tmp, $execPath) && bilagPoolSwapImage($poolDir, $name, $image, $tmp, $pdfName);
 	if (is_link($tmp) || is_file($tmp)) unlink($tmp);
 	return $published ? $pdfName : '';
 }
@@ -472,61 +473,131 @@ function bilagPoolSwapImage($poolDir, $name, array $image, $pdf, $pdfName) {
 }
 
 /**
- * Whether a file opens as a pdf with at least one page (SST-1085). It is read as a pdf reader reads it: %PDF- at the
- * start, startxref and %%EOF at the end, the cross-reference table that startxref points at, the trailer's /Root,
- * the catalogue (/Type /Catalog) at its listed offset, its page tree (/Type /Pages, /Count of 1 or more) and the first
- * page (/Type /Page). A file cut off while it was written, or one that only looks like a pdf, fails. Only the classic
- * cross-reference table is read (convert writes that); any other file is not trusted, so the image is kept.
+ * Whether a converted file is a pdf that opens and shows every page (SST-1085). Two readers must agree. First
+ * bilagPdfPages() reads the structure as a pdf reader does and counts the pages of the whole page tree. Then
+ * Ghostscript ($execPath/gs, the program behind ps2pdf that Saldi's printing already uses) draws every page with its
+ * bbox device: it must end with status 0, report no error and give each page a drawn area, for exactly as many pages
+ * as the tree has. An image whose data cannot be decoded, or a reference of the wrong kind, draws nothing or stops gs.
+ * Without gs (not executable in $execPath) nothing can be confirmed, so the file is not trusted and the image is kept.
  *
  * @param string $path The file.
- * @return bool True when the whole chain is there.
+ * @param string $execPath The folder that holds gs (the same as for convert).
+ * @return bool True when both readers confirm every page.
  */
-function bilagPdfLooksComplete($path) {
-	clearstatcache();
-	if (is_link($path) || !is_file($path)) return false;
-	$pdf = file_get_contents($path);
-	if (!is_string($pdf) || strncmp($pdf, '%PDF-', 5) !== 0) return false;
-	$tail = max(0, strlen($pdf) - 1024);
-	if (!preg_match_all('/startxref\s+(\d+)\s+%%EOF/', $pdf, $end, PREG_SET_ORDER, $tail)) return false;
-	$pos = (int) $end[count($end) - 1][1];
-	if ($pos >= strlen($pdf) || !preg_match('/\Gxref\s+/', $pdf, $match, 0, $pos)) return false;
-	$pos += strlen($match[0]);
-	$offsets = array();
-	while (preg_match('/\G(\d+)\s+(\d+)\s+/', $pdf, $section, 0, $pos)) {
-		$pos += strlen($section[0]);
-		if ((int) $section[2] > 1000000) return false;
-		for ($i = 0; $i < (int) $section[2]; $i++) {
-			if (!preg_match('/\G(\d{10}) (\d{5}) ([nf])\s*/', $pdf, $entry, 0, $pos)) return false;
-			$pos += strlen($entry[0]);
-			if ($entry[3] === 'n') $offsets[(int) $section[1] + $i] = (int) $entry[1];
-		}
+function bilagPdfLooksComplete($path, $execPath) {
+	$pages = bilagPdfPages($path);
+	if ($pages < 1 || !is_executable("$execPath/gs")) return false;
+	list($status, $output) = bilagRunProgramOutput(array("$execPath/gs", '-q', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-dPDFSTOPONERROR', '-dPDFSTOPONWARNING', '-sDEVICE=bbox', $path));
+	if ($status !== 0 || strpos($output, '****') !== false || stripos($output, 'error') !== false) return false;
+	preg_match_all('/^%%BoundingBox:\s*(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s*$/m', $output, $boxes, PREG_SET_ORDER);
+	if (count($boxes) !== $pages) return false;
+	foreach ($boxes as $box) {
+		if ((int) $box[3] <= (int) $box[1] || (int) $box[4] <= (int) $box[2]) return false;
 	}
-	if (!preg_match('/\Gtrailer\s*<<(.*?)>>\s*startxref/s', $pdf, $trailer, 0, $pos)) return false;
-	if (!preg_match('#/Root\s+(\d+)\s+\d+\s+R#', $trailer[1], $root)) return false;
-	$catalog = bilagPdfObject($pdf, $offsets, (int) $root[1]);
-	if (!preg_match('#/Type\s*/Catalog(?![A-Za-z])#', $catalog) || !preg_match('#/Pages\s+(\d+)\s+\d+\s+R#', $catalog, $kid)) return false;
-	// Down the page tree along the first child until a page; a tree of /Pages with a /Count of 0 has no page.
-	for ($depth = 0; $depth < 16; $depth++) {
-		$node = bilagPdfObject($pdf, $offsets, (int) $kid[1]);
-		if (preg_match('#/Type\s*/Page(?![A-Za-z])#', $node)) return true;
-		if (!preg_match('#/Type\s*/Pages(?![A-Za-z])#', $node) || !preg_match('#/Count\s+(\d+)#', $node, $count) || (int) $count[1] < 1) return false;
-		if (!preg_match('#/Kids\s*\[\s*(\d+)\s+\d+\s+R#', $node, $kid)) return false;
-	}
-	return false;
+	return true;
 }
 
 /**
- * The text of one object of a pdf, found at the offset its cross-reference table lists ("<n> <gen> obj ... endobj").
+ * The number of pages of a pdf, read as a pdf reader reads it (SST-1085): %PDF- at the start, the last startxref and
+ * %%EOF at the end, the classic cross-reference table it points at (every entry with its offset and generation), the
+ * trailer's /Root, the catalogue (/Type /Catalog) and the whole page tree (bilagPdfPageTree()). Every reference must
+ * name an object the table lists with the same generation, and that object must stand at its offset. A cross-reference
+ * stream (PDF 1.5) is not read, so such a file is not trusted (convert writes the classic table).
+ *
+ * @param string $path The file.
+ * @return int The pages, or 0 when anything in the chain is missing or wrong.
+ */
+function bilagPdfPages($path) {
+	clearstatcache();
+	if (is_link($path) || !is_file($path)) return 0;
+	$pdf = file_get_contents($path);
+	if (!is_string($pdf) || strncmp($pdf, '%PDF-', 5) !== 0) return 0;
+	$tail = max(0, strlen($pdf) - 1024);
+	if (!preg_match_all('/startxref\s+(\d+)\s+%%EOF/', $pdf, $end, PREG_SET_ORDER, $tail)) return 0;
+	$pos = (int) $end[count($end) - 1][1];
+	if ($pos >= strlen($pdf) || !preg_match('/\Gxref\s+/', $pdf, $match, 0, $pos)) return 0;
+	$pos += strlen($match[0]);
+	$objects = array();
+	while (preg_match('/\G(\d+)\s+(\d+)\s+/', $pdf, $section, 0, $pos)) {
+		$pos += strlen($section[0]);
+		if ((int) $section[2] > 1000000) return 0;
+		for ($i = 0; $i < (int) $section[2]; $i++) {
+			if (!preg_match('/\G(\d{10}) (\d{5}) ([nf])\s*/', $pdf, $entry, 0, $pos)) return 0;
+			$pos += strlen($entry[0]);
+			if ($entry[3] === 'n') $objects[(int) $section[1] + $i] = array((int) $entry[1], (int) $entry[2]);
+		}
+	}
+	if (!preg_match('/\Gtrailer\s*<<(.*?)>>\s*startxref/s', $pdf, $trailer, 0, $pos)) return 0;
+	if (!preg_match('#/Root\s+(\d+)\s+(\d+)\s+R#', $trailer[1], $root)) return 0;
+	$catalog = bilagPdfObject($pdf, $objects, (int) $root[1], (int) $root[2]);
+	if (!preg_match('#/Type\s*/Catalog(?![A-Za-z])#', $catalog) || !preg_match('#/Pages\s+(\d+)\s+(\d+)\s+R#', $catalog, $tree)) return 0;
+	$seen = array();
+	return max(0, bilagPdfPageTree($pdf, $objects, (int) $tree[1], (int) $tree[2], 0, $seen));
+}
+
+/**
+ * Counts the pages below one node of a pdf's page tree: a /Type /Page is one page; a /Type /Pages node lists its
+ * children in /Kids (references only), every child must be there, and the pages below it must add up to its /Count.
  *
  * @param string $pdf The whole pdf.
- * @param array<int, int> $offsets Object number => offset, from the cross-reference table.
- * @param int $number The object's number.
- * @return string The object's text between obj and endobj, or '' when it is not where the table says.
+ * @param array<int, array{0: int, 1: int}> $objects Object number => offset and generation, from the table.
+ * @param int $number The node's object number.
+ * @param int $generation The generation the reference names.
+ * @param int $depth How deep the node is (a tree deeper than 32 levels is not trusted).
+ * @param array<int, bool> $seen The nodes met so far (a node met twice is a loop).
+ * @return int The pages, or -1 when the node or anything below it is missing or wrong.
  */
-function bilagPdfObject($pdf, array $offsets, $number) {
-	if (!isset($offsets[$number]) || $offsets[$number] >= strlen($pdf)) return '';
-	if (!preg_match('/\G' . (int) $number . '\s+\d+\s+obj\b(.*?)\bendobj\b/s', $pdf, $object, 0, $offsets[$number])) return '';
+function bilagPdfPageTree($pdf, array $objects, $number, $generation, $depth, array &$seen) {
+	if ($depth > 32 || isset($seen[$number])) return -1;
+	$seen[$number] = true;
+	$node = bilagPdfObject($pdf, $objects, $number, $generation);
+	if (preg_match('#/Type\s*/Page(?![A-Za-z])#', $node)) return 1;
+	if (!preg_match('#/Type\s*/Pages(?![A-Za-z])#', $node) || !preg_match('#/Count\s+(\d+)#', $node, $count)) return -1;
+	if (!preg_match('#/Kids\s*\[([^\]]*)\]#', $node, $kids) || trim(preg_replace('#\d+\s+\d+\s+R#', '', $kids[1])) !== '') return -1;
+	preg_match_all('#(\d+)\s+(\d+)\s+R#', $kids[1], $refs, PREG_SET_ORDER);
+	$pages = 0;
+	foreach ($refs as $ref) {
+		$below = bilagPdfPageTree($pdf, $objects, (int) $ref[1], (int) $ref[2], $depth + 1, $seen);
+		if ($below < 0) return -1;
+		$pages += $below;
+	}
+	return ($pages === (int) $count[1]) ? $pages : -1;
+}
+
+/**
+ * The text of one object of a pdf, found at the offset its cross-reference table lists ("<n> <gen> obj ... endobj"),
+ * only when the reference names the generation the table lists.
+ *
+ * @param string $pdf The whole pdf.
+ * @param array<int, array{0: int, 1: int}> $objects Object number => offset and generation, from the table.
+ * @param int $number The object's number.
+ * @param int $generation The generation the reference names.
+ * @return string The object's text between obj and endobj, or '' when it is not where and what the table says.
+ */
+function bilagPdfObject($pdf, array $objects, $number, $generation) {
+	if (!isset($objects[$number]) || $objects[$number][1] !== (int) $generation || $objects[$number][0] >= strlen($pdf)) return '';
+	if (!preg_match('/\G' . (int) $number . '\s+' . (int) $generation . '\s+obj\b(.*?)\bendobj\b/s', $pdf, $object, 0, $objects[$number][0])) return '';
 	return $object[1];
+}
+
+/**
+ * Runs a program like bilagRunProgram() (an argument list, never a command line) and returns what it wrote: standard
+ * output and standard error go to one temporary file, which is read and removed.
+ *
+ * @param string[] $argv The program and its arguments.
+ * @return array{0: int, 1: string} The exit status (-1 when it could not start) and its output.
+ */
+function bilagRunProgramOutput(array $argv) {
+	if (!$argv || !function_exists('proc_open')) return array(-1, '');
+	$log = tempnam(sys_get_temp_dir(), 'bilag');
+	if ($log === false) return array(-1, '');
+	$null = (DIRECTORY_SEPARATOR === '\\') ? 'NUL' : '/dev/null';
+	$spec = array(0 => array('file', $null, 'r'), 1 => array('file', $log, 'a'), 2 => array('file', $log, 'a'));
+	$process = proc_open(array_map('strval', array_values($argv)), $spec, $pipes);
+	$status = is_resource($process) ? proc_close($process) : -1;
+	$output = (string) file_get_contents($log);
+	unlink($log);
+	return array($status, $output);
 }
 
 /**
