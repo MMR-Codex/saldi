@@ -74,6 +74,8 @@
 // 20261208 CL/LH Merge of master into #1199: SST-1069's summed counts run on this branch's key per item and variant (variant 0 and NULL alike), its recount list and set_warehouse_stock(), which write the summed count on the warehouse's own row.
 //                vis_optalling() takes master's escaped item number and keeps this branch's NULL test, so an item numbered 0 is still looked up alone.
 // 20261219 CL/MMR SST-1169 The final posting locks the items it posts before it writes their stock, as a sale, a receipt and a stock move do, so posting a count while one of them runs on the same item no longer ends in a deadlock.
+//                 It marks only the counts it was worked out from as posted, so a count entered while it waited stays unposted.
+//                 If one of those counts was posted, deleted or changed meanwhile, nothing is posted and the user is asked to post again.
 
 /**
  * Injected by ../includes/connect.php (through includes/settings.php) and ../includes/online.php, included below:
@@ -749,9 +751,11 @@ function bogfor($lager, $nulstil_ej_optalt, $dato, $bogfor, $godkend_regdif)
 	$reguleres = array();
 	$reg_variant_id = array();
 	$reg_id = array();
+	$reg_rows = array(); # 20261219 the counts the posting is worked out from, by regulering id
 	$qtxt = "select * from regulering where bogfort='0' and lager='$lager' order by vare_id,variant_id,id";
 	$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($q)) {
+		$reg_rows[(int)$r['id']] = $r;
 		# 20261105 One entry per item and variant: variant_id 0 arrives as '0', which in_array() never found among the NULLs.
 		$id = $r['vare_id'];
 		if ($r['variant_id']) {
@@ -811,8 +815,16 @@ function bogfor($lager, $nulstil_ej_optalt, $dato, $bogfor, $godkend_regdif)
 	print "<tr><td>Varenr</td><td>Beskrivelse</td><td align=\"center\">antal</td><td align=\"center\">kostpris</td><td align=\"center\">regulering</td></tr>";
 	$reguleret = 0;
 	transaktion('begin');
+	# 20261219 SST-1169 The final posting only marks the counts it was worked out from as posted, so a count
+	# entered while it waited for an item is left for the next posting
+	$reg_row_ids = implode(',', array_keys($reg_rows));
 	if ($bogfor > 1) {
 		lock_counted_items($reg_vare_id, $nulstil_ej_optalt);
+		if (!counted_rows_unchanged($reg_rows, $lager)) {
+			transaktion('rollback');
+			print "<tr><td colspan=\"8\" align=\"center\">" . findtekst('stock_count.changed_while_posting|Optællingen blev ændret, mens den blev bogført, så intet er bogført. Bogfør optællingen igen.', $sprog_id) . "</td></tr>";
+			return;
+		}
 	}
 	$regulering = 0;
 	for ($x = 0; $x < count($gruppe); $x++) {
@@ -901,6 +913,7 @@ function bogfor($lager, $nulstil_ej_optalt, $dato, $bogfor, $godkend_regdif)
 													}else list($a,$b)=explode(".",$id);
 						*/
 						$qtxt = "update regulering set bogfort = '1' where bogfort = '0' and vare_id = '$vare_id[$v]' and variant_id='$variant_id[$v]' and lager='" . (int)$lager . "'"; # 20261203
+						$qtxt .= " and id in ($reg_row_ids)"; # 20261219
 						db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 						#							} else {
 					}
@@ -1048,7 +1061,7 @@ function bogfor($lager, $nulstil_ej_optalt, $dato, $bogfor, $godkend_regdif)
 	$reg_variant_id = array();
 	$reg_diff = array();
 	$reguleres = array();
-	$qtxt = "select * from regulering where bogfort='0' and variant_id > '0' and lager='$lager' order by variant_id,id";
+	$qtxt = "select * from regulering where bogfort='0' and variant_id > '0' and lager='$lager' and id in ($reg_row_ids) order by variant_id,id"; # 20261219
 	$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($q)) {
 		if (!in_array($r['variant_id'], $reg_variant_id)) {
@@ -1077,7 +1090,7 @@ function bogfor($lager, $nulstil_ej_optalt, $dato, $bogfor, $godkend_regdif)
 				if ($bogfor > 1) {
 					$qtxt = "update variant_varer set variant_beholdning = '$ny_beholdning[$id]' where id = $reg_variant_id[$x]";
 					db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-					$qtxt = "update regulering set bogfort = '1' where bogfort = '0' and variant_id = '$id' and lager='$lager'";
+					$qtxt = "update regulering set bogfort = '1' where bogfort = '0' and variant_id = '$id' and lager='$lager' and id in ($reg_row_ids)"; # 20261219
 					db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 				}
 			}
@@ -1256,6 +1269,38 @@ function lock_counted_items($reg_vare_id, $nulstil_ej_optalt)
 		$qtxt = "select id from varer where id in (" . implode(',', $ids) . ") order by id for update";
 	}
 	db_select($qtxt, __FILE__ . " linje " . __LINE__);
+}
+
+/**
+ * Locks the counts the final posting was worked out from and checks they are still as it read them.
+ *
+ * bogfor() reads the unposted counts before it locks the items, and the lock can wait for another stock writer.
+ * Meanwhile the count may be posted by another Bogfør, a count may be deleted (the red X, Nulstil) or changed.
+ * Posting then would post the same count twice or a figure that is no longer counted, so the posting stops.
+ * A count added meanwhile is not among them and is left unposted.
+ *
+ * @param array<int, array<string, mixed>> $reg_rows The regulering rows bogfor() read, by id
+ * @param int $lager The warehouse they were read for
+ * @return bool True when every row is still there, unposted and with the same figures
+ */
+function counted_rows_unchanged($reg_rows, $lager)
+{
+	if (!$reg_rows) {
+		return true;
+	}
+	$found = 0;
+	# A row posted or deleted meanwhile is not returned (bogfort is a bool, PostgreSQL returns it as 't'/'f')
+	$qtxt = "select id, vare_id, variant_id, optalt, beholdning from regulering where bogfort = '0' and lager = '" . (int)$lager . "' and id in (" . implode(',', array_keys($reg_rows)) . ") order by id for update";
+	$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+	while ($r = db_fetch_array($q)) {
+		$read = $reg_rows[(int)$r['id']];
+		if ((int)$r['vare_id'] != (int)$read['vare_id'] || (int)$r['variant_id'] != (int)$read['variant_id']
+			|| (float)$r['optalt'] != (float)$read['optalt'] || (float)$r['beholdning'] != (float)$read['beholdning']) {
+			return false;
+		}
+		$found++;
+	}
+	return $found == count($reg_rows);
 }
 
 /**

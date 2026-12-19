@@ -15,6 +15,7 @@
 //
 // History:
 // 20261219 CL/MMR Created (SST-1169).
+// 20261219 CL/MMR Codex round 1: a count entered while the posting waits stays unposted; a count posted, deleted or changed meanwhile stops the posting.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -177,6 +178,52 @@ final class StockCountPostingLockTest extends CharacterizationTestCase
         $this->assertSame('5.000', self::one('SELECT beholdning FROM varer WHERE id = $1', [$this->itemId])['beholdning'], 'the item card');
         $this->assertSame('1', self::one("SELECT count(*) AS n FROM regulering WHERE vare_id = $1 AND bogfort = '1'", [$this->itemId])['n'], 'one posted count');
         $this->assertSame('0', self::one("SELECT count(*) AS n FROM regulering WHERE vare_id = $1 AND bogfort = '0'", [$this->itemId])['n'], 'nothing left to post');
+    }
+
+    public function test_a_count_entered_while_the_posting_waits_stays_unposted(): void
+    {
+        // Another count of 2 is entered (lager/optalling.php inserts it unposted) by the transaction the posting waits for
+        $post = $this->postDuring(sprintf('bogfor=2&lager=1&dato=%s', self::DATO), [
+            ["INSERT INTO regulering (vare_id, variant_id, optalt, beholdning, bogfort, tidspkt, lager) VALUES ($1, 0, 2, 6, '0', '20261219110000', 1)", [$this->itemId]],
+        ]);
+
+        $this->assertTrue($post['waited']);
+        $this->assertSame('', $post['otherError']);
+        $this->assertStringContainsString('Lagerregulering udført', $post['html'], 'the count it was worked out from is posted');
+        $this->assertSame([1 => 5.0], $this->stockByWarehouse(), 'the count of 5, not the late 2');
+        $this->assertSame('5.000', self::one('SELECT beholdning FROM varer WHERE id = $1', [$this->itemId])['beholdning']);
+        $this->assertSame(
+            [['optalt' => '5.000', 'bogfort' => 't'], ['optalt' => '2.000', 'bogfort' => 'f']],
+            self::rows('SELECT optalt, bogfort FROM regulering WHERE vare_id = $1 ORDER BY id', [$this->itemId]),
+            'the late count is left for the next posting'
+        );
+    }
+
+    /** @return array<string, array{0: string}> */
+    public static function countGoneWhileWaiting(): array
+    {
+        return [
+            'posted by another Bogfør' => ["UPDATE regulering SET bogfort = '1' WHERE vare_id = $1"],
+            'deleted (the red X)' => ['DELETE FROM regulering WHERE vare_id = $1'],
+            'counted again' => ['UPDATE regulering SET optalt = 4 WHERE vare_id = $1'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('countGoneWhileWaiting')]
+    public function test_a_count_changed_while_the_posting_waits_posts_nothing(string $change): void
+    {
+        $before = self::rows('SELECT optalt, bogfort FROM regulering WHERE vare_id = $1 ORDER BY id', [$this->itemId]);
+        $post = $this->postDuring(sprintf('bogfor=2&lager=1&dato=%s', self::DATO), [[$change, [$this->itemId]]]);
+        $after = self::rows('SELECT optalt, bogfort FROM regulering WHERE vare_id = $1 ORDER BY id', [$this->itemId]);
+
+        $this->assertTrue($post['waited']);
+        $this->assertSame('', $post['otherError']);
+        $this->assertStringContainsString('Optællingen blev ændret, mens den blev bogført', $post['html']);
+        $this->assertStringNotContainsString('Lagerregulering udført', $post['html']);
+        $this->assertSame([1 => 6.0], $this->stockByWarehouse(), 'nothing is posted');
+        $this->assertSame([1 => 6.0], $this->batchRestByWarehouse());
+        $this->assertSame('0', self::one('SELECT count(*) AS n FROM batch_salg WHERE vare_id = $1', [$this->itemId])['n']);
+        $this->assertNotSame($before, $after, 'the other transaction changed the count');
     }
 
     public function test_the_preview_does_not_lock_the_item(): void
