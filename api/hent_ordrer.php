@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ------------- api/hent_ordrer.php ---------- ver 5.1.1----2026.11.13-------
+// ------------- api/hent_ordrer.php ---------- ver 5.1.1----2026.12.19-------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -29,6 +29,11 @@
 // 20260911 Sawaneh Blank the literal "dummyvalue" sent for empty address fields (JOB-115)
 // 20260916 SS Declared $permission_key (roles & permissions, phase 3)
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261219 CL/MMR SST-1197 Invoicing straight after the import (shop_fakt=1) no longer stops with PHP errors: the log line goes to the open log file, and levering() gets the arguments it needs.
+//                 A refused invoice is rolled back, and the other orders in the call are still fetched.
+//                 The payment row is the one bogfor() writes; the second row written here after it is gone.
+//                 The order total is the sum of the lines: the total in the order file's first line no longer starts the sum, so the amount paid is not counted twice.
+//                 An order whose customer has no phone number (or one that is not a number) is imported instead of stopping.
 @session_start();
 $s_id=session_id();
 $permission_key = 'any';
@@ -99,11 +104,14 @@ for ($x=0;$x<count($ordreliste);$x++){
 	$fp=fopen("../temp/$db/shop.log","a");
 	$ordre_id[$x]=overfoer_data($shopurl,$ordreliste[$x]);
 	if ($shop_fakt && $ordre_id[$x]) {
-	fwrite($fp2,"overfører $ordre_id[$x]\n");
-	fclose($fp);
-	transaktion('begin');
-		fakturer_ordre($ordre_id[$x]);
-	transaktion('commit');
+		fwrite($fp,"overfører $ordre_id[$x]\n");
+		fclose($fp);
+		transaktion('begin');
+		if (fakturer_ordre($ordre_id[$x])) {
+			transaktion('commit');
+		} else {
+			transaktion('rollback');
+		}
 	}
 	if ($ordre_id[$x]) {
 		#echo "OID ".$ordre_id[$x]."<br>";
@@ -168,7 +176,7 @@ function overfoer_data($shopurl,$shop_ordre_id){
 		if ($encoding!='UTF-8') $linje=mb_convert_encoding($linje, 'UTF-8', 'ISO-8859-1');
 		$linje=db_escape_string($linje);
 		if ($x==0) {
-			list($date,$ordre_fornavn,$ordre_efternavn,$ordre_email,$ordresum,$forsendelse,$vaegt,$valuta,$betaling,$korttype)=explode(chr(9),$linje);
+			list($date,$ordre_fornavn,$ordre_efternavn,$ordre_email,$shop_ordresum,$forsendelse,$vaegt,$valuta,$betaling,$korttype)=explode(chr(9),$linje);
 		} elseif ($x==1) {
 			list($shop_konto_id,$firmanavn,$fornavn,$efternavn,$adresse,$postnr,$bynavn,$land,$tlf,$cvrnr,$email)=explode(chr(9),$linje);
 			} elseif ($x==2) {
@@ -201,7 +209,8 @@ function overfoer_data($shopurl,$shop_ordre_id){
 	if (!$email) $email=$ordre_email;
 	if (!$firmanavn) $firmanavn=$fornavn." ".$efternavn;
 	$tlf=str_replace(" ","",$tlf);
-	$num_tlf=str_replace("+","",$tlf)*1;
+	$num_tlf=str_replace("+","",$tlf);
+	$num_tlf=(is_numeric($num_tlf))?$num_tlf*1:0;
 	$valuta='DKK';
 	$valutakurs='100';
 	$lev_firmanavn=trim($lev_firmanavn);
@@ -415,17 +424,17 @@ function fakturer_ordre($saldi_id){
 	$shop_id=$r['shop_id'];
 	$r=db_fetch_array(db_select("select * from ordrer where id = '$saldi_id'",__FILE__ . " linje " . __LINE__));
 	$betalt=$r['sum']+$r['moms'];
-	$korttype=$r['felt_1'];
 	$qtxt="update ordrer set levdate=ordredate,fakturadate=ordredate,betalingsbet='Kreditkort',betalingsdage='0',ref='Internet',";
 	$qtxt.="kundeordnr='$shop_id',felt_2='$betalt' where id='$saldi_id'";
 	db_modify($qtxt,__FILE__ . " linje " . __LINE__);	
 	$qtxt="update ordrelinjer set leveres = antal where ordre_id='$saldi_id'";
 	db_modify($qtxt,__FILE__ . " linje " . __LINE__);	
-	$svar=levering($saldi_id,'on');
+	$svar=levering($saldi_id,'on',NULL,'on');
 	if ($svar=='OK') $svar=bogfor($saldi_id,'on');
-	db_modify("insert into pos_betalinger(ordre_id,betalingstype,amount) values ('$saldi_id','$korttype','$betalt')",__FILE__ . " linje " . __LINE__);
-	if ($svar=='OK') return("$saldi_id"); 
-	else print "<body onload=\"javascript:alert('$svar');window.close();\">";
+	// bogfor() writes the payment row itself (an order with a card type in felt_1 and a till in felt_5 is posted as a till sale),
+	// as api/rest_api.php relies on; a second row here would count the payment twice.
+	if ($svar=='OK') return("$saldi_id");
+	print "<body onload=\"javascript:alert('$svar');window.close();\">";
 }
 #include_once('includes/bottom.php'); 
 #print "</body></html>"
