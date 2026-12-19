@@ -3703,10 +3703,12 @@ function find_pris($varenr)
 		$special_to_date = $r['special_to_date'];
 		$special_from_time = $r['special_from_time'];
 		$special_to_time = $r['special_to_time'];
-		if ($special_from_date < $dd && $special_from_time != '00:00:00')
+		if ($special_from_date < $dd && $special_from_time != '00:00:00') {
 			$special_from_time = '00:00:00'; #20160909
-		if ($special_to_date > $dd && $special_to_time == '00:00:00')
+		}
+		if ($special_to_date > $dd && $special_to_time == '00:00:00') {
 			$special_to_time = '23:59:59'; #20160909
+		}
 		$ugedag = date('N');
 		$uxtid = date("U");
 		$tidspkt = date("H:i:s");
@@ -3740,8 +3742,9 @@ function find_pris($varenr)
 				$qtxt = "select box2 from  grupper where art = '$art' and kodenr='$kodenr'";
 				$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 				$varemomssats = $r['box2'];
-				if ($momssats < $varemomssats)
+				if ($momssats < $varemomssats) {
 					$varemomssats = $momssats;
+				}
 				$pris += $pris / 100 * $varemomssats;
 				#			}
 			}
