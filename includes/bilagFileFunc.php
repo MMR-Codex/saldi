@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/bilagFileFunc.php --- ver 5.1.1 --- 2026-12-11 ---
+// --- includes/bilagFileFunc.php --- ver 5.1.1 --- 2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -38,6 +38,7 @@
 //                 bilagPoolTempCopy() also removes links in temp/<db>/pulje, dangling ones included, as rm * did.
 //                 bilagPoolTempCopy() clears every entry there, hidden names included, and copies only when the copy's own name is then free (no link, folder or file left) and the folder is not a link.
 //                 A temp folder that cannot be written is left as it is and gets no copy (no unlink warning).
+// 20261219 CL/MMR SST-1130 A stored attachment's name carries a tag of its original name (bilagStoredName()), and bilagStoredFile() finds exactly the file stored for a name: by tag, else the old single file <prefix><id> for the entry's first name, else an untagged file from 13/2 when the match is certain.
 
 /**
  * A voucher file name as a folder holds it: a bare name, never a path.
@@ -422,4 +423,71 @@ function bilagPoolTempCopy($poolDir, $tempDir, $name) {
 	$target = "$tempDir/" . basename($source);
 	if (is_link($target) || file_exists($target)) return false;
 	return copy($source, $target);
+}
+
+/**
+ * The name an attachment is stored under in the voucher folder: <prefix><id>_<time>_<n>_<tag>, where the tag is the
+ * first 16 hex digits of sha1(original name), so the shown name leads to exactly this file (SST-1130). Files stored
+ * from 13/2 until this change have no tag (<prefix><id>_<time>_<n>), and older ones are named <prefix><id>.
+ *
+ * @param string $prefix "bilag_" (kassekladde, ordrer) or "doc_" (historik).
+ * @param int $id The entry's id (kassekladde, ordrer or historik).
+ * @param string $originalName The name the entry's dokument lists.
+ * @return string The stored name.
+ */
+function bilagStoredName($prefix, $id, $originalName) {
+	return $prefix . (int) $id . '_' . time() . '_' . rand(1000, 9999) . '_' . substr(sha1((string) $originalName), 0, 16);
+}
+
+/**
+ * The stored file that belongs to one of an entry's attachment names (SST-1130).
+ *
+ * In this order: the newest file tagged with the name (bilagStoredName()); the old single file <prefix><id>, which
+ * belongs to the entry's first name (it was the only file before 13/2); an untagged file from 13/2 on, matched to the
+ * names that have neither, in the order they were added, but only when that match is certain (one name and one file,
+ * or as many files as names with a different second each). Anything else is not guessed.
+ *
+ * @param string $folder The entry's voucher folder, e.g. "../documents/<db>/dokumenter/debitor_<konto id>".
+ * @param string $prefix "bilag_" (kassekladde, ordrer) or "doc_" (historik).
+ * @param int $id The entry's id.
+ * @param string[] $names The entry's names as its dokument lists them (split on |), in order.
+ * @param string $name The name to find.
+ * @return string The file's path, or '' when it is not there or cannot be told apart.
+ */
+function bilagStoredFile($folder, $prefix, $id, array $names, $name) {
+	$name = (string) $name;
+	$names = array_values(array_filter(array_map('strval', $names), function ($n) {
+		return trim($n) !== '';
+	}));
+	if (trim($name) === '' || !in_array($name, $names, true) || !is_dir($folder)) return '';
+	$stem = $prefix . (int) $id;
+	$tagged = array();
+	$untagged = array();
+	foreach (scandir($folder) ?: array() as $entry) {
+		if (!preg_match('/^' . preg_quote($stem, '/') . '_(\d+)_(\d+)(?:_([0-9a-f]{16}))?$/', $entry, $m)) continue;
+		if (bilagFileInFolder($folder, $entry) === '') continue;
+		if (isset($m[3])) $tagged[$m[3]][] = array((int) $m[1], (int) $m[2], $entry);
+		else $untagged[] = array((int) $m[1], (int) $m[2], $entry);
+	}
+	$tag = substr(sha1($name), 0, 16);
+	if (isset($tagged[$tag])) {
+		rsort($tagged[$tag]);
+		return bilagFileInFolder($folder, $tagged[$tag][0][2]);
+	}
+	$legacy = bilagFileInFolder($folder, $stem);
+	if ($legacy !== '' && $name === $names[0]) return $legacy;
+	// The names still without a file, in the order they were added; the old single file has the first name.
+	$open = array();
+	foreach ($names as $i => $n) {
+		if (($legacy !== '' && $i === 0) || isset($tagged[substr(sha1($n), 0, 16)]) || in_array($n, $open, true)) continue;
+		$open[] = $n;
+	}
+	$position = array_search($name, $open, true);
+	if ($position === false || count($untagged) !== count($open)) return '';
+	sort($untagged);
+	$seconds = array_map(function ($file) {
+		return $file[0];
+	}, $untagged);
+	if (count($untagged) > 1 && count(array_unique($seconds)) !== count($untagged)) return '';
+	return bilagFileInFolder($folder, $untagged[$position][2]);
 }

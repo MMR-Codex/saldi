@@ -1,5 +1,5 @@
 <?php
-// --- includes/vis_bilag.php --- ver 5.1.1 --- 2026-12-10 ---
+// --- includes/vis_bilag.php --- ver 5.1.1 --- 2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -26,6 +26,7 @@
 // 20261210 CL/MMR SST-1080 The attachment list encodes each file name in its open and Delete links and escapes the shown name, so a name with " or other special characters opens the file; header names this file.
 //                 The list and Delete use the stored name exactly (no trim; trim only spots an empty entry), and Delete keeps the other names as stored.
 //                 Delete all removes only this entry's stored files (doc_<id> / bilag_<id> or that name followed by _), not those of an entry whose id starts the same (9015 and 90150).
+// 20261219 CL/MMR SST-1130 An uploaded file is stored under a name tagged with its original name (bilagStoredName()), so includes/bilag.php finds exactly that file again.
 @session_start();
 $s_id=session_id();
 $css="../css/standard.css";
@@ -36,6 +37,7 @@ $visKilde = isset($_GET['kilde']) ? (string) $_GET['kilde'] : '';
 $permission_key = ($visKilde === 'kassekladde') ? 'finans.kassekladde' : (($visKilde === 'ordrer') ? 'debitor.ordre|kreditor.ordre' : 'debitor.konti|kreditor.konti');
 include("../includes/online.php");
 include("../includes/std_func.php");
+require_once(__DIR__ . "/bilagFileFunc.php");
 
 print "<center><middle>";
 
@@ -110,15 +112,8 @@ if (isset($_FILES['uploadedfile']) && isset($_FILES['uploadedfile']['name'][0]) 
         $tmp = "../temp/".$db."/".$filnavn;
         
         if(move_uploaded_file($_FILES['uploadedfile']['tmp_name'][$i], "$tmp")) {
-            // Create unique filename with timestamp
-            $timestamp = time();
-            $random = rand(1000, 9999);
-            
-            if ($kilde == "kassekladde" || $kilde == "ordrer") {
-                $bilagfilnavn = "bilag_" . $bilag_id . "_" . $timestamp . "_" . $random;
-            } else {
-                $bilagfilnavn = "doc_" . $bilag_id . "_" . $timestamp . "_" . $random;
-            }
+            // A unique name per file, tagged with the name the entry lists, so includes/bilag.php finds exactly this file (SST-1130).
+            $bilagfilnavn = bilagStoredName(($kilde == "kassekladde" || $kilde == "ordrer") ? 'bilag_' : 'doc_', $bilag_id, $filnavn);
             
             // copy to permanent storage
             $fra = $tmp;

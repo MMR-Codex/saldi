@@ -18,13 +18,35 @@ namespace BilagFileHandlingFixture {
 		public static string $box6 = 'on';
 		/** @var array<int, string[]> The command lists handed to ncftpRun(); no FTP server is contacted. */
 		public static array $ftp = array();
+		/** The entry's dokument (its attachment names, split on |) that «select dokument» returns (SST-1130). */
+		public static string $dokument = '';
 	}
 
 	// Shell calls are recorded, never run.
-	function system($command, &$code = null) { State::$shell[] = (string) $command; $code = 0; return ''; }
-	function exec($command, &$output = null, &$code = null) { State::$shell[] = (string) $command; $output = array(); $code = 0; return ''; }
-	function shell_exec($command) { State::$shell[] = (string) $command; return ''; }
-	function passthru($command, &$code = null) { State::$shell[] = (string) $command; $code = 0; return null; }
+	function system($command, &$code = null)
+	{
+		State::$shell[] = (string) $command;
+		$code = 0;
+		return '';
+	}
+	function exec($command, &$output = null, &$code = null)
+	{
+		State::$shell[] = (string) $command;
+		$output = array();
+		$code = 0;
+		return '';
+	}
+	function shell_exec($command)
+	{
+		State::$shell[] = (string) $command;
+		return '';
+	}
+	function passthru($command, &$code = null)
+	{
+		State::$shell[] = (string) $command;
+		$code = 0;
+		return null;
+	}
 	// Image tools are recorded, never run.
 	// External FTP: the commands are recorded and the file a «get» asks for is written into the work folder.
 	function ncftpRun($host, $user, $pass, $commands, $workDir, $logFile, $appendLog = false)
@@ -44,7 +66,7 @@ namespace BilagFileHandlingFixture {
 		}
 		if (strpos((string) $sql, 'max(bilag)') !== false) return array('bilag' => 0);
 		if (strpos((string) $sql, 'select bogfort') !== false) return array('bogfort' => '-');
-		if (strpos((string) $sql, 'select dokument') !== false) return array('dokument' => '');
+		if (strpos((string) $sql, 'select dokument') !== false) return array('dokument' => State::$dokument);
 		if (strpos((string) $sql, 'select id from kassekladde') !== false) {
 			// Row 3 is found only by a lookup with the voucher number, timestamp and journal of the last insert.
 			$inserts = preg_grep('/^insert into kassekladde \\(bilag,beskrivelse,kladde_id\\)/', State::$writes);
@@ -54,7 +76,11 @@ namespace BilagFileHandlingFixture {
 		}
 		return array('bilag' => 0, 'transdate' => '2026-12-04', 'beskrivelse' => '', 'd_type' => 'F', 'debet' => 0, 'k_type' => 'F', 'kredit' => 0, 'faktura' => '', 'amount' => 0, 'kladde_id' => 9);
 	}
-	function db_modify($sql, $where) { State::$writes[] = (string) $sql; return true; }
+	function db_modify($sql, $where)
+	{
+		State::$writes[] = (string) $sql;
+		return true;
+	}
 	function db_escape_string($value) { return str_replace("'", "''", (string) $value); }
 	function findtekst($key, $language) { return 'tekst ' . $key; }
 	function dkdato($date) { return (string) $date; }
@@ -132,6 +158,9 @@ namespace {
 	 *                 The temp copy also clears hidden names and is not written when its name cannot be cleared or the folder is a link (SST-1080).
 	 *                 A read-only temp folder: no copy, nothing changed, no PHP warning (checked with a scoped handler, no @) (SST-1080).
 	 * 20261214 CL/MMR The read-only temp folder part runs only where chmod 0555 makes the folder unwritable; root in the CI container still writes there (SST-1080).
+ * 20261219 CL/MMR vis_bilag copies each of the entry's names from the file stored for that name (tagged, old doc_<id>, or a certain match of an untagged file), also with temp emptied or holding another entry's file;
+ *                 a name without a file loses its temp copy and is named in a message (SST-1130).
+ *                 The one-line stubs with several statements are split, one statement per line (php-statements guardrail from master).
 	 */
 	final class bilagFileHandling extends TestCase
 	{
@@ -158,6 +187,7 @@ namespace {
 		{
 			State::$shell = State::$writes = State::$ftp = array();
 			State::$box6 = 'on';
+			State::$dokument = '';
 			$this->root = sys_get_temp_dir() . '/bilagFileHandling_' . bin2hex(random_bytes(4));
 			foreach (array('includes', 'documents/' . self::DB . '/pulje', 'documents/naboregnskab/pulje', 'temp/' . self::DB, 'outside') as $dir) {
 				mkdir($this->root . '/' . $dir, 0777, true);
@@ -540,11 +570,147 @@ namespace {
 		{
 			mkdir($this->root . '/documents/' . self::DB . '/dokumenter/debitor_5', 0777, true);
 			file_put_contents($this->root . '/documents/' . self::DB . '/dokumenter/debitor_5/doc_7', '%PDF-1.4');
+			State::$dokument = "kunde's faktura.pdf";
 			$this->runPage(function () {
 				\BilagFileHandlingFixture\vis_bilag(5, 'historik', 7, '', "kunde's faktura.pdf", 'documents');
 			});
 			$this->assertNoShell();
 			$this->assertFileExists($this->root . '/temp/' . self::DB . "/kunde's faktura.pdf");
+		}
+
+		/** The folder a Historik entry of customer $konto keeps its files in. */
+		private function docFolder(int $konto): string
+		{
+			$folder = $this->root . '/documents/' . self::DB . '/dokumenter/debitor_' . $konto;
+			if (!is_dir($folder)) mkdir($folder, 0777, true);
+			return $folder;
+		}
+
+		private function tempFile(string $name): string
+		{
+			return $this->root . '/temp/' . self::DB . '/' . $name;
+		}
+
+		private function showHistorik(int $konto, int $id, string $filnavn): string
+		{
+			return $this->runPage(function () use ($konto, $id, $filnavn) {
+				\BilagFileHandlingFixture\vis_bilag($konto, 'historik', $id, '', $filnavn, 'documents');
+			});
+		}
+
+		/** SST-1130: the stored name is <prefix><id>_<time>_<n>_<16 hex of sha1(original name)>. */
+		public function testTheStoredNameCarriesATagOfTheOriginalName(): void
+		{
+			$this->assertTrue(function_exists('bilagStoredName'), 'includes/bilagFileFunc.php defines bilagStoredName()');
+			$this->assertMatchesRegularExpression('/^doc_7_\d+_\d{4}_' . substr(sha1('test.pdf'), 0, 16) . '$/', bilagStoredName('doc_', 7, 'test.pdf'));
+			$this->assertMatchesRegularExpression('/^bilag_3_\d+_\d{4}_[0-9a-f]{16}$/', bilagStoredName('bilag_', 3, 'x.pdf'));
+		}
+
+		/** SST-1130: a file uploaded on a Historik entry opens again after temp has been emptied. */
+		public function testAnUploadedFileOpensAfterTempWasEmptied(): void
+		{
+			file_put_contents($this->tempFile('test.pdf'), '%PDF-1.4 A');
+			$_POST = array('csrf_token' => 'synthetic-token');
+			$this->runPage(function () {
+				\BilagFileHandlingFixture\upload_bilag(5, 'historik', 7, '', '', 'test.pdf', '', 'documents', bilagPostedFields($_POST));
+			});
+			$stored = array_values(array_diff(scandir($this->docFolder(5)), array('.', '..')));
+			$this->assertCount(1, $stored);
+			$this->assertMatchesRegularExpression('/^doc_7_\d+_\d{4}_' . substr(sha1('test.pdf'), 0, 16) . '$/', $stored[0]);
+			$this->assertStringContainsString("dokument='test.pdf' where id = '7'", (string) end(State::$writes));
+			unlink($this->tempFile('test.pdf'));
+			State::$dokument = 'test.pdf';
+			$this->showHistorik(5, 7, 'test.pdf');
+			$this->assertSame('%PDF-1.4 A', file_get_contents($this->tempFile('test.pdf')));
+		}
+
+		/** SST-1130: two entries each with a file named test.pdf show their own file, whatever temp holds. */
+		public function testTwoEntriesWithTheSameFileNameEachShowTheirOwn(): void
+		{
+			file_put_contents($this->docFolder(5) . '/doc_7_1766140000_1111_' . substr(sha1('test.pdf'), 0, 16), '%PDF-1.4 A');
+			file_put_contents($this->docFolder(6) . '/doc_8_1766140100_2222_' . substr(sha1('test.pdf'), 0, 16), '%PDF-1.4 B');
+			file_put_contents($this->tempFile('test.pdf'), '%PDF-1.4 B');
+			State::$dokument = 'test.pdf';
+			$this->showHistorik(5, 7, 'test.pdf');
+			$this->assertSame('%PDF-1.4 A', file_get_contents($this->tempFile('test.pdf')));
+			$this->showHistorik(6, 8, 'test.pdf');
+			$this->assertSame('%PDF-1.4 B', file_get_contents($this->tempFile('test.pdf')));
+		}
+
+		/** @return array<string, array{string}> */
+		public static function oldAndNewOnOneEntry(): array
+		{
+			return array('CRM link with every name' => array('legacy.pdf|test.pdf'), 'direct address with the new name' => array('test.pdf'));
+		}
+
+		/**
+		 * SST-1130: an entry with an old file (doc_<id>, its first name) and a new one: each name gets its own file, also
+		 * when temp was emptied, and the new name never gets the old file.
+		 */
+		#[DataProvider('oldAndNewOnOneEntry')]
+		public function testAnEntryWithAnOldAndANewFileShowsEachItsOwn(string $filnavn): void
+		{
+			file_put_contents($this->docFolder(5) . '/doc_7', '%PDF-1.4 C');
+			file_put_contents($this->docFolder(5) . '/doc_7_1766140000_1111_' . substr(sha1('test.pdf'), 0, 16), '%PDF-1.4 A');
+			State::$dokument = 'legacy.pdf|test.pdf';
+			$output = $this->showHistorik(5, 7, $filnavn);
+			$this->assertSame('%PDF-1.4 C', file_get_contents($this->tempFile('legacy.pdf')));
+			$this->assertSame('%PDF-1.4 A', file_get_contents($this->tempFile('test.pdf')));
+			$this->assertStringNotContainsString('findes ikke', $output);
+		}
+
+		/** @return array<string, array{array<string, string>, string, array<string, string|null>}> */
+		public static function untaggedFiles(): array
+		{
+			return array(
+				'one name, one file' => array(array('doc_7_1760000000_1234' => 'A'), 'scan.pdf', array('scan.pdf' => 'A')),
+				'two names, files in two seconds' => array(array('doc_7_1760000005_9999' => 'B', 'doc_7_1760000000_1234' => 'A'), 'a.pdf|b.pdf', array('a.pdf' => 'A', 'b.pdf' => 'B')),
+				'two names, files in the same second' => array(array('doc_7_1760000000_1234' => 'A', 'doc_7_1760000000_5678' => 'B'), 'a.pdf|b.pdf', array('a.pdf' => null, 'b.pdf' => null)),
+				'old file, then an untagged one' => array(array('doc_7' => 'C', 'doc_7_1760000000_1234' => 'A'), 'legacy.pdf|test.pdf', array('legacy.pdf' => 'C', 'test.pdf' => 'A')),
+				'two names, one file' => array(array('doc_7_1760000000_1234' => 'A'), 'a.pdf|b.pdf', array('a.pdf' => null, 'b.pdf' => null)),
+			);
+		}
+
+		/**
+		 * SST-1130: files stored from 13/2 until the tag (doc_<id>_<time>_<n>) are matched to the entry's names only when
+		 * the match is certain; otherwise the name is reported and no file is guessed.
+		 *
+		 * @param array<string, string> $files Stored files and their content.
+		 * @param array<string, string|null> $expected Temp copy per name (null = no copy, named in the message).
+		 */
+		#[DataProvider('untaggedFiles')]
+		public function testUntaggedFilesAreMatchedOnlyWhenCertain(array $files, string $dokument, array $expected): void
+		{
+			foreach ($files as $file => $content) file_put_contents($this->docFolder(5) . '/' . $file, $content);
+			State::$dokument = $dokument;
+			$output = $this->showHistorik(5, 7, $dokument);
+			foreach ($expected as $name => $content) {
+				if ($content === null) {
+					$this->assertFileDoesNotExist($this->tempFile($name));
+					$this->assertStringContainsString($name, $output);
+				} else {
+					$this->assertSame($content, file_get_contents($this->tempFile($name)));
+				}
+			}
+		}
+
+		/** SST-1130: a name whose stored file is gone removes the stale temp copy (another entry's file) and says so. */
+		public function testAMissingFileRemovesTheStaleTempCopyAndSaysSo(): void
+		{
+			$this->docFolder(5);
+			file_put_contents($this->tempFile('gone.pdf'), '%PDF-1.4 another entry');
+			State::$dokument = 'gone.pdf';
+			$output = $this->showHistorik(5, 7, 'gone.pdf');
+			$this->assertFileDoesNotExist($this->tempFile('gone.pdf'));
+			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: gone.pdf', $output);
+		}
+
+		/** SST-1130: the frame's own upload stores the file under the tagged name too. */
+		public function testTheFrameUploadStoresATaggedName(): void
+		{
+			$source = (string) file_get_contents(__DIR__ . '/../../includes/vis_bilag.php');
+			$this->assertStringContainsString("bilagStoredName((\$kilde == \"kassekladde\" || \$kilde == \"ordrer\") ? 'bilag_' : 'doc_', \$bilag_id, \$filnavn)", $source);
+			$this->assertStringContainsString('require_once(__DIR__ . "/bilagFileFunc.php");', $source);
 		}
 
 		/** @return array<string, array{string, string}> */
@@ -566,6 +732,7 @@ namespace {
 			State::$box6 = $box6;
 			mkdir($this->root . '/documents/' . self::DB . '/dokumenter/debitor_5', 0777, true);
 			file_put_contents($this->root . '/documents/' . self::DB . '/dokumenter/debitor_5/doc_7', '%PDF-1.4');
+			State::$dokument = $filnavn;
 			$output = $this->runPage(function () use ($filnavn) {
 				\BilagFileHandlingFixture\vis_bilag(5, 'historik', 7, '', $filnavn, 'documents');
 			});

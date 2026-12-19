@@ -1,5 +1,5 @@
 <?php
-// --- includes/bilag.php --- ver 5.1.1 --- 2026-12-11 ---
+// --- includes/bilag.php --- ver 5.1.1 --- 2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -52,6 +52,9 @@
 //                 Indsæt removes only the inserted file's own .desc (bilagPoolOwnDesc()), not another .desc whose name starts the same way.
 // 20261210 CL/MMR SST-1080 vis_bilag keeps the voucher's own name for the copy in temp (also with ", $ or `), now that external FTP is fetched without a shell (SST-1052); the name in the frame's address is URL-encoded.
 // 20261211 CL/MMR SST-1080 A pool request for another kilde than the cash journal is refused (bilagPoolRefused(), 403) before anything changes; the pool's cash-journal key no longer reaches orders or Historik.
+// 20261219 CL/MMR SST-1130 upload_bilag() stores a file under a name tagged with its original name (bilagStoredName()).
+//                 vis_bilag() copies every file of the entry to temp from the file stored for that name (bilagStoredFile()), also when temp was emptied or holds another entry's file with the same name.
+//                 A name whose file cannot be found removes the old temp copy and shows a message, instead of a 404 or another file.
 @session_start();
 $s_id=session_id();
 $css="../css/standard.css";
@@ -293,10 +296,8 @@ function upload_bilag($kilde_id,$kilde,$bilag_id,$bilag,$fokus,$filnavn,$funktio
 					} 
 				}
 				
-				// Create unique filename with timestamp to allow multiple files
-				$timestamp = time();
-				$random = rand(1000, 9999);
-				$bilagfilnavn = "bilag_" . $bilag_id . "_" . $timestamp . "_" . $random;
+				// A unique name per file, tagged with the name the entry lists, so vis_bilag() finds exactly this file (SST-1130).
+				$bilagfilnavn = bilagStoredName('bilag_', $bilag_id, $puljefil ? $puljefil : $filnavn);
 				
 			} else {
 				$mappe='dokumenter';
@@ -306,10 +307,8 @@ function upload_bilag($kilde_id,$kilde,$bilag_id,$bilag,$fokus,$filnavn,$funktio
 				$undermappe="debitor_$kilde_id";
 				if (!file_exists("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe)) mkdir ("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe,0777);
 				
-				// Create unique filename with timestamp
-				$timestamp = time();
-				$random = rand(1000, 9999);
-				$bilagfilnavn = "doc_" . $bilag_id . "_" . $timestamp . "_" . $random;
+				// A unique name per file, tagged with the name the entry lists, so vis_bilag() finds exactly this file (SST-1130).
+				$bilagfilnavn = bilagStoredName('doc_', $bilag_id, $puljefil ? $puljefil : $filnavn);
 			}
 			
 			if ($puljefil) $fra="../".$nfs_mappe."/".$db."/pulje/".$puljefil;
@@ -415,25 +414,39 @@ function vis_bilag($kilde_id,$kilde,$bilag_id,$fokus,$filnavn,$nfs_mappe){
 	$filnavn = bilagFileName($filnavn);
 	
 	if (!isset($exec_path)) $exec_path="/usr/bin";
-	$r=db_fetch_array(db_select("select * from kassekladde where id='$bilag_id'",__FILE__ . " linje " . __LINE__));
 
-	
 	$bilagfilnavn="bilag_".$bilag_id;
 	$r=db_fetch_array(db_select("select * from grupper where art='bilag'",__FILE__ . " linje " . __LINE__));
 	if($box6=$r['box6']) {
 		if ($kilde=="kassekladde" || $kilde=="ordrer") {
 			$mappe='bilag';
 			($kilde=="kassekladde")?$undermappe="kladde_$kilde_id":$undermappe="ordrer";
-			$bilagfilnavn="bilag_".$bilag_id;
+			$prefix = 'bilag_';
 		} else {
 			$mappe='dokumenter';
 			$undermappe="debitor_$kilde_id";
-			$bilagfilnavn="doc_".$bilag_id;
+			$prefix = 'doc_';
 		}
 		$google_docs=$r['box7'];
-		$fra="../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe."/".$bilagfilnavn;
-		$til="../temp/".$db."/".$filnavn;
-		if ($filnavn !== '' && is_file($fra)) copy($fra, $til);
+		// Every file of the entry is copied to temp from the file stored for its own name (SST-1130): the frame
+		// (vis_bilag.php) links each name to temp/<db>/<name>, so an emptied temp or another entry's file with the same
+		// name there is replaced. A name whose file cannot be found loses its old temp copy and is named in a message.
+		$folder = "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe;
+		$entry = db_fetch_array(db_select("select dokument from $kilde where id='" . intval($bilag_id) . "'",__FILE__ . " linje " . __LINE__));
+		$names = explode('|', (string) ifset($entry, 'dokument', ''));
+		$missing = array();
+		foreach ($names as $name) {
+			$copyName = bilagFileName($name);
+			if ($copyName === '') continue;
+			$fra = bilagStoredFile($folder, $prefix, $bilag_id, $names, $name);
+			$til = "../temp/".$db."/".$copyName;
+			if ($fra !== '' && copy($fra, $til)) continue;
+			if (is_link($til) || is_file($til)) unlink($til);
+			$missing[] = $copyName;
+		}
+		if ($missing) {
+			print "<tr><td align=\"center\"><b>" . htmlspecialchars("Filen findes ikke i bilagsmappen: " . implode(', ', $missing), ENT_QUOTES) . "</b></td></tr>\n";
+		}
 	} else {
 		$box1=$r['box1'];
 		$box2=$r['box2'];
