@@ -8,7 +8,8 @@
 // the way the browser's GET does and includes the page with the fabricated session
 // CharacterizationEnv seeded in the `online` table. The page's HTML goes to stdout. A fatal error
 // ends the process with exit code 255 and its message on stderr (display_errors is off,
-// log_errors on), which CharacterizationTestCase::runChild() reports as a crash.
+// log_errors on), which CharacterizationTestCase::runChild() reports as a crash. Warnings,
+// notices and deprecations go to stderr too.
 //
 // argv: 1 = session id (must match the seeded online row)
 //       2 = the page, from the repository root: lager/lister/vareliste.php or
@@ -17,6 +18,7 @@
 //
 // History:
 // 20261219 CL/MMR SST-1182 Created for ItemListVatPriceColumnTest.
+// 20261219 CL/MMR SST-1182 (Codex r1) No blanket error handler: diagnostics go to stderr for the test to check.
 
 if ($argc < 4) {
     fwrite(STDERR, "usage: php run_item_list_page.php <session_id> <page> <query string>\n");
@@ -30,10 +32,12 @@ if (!in_array($chartestPage, ['lager/lister/vareliste.php', 'lager/lister/stykli
     exit(2);
 }
 
+// Every diagnostic goes to stderr, not stdout (display_errors off, log_errors on, as runChild()
+// starts the child), so the HTML stays clean and the test can read the page's warnings.
 error_reporting(E_ALL);
-set_error_handler(static function (): bool {
-    return true; // keep the legacy page's warnings off stdout; a fatal error does not come here
-});
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
+ini_set('error_log', '');
 
 $_SERVER['REQUEST_METHOD'] = 'GET';
 $_SERVER['REQUEST_URI'] = "/saldi/$chartestPage" . ($chartestQuery === '' ? '' : '?' . $chartestQuery);

@@ -38,7 +38,7 @@
 // 20260916 SS Declared $permission_key (roles & permissions, phase 3)
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261214 CL/SS MB-222 Vis udgået and the red row use item_is_closed() / item_closed_sql(): only '1' and the old 'on' are discontinued, as on the item card and at the POS.
-// 20261219 CL/MMR SST-1182 A new or reset setup shows the price incl. VAT when «Vis priser med moms på varekort» is on (it was the other way round), and a missing setting counts as off, as on the item card. The grid id is unchanged, and a stored setup keeps exactly the price columns it has.
+// 20261219 CL/MMR SST-1182 A new or reset setup shows the price incl. VAT when «Vis priser med moms på varekort» is on (it was the other way round), and a missing setting counts as off, as on the item card. The grid id is unchanged, and a stored column setup keeps exactly the price columns it has.
 @session_start();
 $s_id = session_id();
 
@@ -82,11 +82,11 @@ log_performance("Grid include loaded", $grid_start);
 // user's saved column setup and search are found again. Which price a new or reset setup shows
 // follows the setting as the item card reads it: «Vis priser med moms på varekort» on shows the
 // price incl. VAT, off or a missing setting shows the price excl. VAT. A stored setup keeps exactly
-// the price columns it has, so both are code-hidden while one is stored (grid_has_stored_setup()).
+// the price columns it has, so both are code-hidden while one is stored (grid_has_stored_column_setup()).
 $vatOnItemCard = get_settings_value("vatOnItemCard", "items", "on") == "on"
     ? true : false;
 $showPricesWithVat = (bool)get_settings_value("vatOnItemCard", "items", "");
-$priceSetupStored = grid_has_stored_setup("varelst$vatOnItemCard");
+$priceSetupStored = grid_has_stored_column_setup("varelst$vatOnItemCard");
 
 // Columnconfig
 
