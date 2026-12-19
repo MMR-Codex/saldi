@@ -4,6 +4,7 @@
 // 20261105 CL/LH Pins that opening the final posting link again, with nothing left to post, writes nothing and does not die with a TypeError.
 // 20261105 CL/LH Pins that zeroing an item with two lagerstatus rows for one variant and warehouse sets both to 0 and keeps their shelf locations.
 //                A variant's count ends on one row through both bogfor() and opdat_behold(), also with a second warehouse, and the import sets one row.
+// 20261219 CL/MMR SST-1169 The fake db_select() leaves out the posting's «for update», which sqlite does not know; lock_counted_items() is lifted with opdat_behold().
 
 namespace Saldi\Tests\StockCountRecount;
 
@@ -13,7 +14,8 @@ use PHPUnit\Framework\TestCase;
 
 function db_select($sql, $source = null) {
     $GLOBALS['stockCountSql'][] = $sql;
-    return $GLOBALS['stockCountDb']->query($sql);
+    // sqlite has no row locks; the posting's lock on the items (lock_counted_items()) is tested on PostgreSQL in StockCountPostingLockTest
+    return $GLOBALS['stockCountDb']->query(preg_replace('/\s+for update\s*$/i', '', $sql));
 }
 
 function db_fetch_array($statement) {

@@ -1,6 +1,6 @@
 <?php
 //
-// -- lager/optalling.php ------------------- ver 5.1.1 -- 2026-12-08 --
+// -- lager/optalling.php ------------------- ver 5.1.1 -- 2026-12-19 --
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -73,6 +73,7 @@
 // 20261208 CL/MMR SST-1068 The escaped item number in the count form, the red X links and the uncounted-list link use the page charset, so an item number with æøå is no longer emptied on a LATIN9 regnskab.
 // 20261208 CL/LH Merge of master into #1199: SST-1069's summed counts run on this branch's key per item and variant (variant 0 and NULL alike), its recount list and set_warehouse_stock(), which write the summed count on the warehouse's own row.
 //                vis_optalling() takes master's escaped item number and keeps this branch's NULL test, so an item numbered 0 is still looked up alone.
+// 20261219 CL/MMR SST-1169 The final posting locks the items it posts before it writes their stock, as a sale, a receipt and a stock move do, so posting a count while one of them runs on the same item no longer ends in a deadlock.
 
 /**
  * Injected by ../includes/connect.php (through includes/settings.php) and ../includes/online.php, included below:
@@ -810,6 +811,9 @@ function bogfor($lager, $nulstil_ej_optalt, $dato, $bogfor, $godkend_regdif)
 	print "<tr><td>Varenr</td><td>Beskrivelse</td><td align=\"center\">antal</td><td align=\"center\">kostpris</td><td align=\"center\">regulering</td></tr>";
 	$reguleret = 0;
 	transaktion('begin');
+	if ($bogfor > 1) {
+		lock_counted_items($reg_vare_id, $nulstil_ej_optalt);
+	}
 	$regulering = 0;
 	for ($x = 0; $x < count($gruppe); $x++) {
 		if ($x >= 1) {
@@ -1222,6 +1226,36 @@ function opdat_behold($reg_vare_id)
 		}
 		*/
 	}
+}
+
+/**
+ * Locks the items the final posting writes, before it writes anything, so the posting takes the locks in the order
+ * the other stock writers take them: the item first, then its lagerstatus rows and batches.
+ *
+ * lagerreguler() (includes/std_func.php), lager/modtagelse.php and a stock move lock the item before they write its
+ * lagerstatus row. The posting wrote lagerstatus and the batches first and the item last (opdat_behold()), so one of
+ * them on the same item at the same time could each wait for the other, and PostgreSQL aborted one of them as a deadlock.
+ * Now such a writer waits for the posting, or the posting waits for it and then reads the stock it committed.
+ * The items are locked in id order, so two postings never lock them in opposite orders.
+ * They are the items opdat_behold() goes through: the counted ones, or every item when the uncounted are set to 0.
+ *
+ * @param array<int, int|string> $reg_vare_id Ids of the counted items
+ * @param mixed $nulstil_ej_optalt Set when the posting sets every uncounted item to 0
+ * @return void
+ */
+function lock_counted_items($reg_vare_id, $nulstil_ej_optalt)
+{
+	if ($nulstil_ej_optalt) {
+		$qtxt = "select id from varer order by id for update";
+	} else {
+		$ids = array_unique(array_map('intval', $reg_vare_id));
+		if (!$ids) {
+			return;
+		}
+		sort($ids);
+		$qtxt = "select id from varer where id in (" . implode(',', $ids) . ") order by id for update";
+	}
+	db_select($qtxt, __FILE__ . " linje " . __LINE__);
 }
 
 /**
