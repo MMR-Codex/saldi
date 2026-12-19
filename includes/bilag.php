@@ -53,8 +53,8 @@
 // 20261210 CL/MMR SST-1080 vis_bilag keeps the voucher's own name for the copy in temp (also with ", $ or `), now that external FTP is fetched without a shell (SST-1052); the name in the frame's address is URL-encoded.
 // 20261211 CL/MMR SST-1080 A pool request for another kilde than the cash journal is refused (bilagPoolRefused(), 403) before anything changes; the pool's cash-journal key no longer reaches orders or Historik.
 // 20261219 CL/MMR SST-1130 upload_bilag() stores a file under a name tagged with its original name (bilagStoredName()).
-//                 vis_bilag() copies every file of the entry to temp from the file stored for that name (bilagStoredFile()), also when temp was emptied or holds another entry's file with the same name.
-//                 A name whose file cannot be found removes the old temp copy and shows a message, instead of a 404 or another file.
+//                 vis_bilag() copies every file of the entry to temp from the file stored for that name (bilagStoredFile()); the frame opens each name through vis_bilag.php?hent=, found for the entry and name when it is clicked.
+//                 A name whose file cannot be found removes the old temp copy and shows a message, instead of a 404 or another file; a name already listed is not listed twice.
 //                 The copy is never written through a link in temp (a link with its name is removed first, a linked temp/<db> gets no copy), and a removed temp/<db> is made again.
 @session_start();
 $s_id=session_id();
@@ -298,7 +298,7 @@ function upload_bilag($kilde_id,$kilde,$bilag_id,$bilag,$fokus,$filnavn,$funktio
 				}
 				
 				// A unique name per file, tagged with the name the entry lists, so vis_bilag() finds exactly this file (SST-1130).
-				$bilagfilnavn = bilagStoredName('bilag_', $bilag_id, $puljefil ? $puljefil : $filnavn);
+				$bilagfilnavn = bilagStoredName('bilag_', $bilag_id, $puljefil ? $puljefil : $filnavn, "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe);
 				
 			} else {
 				$mappe='dokumenter';
@@ -309,7 +309,7 @@ function upload_bilag($kilde_id,$kilde,$bilag_id,$bilag,$fokus,$filnavn,$funktio
 				if (!file_exists("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe)) mkdir ("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe,0777);
 				
 				// A unique name per file, tagged with the name the entry lists, so vis_bilag() finds exactly this file (SST-1130).
-				$bilagfilnavn = bilagStoredName('doc_', $bilag_id, $puljefil ? $puljefil : $filnavn);
+				$bilagfilnavn = bilagStoredName('doc_', $bilag_id, $puljefil ? $puljefil : $filnavn, "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe);
 			}
 			
 			if ($puljefil) $fra="../".$nfs_mappe."/".$db."/pulje/".$puljefil;
@@ -367,11 +367,8 @@ function upload_bilag($kilde_id,$kilde,$bilag_id,$bilag,$fokus,$filnavn,$funktio
 			$r_existing = db_fetch_array(db_select("select dokument from $kilde where id='$bilag_id'", __FILE__ . " linje " . __LINE__));
 			$existing_docs = $r_existing['dokument'];
 			
-			if ($existing_docs && trim($existing_docs) != '') {
-				$new_dokument = $existing_docs . '|' . $filnavn;
-			} else {
-				$new_dokument = $filnavn;
-			}
+			// A name the entry already lists is not listed twice: the new file replaces it (the newest file of a name opens, SST-1130).
+			$new_dokument = bilagAddDocumentName($existing_docs, $filnavn);
 			
 			$qt1 = "update $kilde set ";
 			if ($kilde=="kassekladde") {
@@ -429,9 +426,9 @@ function vis_bilag($kilde_id,$kilde,$bilag_id,$fokus,$filnavn,$nfs_mappe){
 			$prefix = 'doc_';
 		}
 		$google_docs=$r['box7'];
-		// Every file of the entry is copied to temp from the file stored for its own name (SST-1130): the frame
-		// (vis_bilag.php) links each name to temp/<db>/<name>, so an emptied temp or another entry's file with the same
-		// name there is replaced. A name whose file cannot be found loses its old temp copy and is named in a message.
+		// Every file of the entry is copied to temp from the file stored for its own name (SST-1130), for anything that
+		// still opens temp/<db>/<name>; the frame (vis_bilag.php) itself opens each name through ?hent=, found for the
+		// entry and name when it is clicked. A name whose file cannot be found loses its old temp copy and is named here.
 		$folder = "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe;
 		$entry = db_fetch_array(db_select("select dokument from $kilde where id='" . intval($bilag_id) . "'",__FILE__ . " linje " . __LINE__));
 		$names = explode('|', (string) ifset($entry, 'dokument', ''));

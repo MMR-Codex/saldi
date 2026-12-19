@@ -162,6 +162,8 @@ namespace {
 	 *                 a name without a file loses its temp copy and is named in a message (SST-1130).
 	 *                 The one-line stubs with several statements are split, one statement per line (php-statements guardrail from master).
 	 *                 The temp copy is not written through a link with its name, and a removed temp/<db> is made again (SST-1130).
+	 *                 Codex round 1: ?hent= opens the file of its own entry when clicked, says so for a missing or foreign name; the newest upload of a name opens and is listed once;
+	 *                 Delete takes the deleted first name's old doc_<id> out of use (SST-1130).
 	 */
 	final class bilagFileHandling extends TestCase
 	{
@@ -180,6 +182,8 @@ namespace {
 		{
 			if (!self::$loaded) {
 				\BilagFileHandlingFixture\load(__DIR__ . '/../../includes/bilag.php', array('upload', 'upload_bilag', 'vis_bilag', 'gennemse'));
+				// SST-1130: the frame's opening of a file and its Delete.
+				\BilagFileHandlingFixture\load(__DIR__ . '/../../includes/vis_bilag.php', array('visBilagHent', 'visBilagNfsMappe', 'slet_bilag'));
 				self::$loaded = true;
 			}
 		}
@@ -603,8 +607,8 @@ namespace {
 		public function testTheStoredNameCarriesATagOfTheOriginalName(): void
 		{
 			$this->assertTrue(function_exists('bilagStoredName'), 'includes/bilagFileFunc.php defines bilagStoredName()');
-			$this->assertMatchesRegularExpression('/^doc_7_\d+_\d{4}_' . substr(sha1('test.pdf'), 0, 16) . '$/', bilagStoredName('doc_', 7, 'test.pdf'));
-			$this->assertMatchesRegularExpression('/^bilag_3_\d+_\d{4}_[0-9a-f]{16}$/', bilagStoredName('bilag_', 3, 'x.pdf'));
+			$this->assertMatchesRegularExpression('/^doc_7_\d+_\d+_' . substr(sha1('test.pdf'), 0, 16) . '$/', bilagStoredName('doc_', 7, 'test.pdf'));
+			$this->assertMatchesRegularExpression('/^bilag_3_\d+_\d+_[0-9a-f]{16}$/', bilagStoredName('bilag_', 3, 'x.pdf'));
 		}
 
 		/** SST-1130: a file uploaded on a Historik entry opens again after temp has been emptied. */
@@ -617,7 +621,7 @@ namespace {
 			});
 			$stored = array_values(array_diff(scandir($this->docFolder(5)), array('.', '..')));
 			$this->assertCount(1, $stored);
-			$this->assertMatchesRegularExpression('/^doc_7_\d+_\d{4}_' . substr(sha1('test.pdf'), 0, 16) . '$/', $stored[0]);
+			$this->assertMatchesRegularExpression('/^doc_7_\d+_\d+_' . substr(sha1('test.pdf'), 0, 16) . '$/', $stored[0]);
 			$this->assertStringContainsString("dokument='test.pdf' where id = '7'", (string) end(State::$writes));
 			unlink($this->tempFile('test.pdf'));
 			State::$dokument = 'test.pdf';
@@ -726,11 +730,113 @@ namespace {
 			$this->assertSame('%PDF-1.4 A', file_get_contents($this->tempFile('test.pdf')));
 		}
 
+		private function hent(int $konto, int $id, string $name): string
+		{
+			return $this->runPage(function () use ($konto, $id, $name) {
+				\BilagFileHandlingFixture\visBilagHent('historik', $konto, $id, $name);
+			});
+		}
+
+		/**
+		 * SST-1130 (Codex round 1): the frame opens a file through ?hent= for its own entry, found when it is clicked: two
+		 * notes on two accounts with the same name each give their own bytes, in any order and with temp empty, and A's
+		 * link still gives A after B was opened.
+		 */
+		public function testHentOpensTheFileOfItsOwnEntryWhenItIsClicked(): void
+		{
+			$tag = substr(sha1('scan.pdf'), 0, 16);
+			file_put_contents($this->docFolder(801) . "/doc_901_1766140000_1111_$tag", '%PDF-1.4 A');
+			file_put_contents($this->docFolder(802) . "/doc_902_1766140000_2222_$tag", '%PDF-1.4 B');
+			State::$dokument = 'scan.pdf';
+			$this->assertSame('%PDF-1.4 A', $this->hent(801, 901, 'scan.pdf'));
+			$this->assertSame('%PDF-1.4 B', $this->hent(802, 902, 'scan.pdf'));
+			$this->assertSame('%PDF-1.4 A', $this->hent(801, 901, 'scan.pdf'));
+			$this->assertSame(array(), array_values(array_diff(scandir(dirname($this->tempFile('x'))), array('.', '..'))), 'nothing goes through temp');
+		}
+
+		/**
+		 * SST-1130 (Codex round 1): ?hent= for a name without a stored file, or a name the entry does not list (another
+		 * entry's file), says so in words instead of giving a file.
+		 */
+		public function testHentOfAMissingOrForeignNameSaysSo(): void
+		{
+			file_put_contents($this->docFolder(802) . '/doc_902_1766140000_2222_' . substr(sha1('other.pdf'), 0, 16), '%PDF-1.4 B');
+			State::$dokument = 'gone.pdf';
+			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: gone.pdf', $this->hent(801, 901, 'gone.pdf'));
+			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: other.pdf', $this->hent(801, 901, 'other.pdf'));
+			State::$box6 = '';
+			State::$dokument = 'other.pdf';
+			$this->assertStringContainsString('Filen findes ikke i bilagsmappen', $this->hent(802, 902, 'other.pdf'), 'external FTP has no ?hent=');
+		}
+
+		/**
+		 * SST-1130 (Codex round 1): two uploads of one name in the same second open the newer one, whatever the random
+		 * part of the older name was, and the entry lists the name once.
+		 */
+		public function testTheNewestUploadOfANameOpensAndIsListedOnce(): void
+		{
+			$tag = substr(sha1('revision0.pdf'), 0, 16);
+			$folder = $this->docFolder(801);
+			file_put_contents("$folder/doc_901_" . (time() + 1) . "_999999_$tag", 'first');
+			$second = bilagStoredName('doc_', 901, 'revision0.pdf', $folder);
+			$this->assertSame('doc_901_' . (time() + 1) . "_1000000_$tag", $second, 'placed right after the older file');
+			file_put_contents("$folder/$second", 'second');
+			State::$dokument = 'revision0.pdf';
+			$this->assertSame('second', $this->hent(801, 901, 'revision0.pdf'));
+			$this->assertSame('revision0.pdf', bilagAddDocumentName('revision0.pdf', 'revision0.pdf'));
+			$this->assertSame('a.pdf|b.pdf|c.pdf', bilagAddDocumentName('a.pdf|b.pdf', 'c.pdf'));
+			$this->assertSame('c.pdf', bilagAddDocumentName('', 'c.pdf'));
+			file_put_contents($this->tempFile('test.pdf'), 'one');
+			$_POST = array('csrf_token' => 'synthetic-token');
+			State::$dokument = '';
+			$this->runPage(function () {
+				\BilagFileHandlingFixture\upload_bilag(5, 'historik', 7, '', '', 'test.pdf', '', 'documents', bilagPostedFields($_POST));
+			});
+			file_put_contents($this->tempFile('test.pdf'), 'two');
+			State::$dokument = 'test.pdf';
+			$this->runPage(function () {
+				\BilagFileHandlingFixture\upload_bilag(5, 'historik', 7, '', '', 'test.pdf', '', 'documents', bilagPostedFields($_POST));
+			});
+			$this->assertStringContainsString("dokument='test.pdf' where id = '7'", (string) end(State::$writes));
+			$this->assertSame('two', $this->hent(5, 7, 'test.pdf'));
+		}
+
+		/**
+		 * SST-1130 (Codex round 1): Delete of the entry's first name takes its old doc_<id> out of use (renamed, bytes
+		 * kept), so the next first name never gets it, also when that name's own file is lost later.
+		 */
+		public function testDeletingTheOldFirstNameNeverHandsItsFileToTheNext(): void
+		{
+			$folder = $this->docFolder(801);
+			file_put_contents("$folder/doc_903", 'OLD');
+			$tagged = "$folder/doc_903_1766140000_1111_" . substr(sha1('new.pdf'), 0, 16);
+			file_put_contents($tagged, 'NEW');
+			State::$dokument = 'old.pdf|new.pdf';
+			$this->assertSame('OLD', $this->hent(801, 903, 'old.pdf'));
+			$this->runPage(function () {
+				\BilagFileHandlingFixture\slet_bilag(903, 'old.pdf', 801, 'historik', false);
+			});
+			$this->assertStringContainsString("dokument='new.pdf' where id='903'", (string) end(State::$writes));
+			State::$dokument = 'new.pdf';
+			$this->assertSame('NEW', $this->hent(801, 903, 'new.pdf'));
+			rename($tagged, $this->root . '/lost');
+			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: new.pdf', $this->hent(801, 903, 'new.pdf'));
+			$this->assertFileDoesNotExist("$folder/doc_903");
+			$retired = preg_grep('/^doc_903\.slettet-\d{14}-[0-9a-f]{6}$/', scandir($folder));
+			$this->assertCount(1, $retired);
+			$this->assertSame('OLD', file_get_contents("$folder/" . reset($retired)));
+		}
+
 		/** SST-1130: the frame's own upload stores the file under the tagged name too. */
 		public function testTheFrameUploadStoresATaggedName(): void
 		{
 			$source = (string) file_get_contents(__DIR__ . '/../../includes/vis_bilag.php');
-			$this->assertStringContainsString("bilagStoredName((\$kilde == \"kassekladde\" || \$kilde == \"ordrer\") ? 'bilag_' : 'doc_', \$bilag_id, \$filnavn)", $source);
+			$this->assertStringContainsString("bilagStoredName((\$kilde == \"kassekladde\" || \$kilde == \"ordrer\") ? 'bilag_' : 'doc_', \$bilag_id, \$filnavn, ", $source);
+			// SST-1130 (Codex round 1): in own storage the list opens each name through ?hent= for this entry, not a shared temp copy.
+			$this->assertStringContainsString('$openUrl = "vis_bilag.php?kilde=$kilde&kilde_id=$kilde_id&bilag_id=$bilag_id&hent=" . rawurlencode($filnavn);', $source);
+			$this->assertStringContainsString('(findes ikke i bilagsmappen)', $source);
+			$this->assertStringContainsString("if (isset(\$_GET['hent'])) \$header = 'nix';\ninclude(\"../includes/online.php\");", $source, 'no page head before the file');
+			$this->assertStringContainsString('$updated_docs = bilagAddDocumentName($updated_docs, $new_filename);', $source);
 			$this->assertStringContainsString('require_once(__DIR__ . "/bilagFileFunc.php");', $source);
 		}
 

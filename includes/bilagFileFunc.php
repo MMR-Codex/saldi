@@ -39,6 +39,8 @@
 //                 bilagPoolTempCopy() clears every entry there, hidden names included, and copies only when the copy's own name is then free (no link, folder or file left) and the folder is not a link.
 //                 A temp folder that cannot be written is left as it is and gets no copy (no unlink warning).
 // 20261219 CL/MMR SST-1130 A stored attachment's name carries a tag of its original name (bilagStoredName()), and bilagStoredFile() finds exactly the file stored for a name: by tag, else the old single file <prefix><id> for the entry's first name, else an untagged file from 13/2 when the match is certain.
+//                 Uploads of one name are ordered by time and microseconds, placed after an existing file of that name when needed; a listed name is not added again (bilagAddDocumentName()).
+//                 bilagAttachmentFolder() and bilagAttachmentType() serve vis_bilag.php's opening of a file, and bilagRetireStoredFiles() takes a deleted name's files out of use.
 
 /**
  * A voucher file name as a folder holds it: a bare name, never a path.
@@ -430,13 +432,100 @@ function bilagPoolTempCopy($poolDir, $tempDir, $name) {
  * first 16 hex digits of sha1(original name), so the shown name leads to exactly this file (SST-1130). Files stored
  * from 13/2 until this change have no tag (<prefix><id>_<time>_<n>), and older ones are named <prefix><id>.
  *
+ * <time> and <n> (the microseconds) order the uploads of one name: when $folder already holds a file of this entry
+ * with the same tag at the same or a later point, the new name is placed right after it, so the newest upload of a
+ * name is always the one bilagStoredFile() opens, also for two uploads in the same second.
+ *
  * @param string $prefix "bilag_" (kassekladde, ordrer) or "doc_" (historik).
  * @param int $id The entry's id (kassekladde, ordrer or historik).
  * @param string $originalName The name the entry's dokument lists.
+ * @param string $folder The entry's voucher folder ('' when unknown: then only the clock orders the uploads).
  * @return string The stored name.
  */
-function bilagStoredName($prefix, $id, $originalName) {
-	return $prefix . (int) $id . '_' . time() . '_' . rand(1000, 9999) . '_' . substr(sha1((string) $originalName), 0, 16);
+function bilagStoredName($prefix, $id, $originalName, $folder = '') {
+	$stem = $prefix . (int) $id;
+	$tag = substr(sha1((string) $originalName), 0, 16);
+	list($micro, $seconds) = explode(' ', microtime());
+	$point = array((int) $seconds, min(999999, (int) round((float) $micro * 1000000)));
+	foreach (($folder !== '' && is_dir($folder)) ? (scandir($folder) ?: array()) : array() as $entry) {
+		if (!preg_match('/^' . preg_quote($stem, '/') . '_(\d+)_(\d+)_' . $tag . '$/', $entry, $m)) continue;
+		$stored = array((int) $m[1], (int) $m[2]);
+		if ($stored >= $point) $point = array($stored[0], $stored[1] + 1);
+	}
+	return $stem . '_' . $point[0] . '_' . $point[1] . '_' . $tag;
+}
+
+/**
+ * An entry's dokument with one more attachment name: a name the entry already lists is not added again (the new
+ * upload replaces it, as the newest file of a name is the one that opens), so every listed name is one attachment.
+ *
+ * @param mixed $dokument The entry's dokument (names separated by |).
+ * @param string $name The uploaded file's name.
+ * @return string The dokument to store.
+ */
+function bilagAddDocumentName($dokument, $name) {
+	$dokument = (string) $dokument;
+	if (in_array((string) $name, explode('|', $dokument), true)) return $dokument;
+	return (trim($dokument) !== '') ? "$dokument|$name" : (string) $name;
+}
+
+/**
+ * The voucher folder of an entry's attachments in own storage and the prefix of its stored names (SST-1130).
+ *
+ * @param string $nfsMappe The storage folder's name ("documents", "owncloud" or "bilag").
+ * @param string $db The regnskab.
+ * @param string $kilde "kassekladde", "ordrer" or "historik".
+ * @param int $kildeId The journal (kassekladde) or the account (historik); not used for ordrer.
+ * @return array{0: string, 1: string} The folder ("../<nfs>/<db>/<bilag|dokumenter>/<sub>") and the prefix.
+ */
+function bilagAttachmentFolder($nfsMappe, $db, $kilde, $kildeId) {
+	if ($kilde === 'kassekladde') return array("../$nfsMappe/$db/bilag/kladde_" . (int) $kildeId, 'bilag_');
+	if ($kilde === 'ordrer') return array("../$nfsMappe/$db/bilag/ordrer", 'bilag_');
+	return array("../$nfsMappe/$db/dokumenter/debitor_" . (int) $kildeId, 'doc_');
+}
+
+/**
+ * How an attachment is sent to the browser: shown in the browser (inline) only for pdf, plain text and the common
+ * picture types, with their own content type; anything else (html, svg, office files …) is sent for download, so a
+ * stored file never runs as a page of Saldi.
+ *
+ * @param string $name The attachment's name.
+ * @return array{0: string, 1: string} The content type and "inline" or "attachment".
+ */
+function bilagAttachmentType($name) {
+	$types = array('pdf' => 'application/pdf', 'txt' => 'text/plain', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'gif' => 'image/gif', 'bmp' => 'image/bmp', 'tif' => 'image/tiff', 'tiff' => 'image/tiff');
+	$ext = strtolower(pathinfo((string) $name, PATHINFO_EXTENSION));
+	return isset($types[$ext]) ? array($types[$ext], 'inline') : array('application/octet-stream', 'attachment');
+}
+
+/**
+ * Takes the file an attachment name opens out of use when the name is deleted from the entry (SST-1130): the file
+ * bilagStoredFile() finds for it (also the old single <prefix><id> of the first name) and every other file tagged with
+ * that name get «.slettet-<time>» added. The bytes stay in the folder, but no name of the entry leads to them again,
+ * so a later first name never inherits the deleted name's old file.
+ *
+ * @param string $folder The entry's voucher folder.
+ * @param string $prefix "bilag_" or "doc_".
+ * @param int $id The entry's id.
+ * @param string[] $names The entry's names before the deletion.
+ * @param string $name The deleted name.
+ * @return int How many files were taken out of use.
+ */
+function bilagRetireStoredFiles($folder, $prefix, $id, array $names, $name) {
+	$files = array();
+	$found = bilagStoredFile($folder, $prefix, $id, $names, $name);
+	if ($found !== '') $files[] = $found;
+	$tag = substr(sha1((string) $name), 0, 16);
+	foreach (is_dir($folder) ? (scandir($folder) ?: array()) : array() as $entry) {
+		if (!preg_match('/^' . preg_quote($prefix . (int) $id, '/') . '_\d+_\d+_' . $tag . '$/', $entry)) continue;
+		$path = bilagFileInFolder($folder, $entry);
+		if ($path !== '' && !in_array($path, $files, true)) $files[] = $path;
+	}
+	$retired = 0;
+	foreach ($files as $file) {
+		if (rename($file, $file . '.slettet-' . date('YmdHis') . '-' . bin2hex(random_bytes(3)))) $retired++;
+	}
+	return $retired;
 }
 
 /**

@@ -27,6 +27,8 @@
 //                 The list and Delete use the stored name exactly (no trim; trim only spots an empty entry), and Delete keeps the other names as stored.
 //                 Delete all removes only this entry's stored files (doc_<id> / bilag_<id> or that name followed by _), not those of an entry whose id starts the same (9015 and 90150).
 // 20261219 CL/MMR SST-1130 An uploaded file is stored under a name tagged with its original name (bilagStoredName()), so includes/bilag.php finds exactly that file again.
+//                 In own storage a file opens through this page (?hent=, visBilagHent()), found for this entry and name when it is clicked; a name without a file is shown without a link and ?hent= says so.
+//                 A name uploaded again replaces the listed one instead of being listed twice, and Delete takes the file the name opened out of use (bilagRetireStoredFiles()).
 @session_start();
 $s_id=session_id();
 $css="../css/standard.css";
@@ -35,11 +37,11 @@ include("../includes/connect.php");
 // The attachment's own module decides who may see it; deleting (?slet=) needs write there.
 $visKilde = isset($_GET['kilde']) ? (string) $_GET['kilde'] : '';
 $permission_key = ($visKilde === 'kassekladde') ? 'finans.kassekladde' : (($visKilde === 'ordrer') ? 'debitor.ordre|kreditor.ordre' : 'debitor.konti|kreditor.konti');
+// Opening a file (?hent=) sends the file itself, so online.php prints no page head first (SST-1130).
+if (isset($_GET['hent'])) $header = 'nix';
 include("../includes/online.php");
 include("../includes/std_func.php");
 require_once(__DIR__ . "/bilagFileFunc.php");
-
-print "<center><middle>";
 
 // kilde is a table name in the queries below: only the three attachment sources are accepted; the ids are numbers.
 if (!in_array($visKilde, array('kassekladde', 'ordrer', 'historik'), true)) {
@@ -49,6 +51,15 @@ $kilde = $visKilde;
 $bilag_id = (int) (isset($_GET['bilag_id']) ? $_GET['bilag_id'] : 0);
 $kilde_id = (int) (isset($_GET['kilde_id']) ? $_GET['kilde_id'] : 0);
 // $db is the logged-in ledger from online.php; the db= in the link is not used, so a path cannot point at another ledger.
+
+// Own storage: a file is opened through this page (?hent=<name>) and found for this entry and name when it is clicked,
+// so a link always opens its own entry's file, also after temp was emptied or another entry used the same name (SST-1130).
+if (isset($_GET['hent'])) {
+	visBilagHent($kilde, $kilde_id, $bilag_id, (string) $_GET['hent']);
+	exit;
+}
+
+print "<center><middle>";
 
 // Handle delete operations
 if (isset($_GET['slet'])) {
@@ -113,7 +124,7 @@ if (isset($_FILES['uploadedfile']) && isset($_FILES['uploadedfile']['name'][0]) 
         
         if(move_uploaded_file($_FILES['uploadedfile']['tmp_name'][$i], "$tmp")) {
             // A unique name per file, tagged with the name the entry lists, so includes/bilag.php finds exactly this file (SST-1130).
-            $bilagfilnavn = bilagStoredName(($kilde == "kassekladde" || $kilde == "ordrer") ? 'bilag_' : 'doc_', $bilag_id, $filnavn);
+            $bilagfilnavn = bilagStoredName(($kilde == "kassekladde" || $kilde == "ordrer") ? 'bilag_' : 'doc_', $bilag_id, $filnavn, "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe);
             
             // copy to permanent storage
             $fra = $tmp;
@@ -127,12 +138,11 @@ if (isset($_FILES['uploadedfile']) && isset($_FILES['uploadedfile']['name'][0]) 
         }
     }
     
-    // Update database with all filenames (existing + new)
+    // Update database with all filenames (existing + new); a name already listed is not listed twice (SST-1130).
     if (count($new_filenames) > 0) {
-        if ($existing_docs && trim($existing_docs) != '') {
-            $updated_docs = $existing_docs . '|' . implode('|', $new_filenames);
-        } else {
-            $updated_docs = implode('|', $new_filenames);
+        $updated_docs = (string) $existing_docs;
+        foreach ($new_filenames as $new_filename) {
+            $updated_docs = bilagAddDocumentName($updated_docs, $new_filename);
         }
         
         db_modify("update $kilde set dokument='".db_escape_string($updated_docs)."' where id='$bilag_id'", __FILE__ . " linje " . __LINE__);
@@ -176,6 +186,11 @@ print "</td></tr>";
 // FILE LIST SECTION
 print "<tr><td width=100% align=center>";
 
+// Own storage (box6): each name opens through ?hent=; a name whose file is not in the voucher folder has no link.
+$rBilag = db_fetch_array(db_select("select box6 from grupper where art='bilag'", __FILE__ . " linje " . __LINE__));
+$ownStorage = (bool) ifset($rBilag, 'box6', '');
+list($attachmentFolder, $attachmentPrefix) = bilagAttachmentFolder(visBilagNfsMappe(), $db, $kilde, $kilde_id);
+
 if (count($filnavn_array) > 0 && $filnavn_array[0] != '') {
     print "<h3>Attached Files</h3>";
     print "Click on filename to open, right-click to save<br><br>";
@@ -186,11 +201,18 @@ if (count($filnavn_array) > 0 && $filnavn_array[0] != '') {
     foreach ($filnavn_array as $filnavn) {
         // The stored name is used exactly (also with a leading or trailing space); trim only spots an empty entry.
         if (trim($filnavn) !== '') {
-            // The name is one path segment in the open link and a query value in the Delete link.
-            $openUrl = "../temp/" . rawurlencode($db) . "/" . rawurlencode($filnavn);
+            // The name is a query value in the open link (own storage) or one path segment (temp, external FTP), and a query value in the Delete link.
             $deleteUrl = "vis_bilag.php?slet=ok&kilde=$kilde&kilde_id=$kilde_id&bilag_id=$bilag_id&db=" . rawurlencode($db) . "&filnavn=" . rawurlencode($filnavn);
             print "<tr>";
-            print "<td><a href=\"" . htmlspecialchars($openUrl, ENT_QUOTES) . "\" target=\"_blank\">" . htmlspecialchars($filnavn, ENT_QUOTES) . "</a></td>";
+            if (!$ownStorage) {
+                $openUrl = "../temp/" . rawurlencode($db) . "/" . rawurlencode($filnavn);
+                print "<td><a href=\"" . htmlspecialchars($openUrl, ENT_QUOTES) . "\" target=\"_blank\">" . htmlspecialchars($filnavn, ENT_QUOTES) . "</a></td>";
+            } elseif (bilagStoredFile($attachmentFolder, $attachmentPrefix, $bilag_id, $filnavn_array, $filnavn) !== '') {
+                $openUrl = "vis_bilag.php?kilde=$kilde&kilde_id=$kilde_id&bilag_id=$bilag_id&hent=" . rawurlencode($filnavn);
+                print "<td><a href=\"" . htmlspecialchars($openUrl, ENT_QUOTES) . "\" target=\"_blank\">" . htmlspecialchars($filnavn, ENT_QUOTES) . "</a></td>";
+            } else {
+                print "<td>" . htmlspecialchars($filnavn, ENT_QUOTES) . " <i>(findes ikke i bilagsmappen)</i></td>";
+            }
             print "<td><a onclick=\"return confirm('Delete this file?');\" ";
             print "href=\"" . htmlspecialchars($deleteUrl, ENT_QUOTES) . "\">";
             print "Delete</a></td>";
@@ -292,6 +314,10 @@ function slet_bilag($bilag_id, $filnavn, $kilde_id, $kilde, $slet_alle = false){
         
         // Delete physical file
         if ($box6) {
+            // The file the name opened (and older uploads of the name) is taken out of use, so no other name inherits it (SST-1130).
+            list($folder, $prefix) = bilagAttachmentFolder($nfs_mappe, $db, $kilde, $kilde_id);
+            bilagRetireStoredFiles($folder, $prefix, $bilag_id, $filnavn_array, $filnavn);
+
             // Delete from temp folder
             $temp_fil = "../temp/$db/$filnavn";
             if (file_exists($temp_fil)) {
@@ -302,5 +328,48 @@ function slet_bilag($bilag_id, $filnavn, $kilde_id, $kilde, $slet_alle = false){
            
         }
     }
+}
+
+/**
+ * The storage folder's name, as the upload above finds it: documents, else owncloud, else bilag.
+ *
+ * @return string The folder's name.
+ */
+function visBilagNfsMappe() {
+	if (file_exists("../documents")) return 'documents';
+	if (file_exists("../owncloud")) return 'owncloud';
+	return 'bilag';
+}
+
+/**
+ * Sends one attachment of an entry in own storage (SST-1130): the name must be one of the entry's names, and the file
+ * is the one bilagStoredFile() finds for it now. The browser shows pdf, text and pictures (bilagAttachmentType()) and
+ * downloads anything else. A name without a file gets a readable message (status 404) instead of another file.
+ *
+ * @param string $kilde "kassekladde", "ordrer" or "historik" (checked by the page).
+ * @param int $kilde_id The journal or account.
+ * @param int $bilag_id The entry.
+ * @param string $name The attachment's name.
+ * @return void
+ */
+function visBilagHent($kilde, $kilde_id, $bilag_id, $name) {
+	global $db;
+
+	$r = db_fetch_array(db_select("select box6 from grupper where art='bilag'", __FILE__ . " linje " . __LINE__));
+	$entry = db_fetch_array(db_select("select dokument from $kilde where id='" . (int) $bilag_id . "'", __FILE__ . " linje " . __LINE__));
+	$names = explode('|', (string) ifset($entry, 'dokument', ''));
+	list($folder, $prefix) = bilagAttachmentFolder(visBilagNfsMappe(), $db, $kilde, $kilde_id);
+	$file = ifset($r, 'box6', '') ? bilagStoredFile($folder, $prefix, $bilag_id, $names, $name) : '';
+	if ($file === '') {
+		http_response_code(404);
+		print "<html><head><meta charset=\"UTF-8\"></head><body><p>" . htmlspecialchars("Filen findes ikke i bilagsmappen: $name", ENT_QUOTES) . "</p></body></html>";
+		return;
+	}
+	list($type, $disposition) = bilagAttachmentType($name);
+	header("Content-Type: $type");
+	header("Content-Disposition: $disposition; filename*=UTF-8''" . rawurlencode(basename($name)));
+	header('X-Content-Type-Options: nosniff');
+	header('Content-Length: ' . filesize($file));
+	readfile($file);
 }
 ?>
