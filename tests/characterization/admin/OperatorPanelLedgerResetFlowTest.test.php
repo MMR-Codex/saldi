@@ -26,6 +26,7 @@
 //
 // History:
 // 20261219 CL/MMR Created (SST-1181).
+// 20261219 CL/MMR Codex round 2: the session file is removed without hiding a failure, after the master rows.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../../TestCredentials.php';
@@ -82,15 +83,23 @@ final class OperatorPanelLedgerResetFlowTest extends CharacterizationTestCase
 
     protected function tearDown(): void
     {
-        @unlink($this->sessionFile());
-        $master = CharacterizationEnv::connect(CharacterizationEnv::masterDb());
         try {
-            CharacterizationEnv::rows($master, 'DELETE FROM online WHERE session_id = $1', [$this->sessionId]);
-            if ($this->userId !== null) {
-                CharacterizationEnv::rows($master, 'DELETE FROM brugere WHERE id = $1 AND brugernavn = $2', [$this->userId, $this->user]);
+            $master = CharacterizationEnv::connect(CharacterizationEnv::masterDb());
+            try {
+                CharacterizationEnv::rows($master, 'DELETE FROM online WHERE session_id = $1', [$this->sessionId]);
+                if ($this->userId !== null) {
+                    CharacterizationEnv::rows($master, 'DELETE FROM brugere WHERE id = $1 AND brugernavn = $2', [$this->userId, $this->user]);
+                }
+            } finally {
+                pg_close($master);
             }
         } finally {
-            pg_close($master);
+            // After the rows, so they go even when the file cannot. A file that is already gone is fine; one that
+            // cannot be removed fails the test (and PHP's own warning is reported, not hidden).
+            $file = $this->sessionFile();
+            if (file_exists($file)) {
+                $this->assertTrue(unlink($file), "the test session file $file could not be removed");
+            }
         }
     }
 
