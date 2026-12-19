@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.10
+// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.19
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -88,6 +88,7 @@
 // 20261130 CL/LH The automatic AI scan's columns on pool_files (includes/structure/poolScanSchema.php), last in the file.
 // 20261201 CDX/NTR Load the pool scan schema helper from includes/structure.
 // 20261210 CL/MMR A company the roles migration left without an Administrator gets one once (perm_ensure_an_administrator(), flag permissions/admin_fallback).
+// 20261219 CL/MMR SST-1180 The reworded help answer about the price in the item list (help.lvar.q.q3.step1/step2) replaces its cached old rows.
 
 /**
  * Injected by includes/connect.php via the entry page that includes this file:
@@ -1105,5 +1106,19 @@ if (perm_tables_ready() && !db_fetch_array(db_select($qtxt, __FILE__ . " linje "
 		error_log('perm_ensure_an_administrator: ' . $e->getMessage());
 	}
 }
+
+// 20261219 CL/MMR SST-1180 The item list names its price columns «Salgspris ekskl. moms» and «Salgspris inkl. moms», also in the
+// kolonner editor's «Felt» list, so the help answer about the price in the list says that now. Rows still holding the old
+// wording are removed so findtekst() re-seeds them.
+deleteStaleTekst('help.lvar.q.q3.step1', array(
+	'Under overskriften **Salgspris** står der, om prisen er inkl. eller ekskl. moms.',
+	'Under the heading **Sales price** it says whether the price is incl. or excl. VAT.',
+	'Under overskriften **Salgspris** står det om prisen er inkl. eller ekskl. mva.',
+));
+deleteStaleTekst('help.lvar.q.q3.step2', array(
+	'Den anden pris kan slås til under **Kolonner**: feltet salgspris er uden moms, momspris med moms.',
+	'The other price can be switched on under **Columns**: the field salgspris is without VAT, momspris with VAT.',
+	'Den andre prisen kan slås på under **Kolonner**: feltet salgspris er uten mva, momspris med mva.',
+));
 
 ?>

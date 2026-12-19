@@ -48,6 +48,7 @@ Regards:) 20260220 LOE
 //                The print view ignores the saved search and renders no form, search row, sorting or pager (render_print_datagrid()).
 //                The user's saved search, page size, offset and sorting stay as they are.
 //                A print view also ignores clear_grid, menu and search requests and saves or resets no scroll position.
+// 20261219 CL/MMR SST-1180 A column may set 'fieldLabel', which the kolonner editor's «Felt» list shows instead of the field key.
 ######################### >>>>>>>EndNotice<<<<<<<<<<<<##############################
 include_once(__DIR__ . '/grid/text.php');
 
@@ -285,6 +286,14 @@ $defaultValues = [
      * @var bool
      */
     'hidden' => false,
+
+    /**
+     * SST-1180: the name the kolonner editor's «Felt» list shows for this column. Empty shows the
+     * field key, as before. Display only: the option value and the stored setup keep the field key.
+     *
+     * @var string
+     */
+    'fieldLabel' => '',
 
     /**
      * The decimal precision for number-based columns.
@@ -1819,6 +1828,23 @@ function render_table_row($columns, $row, $searchTerms) {
 
 
 /**
+ * SST-1180: the text the kolonner editor's «Felt» list shows for one column.
+ *
+ * A column that sets 'fieldLabel' (for example «Salgspris inkl. moms» for the key momspris)
+ * shows that name; any other column shows its field key, as before.
+ *
+ * @param array $column A code column definition (field, optionally fieldLabel).
+ * @return string The label, escaped for HTML.
+ */
+function grid_field_label_html($column) {
+    $label = isset($column['fieldLabel']) ? (string)$column['fieldLabel'] : '';
+    if ($label !== '') {
+        return grid_html($label);
+    }
+    return htmlspecialchars(isset($column['field']) ? (string)$column['field'] : '', ENT_QUOTES, 'UTF-8');
+}
+
+/**
  * Renders a form that allows users to configure visible columns in a data table.
  *
  * This function generates the HTML structure for a table configuration form, where users can select which fields (columns)
@@ -1845,8 +1871,10 @@ function render_table_row($columns, $row, $searchTerms) {
 function render_columns($id, $columns, $all_columns, $hidden_columns = array()) {
     // Create all column options as a select
     $selectOptions = "";
+    $fieldLabels = array();
     foreach ($all_columns as $column) {
-        $selectOptions .= "<option value='$column[field]'>$column[field]</option>";
+        $fieldLabels[(string)$column['field']] = grid_field_label_html($column);
+        $selectOptions .= "<option value='$column[field]'>{$fieldLabels[(string)$column['field']]}</option>";
     }
 
     $i = 0;
@@ -1875,6 +1903,7 @@ function render_columns($id, $columns, $all_columns, $hidden_columns = array()) 
         $codeHeaderSafe        = grid_html($codeHeader);
         $codeDescriptionSafe   = grid_html($codeDescription);
         $alignSafe             = grid_align($column['align']);
+        $fieldLabelSafe        = isset($fieldLabels[(string)$column['field']]) ? $fieldLabels[(string)$column['field']] : grid_field_label_html($column);
         echo <<<HTML
             <tr>
                 <td>
@@ -1896,7 +1925,7 @@ function render_columns($id, $columns, $all_columns, $hidden_columns = array()) 
                 </td>
                 <td>
                     <select name='rows[$id][$i][field]' class="inputbox">
-                        <option value='$column[field]'>$column[field]</option>
+                        <option value='$column[field]'>{$fieldLabelSafe}</option>
                         {$selectOptions}
                     </select>
                 </td>
@@ -1948,6 +1977,7 @@ HTML;
         }
         $codeHeaderHtml = grid_html($codeHeader);
         $codeDescriptionHtml = grid_html($codeDescription);
+        $hiddenLabelHtml = isset($fieldLabels[$hiddenField]) ? $fieldLabels[$hiddenField] : $hiddenFieldHtml;
         echo <<<HTML
             <tr>
                 <td>
@@ -1956,7 +1986,7 @@ HTML;
                 </td>
                 <td>
                     <select name='rows[$id][$i][field]' class="inputbox">
-                        <option value='{$hiddenFieldHtml}'>{$hiddenFieldHtml}</option>
+                        <option value='{$hiddenFieldHtml}'>{$hiddenLabelHtml}</option>
                         {$selectOptions}
                     </select>
                 </td>

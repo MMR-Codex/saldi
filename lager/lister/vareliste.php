@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- lager/lister/vareliste.php --- ver 5.1.1 --- 2026.11.13 ---
+// ---- lager/lister/vareliste.php --- ver 5.1.1 --- 2026.12.19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -37,6 +37,7 @@
 // 20261026 LOE MB-65: assign module 9 so the Items right is consulted before the page opens.
 // 20260916 SS Declared $permission_key (roles & permissions, phase 3)
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261219 CL/MMR SST-1180 The sales-price columns are named «Salgspris ekskl. moms» and «Salgspris inkl. moms», also in the kolonner editor's «Felt» list.
 @session_start();
 $s_id = session_id();
 
@@ -381,10 +382,19 @@ $columns[] = array(
 );
 
 // Continue adding other fields if needed
+// SST-1180: the two sales-price columns say in their own name whether VAT is included, and the
+// kolonner editor's «Felt» list shows that name (fieldLabel) instead of the keys salgspris/momspris.
+// An old saved setup that stored the former header «Salgspris» still counts as the code's own
+// text (headerTexts), so it is not kept as a personal rename.
+$salesPriceHeader = findtekst('949|Salgspris', $sprog_id);
+$salesPriceKnownHeaders = grid_known_header_texts(array('headerName' => $salesPriceHeader, 'headerText' => '949|Salgspris'));
+$salesPriceExVat = $salesPriceHeader . ' ' . lcfirst(findtekst('4994|Ekskl. moms', $sprog_id));
+$salesPriceInclVat = $salesPriceHeader . ' ' . lcfirst(findtekst('2747|Inkl. moms', $sprog_id));
 $columns[] = array(
     "field" => "salgspris",
-    "headerName" => findtekst('949|Salgspris', $sprog_id),
-    "description" => "(".strtolower(findtekst('4994|Ekskl. moms', $sprog_id)).")",
+    "headerName" => $salesPriceExVat,
+    "fieldLabel" => $salesPriceExVat,
+    "headerTexts" => $salesPriceKnownHeaders,
     "type" => "number",
     "align" => "right",
     "width" => "0.5",
@@ -393,8 +403,9 @@ $columns[] = array(
 );
 $columns[] = array(
     "field" => "momspris",
-    "headerName" => findtekst('949|Salgspris', $sprog_id),
-    "description" => "(".strtolower(findtekst('2747|Inkl. moms', $sprog_id)).")",
+    "headerName" => $salesPriceInclVat,
+    "fieldLabel" => $salesPriceInclVat,
+    "headerTexts" => $salesPriceKnownHeaders,
     "type" => "number",
     "align" => "right",
     "width" => "0.5",
