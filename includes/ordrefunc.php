@@ -212,6 +212,7 @@
 // 20261208 CL/MMR SST-1008 bogfor() and batch_salg(): braces on the one-line bodies in the edited blocks, and the voucher include is anchored with __DIR__ (Codex).
 // 20261219 CL/MMR SST-1168 linjeopdat(): with two or more lagerstatus rows for the warehouse and variant, a delivery adds them up and keeps the sum on the oldest row.
 //                 It kept the row the database returned first with its own stock only and deleted the others, so the stock on them was lost.
+//                 Only the rows that were read and added up are deleted, so a row written meanwhile keeps its stock; braces in the edited block (Codex).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -663,8 +664,9 @@ function linjeopdat($id, $gruppe, $linje_id, $beholdning, $vare_id, $antal, $pri
 	} else {
 		$r = db_fetch_array(db_select("select fast_db from ordrelinjer where id='$linje_id'", __FILE__ . " linje " . __LINE__));
 		$fast_db = $r['fast_db'];
-		if ($bogf_konto)
+		if ($bogf_konto) {
 			$box4 = $bogf_konto;
+		}
 		db_modify("update ordrelinjer set bogf_konto=$box4 where id='$linje_id'", __FILE__ . " linje " . __LINE__);
 		$qtxt = "update varer set beholdning=$beholdning where id='$vare_id'";
 		db_modify($qtxt, __FILE__ . " linje " . __LINE__);
@@ -677,16 +679,20 @@ function linjeopdat($id, $gruppe, $linje_id, $beholdning, $vare_id, $antal, $pri
 		}
 		$tmp = $antal * -1;
 		# SST-1168 An item can have more than one lagerstatus row for the same warehouse and variant. The rows are locked in a
-		# fixed order and added up; the oldest row keeps the sum with this line's change, and the others are deleted.
+		# fixed order and added up; the oldest row keeps the sum with this line's change, and only the other rows that were
+		# read and added up are deleted, so a row another user writes meanwhile keeps its stock.
 		# Before, the row the database happened to return first was kept with its own stock only, and the stock on the deleted
 		# rows was lost.
 		$qtxt = "select id,beholdning from lagerstatus where vare_id='$vare_id' and variant_id = '$variant_id' and lager='$lager' order by id for update";
 		$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 		$keepId = 0;
+		$mergedIds = array();
 		$warehouseStock = 0;
 		while ($r = db_fetch_array($q)) {
 			if (!$keepId) {
 				$keepId = (int) $r['id'];
+			} else {
+				$mergedIds[] = (int) $r['id'];
 			}
 			$warehouseStock += (float) $r['beholdning'];
 		}
@@ -696,8 +702,10 @@ function linjeopdat($id, $gruppe, $linje_id, $beholdning, $vare_id, $antal, $pri
 			$ny_beh = $beholdning;
 		}
 		if ($keepId) {
-			$qtxt = "delete from lagerstatus where vare_id='$vare_id' and variant_id = '$variant_id' and lager='$lager' and id !='$keepId'";
-			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+			if ($mergedIds) {
+				$qtxt = "delete from lagerstatus where id in (" . implode(',', $mergedIds) . ")";
+				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+			}
 			$qtxt = "update lagerstatus set beholdning='$ny_beh' where id='$keepId'";
 		} else {
 			$qtxt = "insert into lagerstatus (vare_id,variant_id,beholdning,lager) values ('$vare_id','$variant_id','$tmp','$lager')";
@@ -707,13 +715,15 @@ function linjeopdat($id, $gruppe, $linje_id, $beholdning, $vare_id, $antal, $pri
 			db_modify("update variant_varer set variant_beholdning=variant_beholdning+$tmp where id='$variant_id'", __FILE__ . " linje " . __LINE__);
 		}
 		if ($box9 == 'on') { # #box 9 angiver om vare(gruppen) er underlagt batchkontrol
-			if ($antal < 0)
+			if ($antal < 0) {
 				krediter($id, $levdate, $beholdning, $vare_id, $antal * -1, $pris, $linje_id, $serienr, $kred_linje_id, $lager, $variant_id);
-			else
+			} else {
 				batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $antal, $pris, $nettopris, $linje_id, $linje_n, $posnr, $serienr, $lager, $variant_id);
+			}
 		} else {
-			if ($bogf_konto)
+			if ($bogf_konto) {
 				$box4 = $bogf_konto;
+			}
 			$qtxt = "update ordrelinjer set bogf_konto=$box4 where id='$linje_id'";
 			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 			if ($art == 'DK' || $antal < 0) {
