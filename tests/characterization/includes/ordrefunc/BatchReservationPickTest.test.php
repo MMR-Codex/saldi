@@ -11,8 +11,11 @@
 //
 // History:
 // 20261219 CL/MMR SST-1199 Created.
+// 20261219 CL/MMR SST-1199 Codex round 1: fractional splits around a reservation (0.1 + 0.7 = 0.8) and a 0.001 shortage.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
+
+use PHPUnit\Framework\Attributes\DataProvider;
 
 final class BatchReservationPickTest extends CharacterizationTestCase
 {
@@ -179,6 +182,57 @@ final class BatchReservationPickTest extends CharacterizationTestCase
         $this->assertSame([$b['X'] => 4.0, $b['Y'] => 2.0], self::soldFrom($line));
         $this->assertEqualsWithDelta(0.0, self::rest($b['X']), 0.001);
         $this->assertEqualsWithDelta(3.0, self::rest($b['Y']), 0.001);
+    }
+
+    /** @return array<string, array{float, float}> Y's quantity => [Y's rest after both orders] */
+    public static function fractionalSplits(): array
+    {
+        return ['exact split' => [0.7, 0.0], 'stock to spare' => [0.8, 0.1]];
+    }
+
+    /**
+     * Another line holds 0.1 of X's 0.2, so 0.8 is 0.1 from X and 0.7 from Y. 0.8 - 0.1 - 0.7 and 0.1 + 0.7 are
+     * not exactly 0.8 in floating point; the delivery must still match.
+     */
+    #[DataProvider('fractionalSplits')]
+    public function test_a_fractional_split_around_a_reservation_is_delivered(float $y, float $yAfter): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 0.2, 'Y' => $y]);
+        [$order1, $line1] = $this->order($item, 0.1);
+        self::reserve($line1, $item, $b['X'], 0.1);
+        [$order2, $line2] = $this->order($item, 0.8);
+
+        $this->deliver($order2, 0.8);
+
+        $sold = self::soldFrom($line2);
+        $this->assertCount(2, $sold, 'delivered from both batches');
+        $this->assertEqualsWithDelta(0.1, $sold[$b['X']] ?? 0, 0.0001, 'the free 0.1 on X');
+        $this->assertEqualsWithDelta(0.7, $sold[$b['Y']] ?? 0, 0.0001, '0.7 from Y');
+        $this->assertEqualsWithDelta(0.1, (float)self::one('SELECT antal FROM reservation WHERE linje_id = $1', [$line1])['antal'], 0.0001, 'order 1 keeps its 0.1');
+
+        $this->deliver($order1, 0.1);
+
+        $this->assertEqualsWithDelta(0.1, array_sum(self::soldFrom($line1)), 0.0001);
+        $this->assertEqualsWithDelta(0.0, self::rest($b['X']), 0.0001);
+        $this->assertEqualsWithDelta($yAfter, self::rest($b['Y']), 0.0001);
+    }
+
+    /** A real shortage of 0.001 still stops the delivery without writes. */
+    public function test_a_fractional_shortage_still_stops_the_delivery(): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 0.2, 'Y' => 0.699]);
+        [, $line1] = $this->order($item, 0.1);
+        self::reserve($line1, $item, $b['X'], 0.1);
+        [$order2, $line2] = $this->order($item, 0.8);
+
+        $this->deliver($order2, 0.8);
+
+        $this->assertSame([], self::soldFrom($line2), 'nothing is delivered');
+        $this->assertEqualsWithDelta(0.2, self::rest($b['X']), 0.0001);
+        $this->assertEqualsWithDelta(0.699, self::rest($b['Y']), 0.0001);
+        $this->assertNull(self::one('SELECT linje_id FROM reservation WHERE linje_id = $1', [$line2]), 'no reservation is saved for order 2');
     }
 
     /** A line's own reservation is not counted as held by someone else. */
