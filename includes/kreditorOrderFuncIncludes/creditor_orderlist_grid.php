@@ -12,6 +12,9 @@
 // 20261125 CDX/NTR Escape text and dropdown cells with the shared grid text helper before rendering.
 // 20261126 CDX/NTR Pass LATIN9 text through the shared encoding-aware grid text preparation.
 // 20261218 CL/MJ SST-1166 The print rules come from grid/printStyle.php, so a printed list has all the rows of the page shown.
+// 20261219 CL/MMR SST-1200 A stored column setup row only counts when it has a usable 'field' (grid_setup_row_field()).
+//                 A setup without any such row is treated as empty, so the code's columns show and nothing is saved as hidden.
+//                 Saving the column editor drops such stored rows (same change as includes/grid.php).
 
 include_once(__DIR__ . '/../grid/text.php');
 include_once(__DIR__ . '/../grid/printStyle.php');
@@ -752,6 +755,24 @@ function grid_known_header_texts($column) {
 
     return array_values(array_unique(array_merge($known, $cache[$tekstId])));
 }
+
+/**
+ * SST-1200: the field name a stored column setup row is matched on.
+ *
+ * Saldi itself always writes 'field', but a damaged or externally inserted setup can hold rows
+ * such as 1, {"width":2} or {"field":["x"]}. Such a row says nothing about any column, so every
+ * reader skips it instead of letting it decide whether the setup is legacy or empty.
+ *
+ * @param mixed $row One row of datatables.column_setup (decoded).
+ * @return string|int|null The row's field name, or null when the row has no usable one.
+ */
+function grid_setup_row_field($row) {
+    if (!is_array($row) || !isset($row['field'])) return null;
+    $field = $row['field'];
+    if (!is_string($field) && !is_int($field)) return null;
+    return empty($field) ? null : $field;
+}
+
 /**
  * SD-685 review: does this stored setup predate the per-row 'visible' flag?
  *
@@ -760,15 +781,20 @@ function grid_known_header_texts($column) {
  * merge_column_setup() keeps those columns out; the first save writes the flags, after which
  * code columns added later surface again.
  *
+ * SST-1200: only rows with a field name count, so a setup made only of rows without one is
+ * treated as empty rather than as a legacy setup in which the user removed every column.
+ *
  * @param array $setup The column setup stored in datatables.column_setup (decoded).
- * @return bool True when the setup has rows and none of them carries a 'visible' flag.
+ * @return bool True when the setup has rows with a field name and none of them carries a 'visible' flag.
  */
 function grid_setup_is_legacy(array $setup) {
-    if (empty($setup)) return false;
+    $hasRows = false;
     foreach ($setup as $row) {
-        if (is_array($row) && array_key_exists('visible', $row)) return false;
+        if (grid_setup_row_field($row) === null) continue;
+        if (array_key_exists('visible', $row)) return false;
+        $hasRows = true;
     }
-    return true;
+    return $hasRows;
 }
 
 /**
@@ -783,7 +809,7 @@ function grid_setup_is_legacy(array $setup) {
 function grid_setup_added_since_setup(array $setup) {
     $rows = array();
     foreach ($setup as $row) {
-        if (is_array($row) && !empty($row['addedSinceSetup']) && empty($row['visible'])) {
+        if (grid_setup_row_field($row) !== null && !empty($row['addedSinceSetup']) && empty($row['visible'])) {
             $rows[] = $row;
         }
     }
@@ -806,7 +832,7 @@ function normalize_legacy_column_setup(array $setup, array $codeColumns) {
     $known = array();
     $rows = array();
     foreach ($setup as $row) {
-        if (!is_array($row) || empty($row['field'])) continue;
+        if (grid_setup_row_field($row) === null) continue;
         if (!array_key_exists('visible', $row)) $row['visible'] = true;
         $rows[] = $row;
         $known[$row['field']] = true;
@@ -857,11 +883,12 @@ function merge_column_setup(array $setup, array $codeColumns, $honourRemovedColu
     $prefs = array();
     $order = array();
     foreach (array_values($setup) as $index => $row) {
-        if (empty($row['field']) || isset($prefs[$row['field']])) {
+        $field = grid_setup_row_field($row);
+        if ($field === null || isset($prefs[$field])) {
             continue;
         }
-        $prefs[$row['field']] = $row;
-        $order[$row['field']] = $index;
+        $prefs[$field] = $row;
+        $order[$field] = $index;
     }
 
     // SD-685 review: see grid_setup_is_legacy() - in a setup saved before the flags existed an
@@ -1857,7 +1884,8 @@ function save_column_setup($id) {
     // delete button ('-') now records the column as hidden instead of dropping the row,
     // because the code, not this list, defines which columns exist.
     $rows = array_filter($rows, function ($row) {
-        if (empty($row['field'])) {
+        // SST-1200: a posted field must be a plain field name, like a stored one.
+        if (grid_setup_row_field($row) === null) {
             return false;
         }
         return isset($row['pos']) && $row['pos'] !== null && ($row['pos'] === '-' || is_numeric($row['pos']));
@@ -1911,7 +1939,9 @@ function save_column_setup($id) {
     $storedRows = ($stored && isset($stored['column_setup'])) ? json_decode($stored['column_setup'], true) : array();
     if (is_array($storedRows)) {
         foreach ($storedRows as $storedRow) {
-            if (!empty($storedRow['field']) && !isset($postedFields[$storedRow['field']])
+            // SST-1200: a stored row without a usable field name is dropped, as the load ignores it.
+            $storedField = grid_setup_row_field($storedRow);
+            if ($storedField !== null && !isset($postedFields[$storedField])
                     && isset($storedRow['visible']) && $storedRow['visible'] === false) {
                 $rows[] = $storedRow;
             }

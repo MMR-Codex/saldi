@@ -4,6 +4,7 @@
 //                "new column" row is not a column, and a column the user hid has to
 //                stay hidden across the next save. Every grid implementation that
 //                offers the editor is covered, because the function is duplicated.
+// 20261219 CL/MMR SST-1200 A stored or posted row without a usable field name is dropped on save instead of failing.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -300,5 +301,78 @@ final class SaveColumnSetupTest extends TestCase
             'a visible stored row the POST replaced must not be restored');
         self::assertSame(array('konto', 'beskrivelse'), array_column($stored, 'field'));
         self::assertSame(array(true, true), array_column($stored, 'visible'));
+    }
+
+    /**
+     * Stored setups that hold rows without a usable field name next to a column the user hid.
+     *
+     * @return array<string, array{0: string, 1: array}>
+     */
+    public static function implementationAndBrokenStoredRowProvider(): array
+    {
+        $rows = array(
+            'an array field' => array('field' => array('x')),
+            'a hidden array field' => array('field' => array('x'), 'visible' => false),
+            'a hidden boolean field' => array('field' => true, 'visible' => false),
+            'a bare number' => 1,
+        );
+        $cases = array();
+        foreach (self::implementationProvider() as $implementation => $path) {
+            foreach ($rows as $rowName => $row) {
+                $cases[$implementation . ': ' . $rowName] = array($path[0], $row);
+            }
+        }
+        return $cases;
+    }
+
+    /**
+     * SST-1200: the load ignores a stored row without a usable field name, so the user can
+     * reach the editor; saving it must neither fail on that row nor keep it.
+     *
+     * @param string $relativePath The implementation under test.
+     * @param mixed $brokenRow The stored row without a usable field name.
+     * @return void
+     */
+    #[DataProvider('implementationAndBrokenStoredRowProvider')]
+    public function testAStoredRowWithoutAUsableFieldIsDroppedOnSave($relativePath, $brokenRow): void
+    {
+        $this->loadImplementation($relativePath);
+        $GLOBALS['saldi_test_column_setup'] = json_encode(array(
+            $brokenRow,
+            array('field' => 'konto', 'visible' => false),
+        ));
+
+        $this->save(array(
+            1 => $this->postedRow('1', 'varenr'),
+            2 => $this->postedRow('2', 'beskrivelse'),
+            3 => $this->postedRow('3', ''),
+        ));
+
+        $stored = $this->storedRows();
+        self::assertSame(array('varenr', 'beskrivelse', 'konto'), array_column($stored, 'field'));
+        self::assertSame(array(true, true, false), array_column($stored, 'visible'), 'the column the user hid stays hidden');
+        self::assertSame(array('varenr', 'beskrivelse'),
+            array_column(merge_column_setup($stored, $this->codeColumns()), 'field'));
+    }
+
+    /**
+     * SST-1200: a posted row whose field is not a plain field name is not a column.
+     *
+     * @param string $relativePath The implementation under test.
+     * @return void
+     */
+    #[DataProvider('implementationProvider')]
+    public function testAPostedRowWithAnArrayFieldIsNotStored($relativePath): void
+    {
+        $this->loadImplementation($relativePath);
+
+        $broken = $this->postedRow('2', '');
+        $broken['field'] = array('varenr');
+        $this->save(array(
+            1 => $this->postedRow('1', 'beskrivelse'),
+            2 => $broken,
+        ));
+
+        self::assertSame(array('beskrivelse'), array_column($this->storedRows(), 'field'));
     }
 }

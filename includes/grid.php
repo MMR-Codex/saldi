@@ -51,6 +51,7 @@ Regards:) 20260220 LOE
 // 20261218 CL/MJ SST-1166 The print rules come from grid/printStyle.php, so a printed list has all the rows of the page shown.
 // 20261219 CL/MMR SST-1200 A stored column setup row only counts when it has a usable 'field' (grid_setup_row_field()).
 //                 A setup without any such row is treated as empty, so the code's columns show and nothing is saved as hidden.
+//                 Saving the column editor drops such stored rows instead of failing on them.
 ######################### >>>>>>>EndNotice<<<<<<<<<<<<##############################
 include_once(__DIR__ . '/grid/text.php');
 include_once(__DIR__ . '/grid/printStyle.php');
@@ -2069,7 +2070,8 @@ function save_column_setup($id) {
     // delete button ('-') now records the column as hidden instead of dropping the row,
     // because the code, not this list, defines which columns exist.
     $rows = array_filter($rows, function ($row) {
-        if (empty($row['field'])) {
+        // SST-1200: a posted field must be a plain field name, like a stored one.
+        if (grid_setup_row_field($row) === null) {
             return false;
         }
         return isset($row['pos']) && $row['pos'] !== null && ($row['pos'] === '-' || is_numeric($row['pos']));
@@ -2125,7 +2127,9 @@ function save_column_setup($id) {
     $storedRows = ($stored && isset($stored['column_setup'])) ? json_decode($stored['column_setup'], true) : array();
     if (is_array($storedRows)) {
         foreach ($storedRows as $storedRow) {
-            if (!empty($storedRow['field']) && !isset($postedFields[$storedRow['field']])
+            // SST-1200: a stored row without a usable field name is dropped, as the load ignores it.
+            $storedField = grid_setup_row_field($storedRow);
+            if ($storedField !== null && !isset($postedFields[$storedField])
                     && isset($storedRow['visible']) && $storedRow['visible'] === false) {
                 $rows[] = $storedRow;
             }
