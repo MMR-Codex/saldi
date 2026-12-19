@@ -20,6 +20,7 @@
 // History:
 // 20261219 CL/MMR SST-1161 Created.
 //                 The 19 % VAT group gets its own VAT account; a VAT-free line and VAT groups without a VAT account are tested (Codex).
+//                 A department VAT account that is not a whole number in the chart stops the invoice, on the page and for web services (Codex).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -334,6 +335,101 @@ final class DepartmentVatInvoiceTest extends CharacterizationTestCase
         $this->assertStringContainsString("Momskode S$code mangler kontonummer for salgsmoms", $this->bogforHtml, 'the invoice stops with a message');
         $this->assertNull(self::one('SELECT id FROM transaktioner WHERE ordre_id = $1 LIMIT 1', [$orderId]), 'nothing is posted');
         $this->assertLessThan(3, (int)self::one('SELECT status FROM ordrer WHERE id = $1', [$orderId])['status'], 'the order is not invoiced');
+    }
+
+    /**
+     * An order from the department in self::DEPARTMENT, one line of 200 on the 19 % account, saved on the order page with
+     * the department's 25 %; then the department VAT group's account (SM box1) is set to $account until tearDown().
+     *
+     * @return array{order:int, line:int, vatAccount:int}
+     */
+    private function departmentOrderWithVatAccount(string $account): array
+    {
+        $this->departments();
+        $this->departmentVatOn();
+        $abroad = self::itemOnA19PercentAccount(200.00);
+        $orderId = $this->orderMadeOnThePage(self::$fx->debtor(), [[$abroad['item']['varenr'], '1']]);
+        $group = self::one("SELECT id, box1 FROM grupper WHERE art = 'SM' AND kodenr = $1 AND fiscal_year = $2", [self::DEPARTMENT, self::$regnaar]);
+        $this->restore[] = ['UPDATE grupper SET box1 = $1 WHERE id = $2', [$group['box1'], $group['id']]];
+        self::rows('UPDATE grupper SET box1 = $1 WHERE id = $2', [str_replace('{vat}', (string)$group['box1'], $account), $group['id']]);
+        $line = self::one('SELECT id FROM ordrelinjer WHERE ordre_id = $1 AND vare_id > 0', [$orderId]);
+        return ['order' => $orderId, 'line' => (int)$line['id'], 'vatAccount' => (int)$group['box1']];
+    }
+
+    /** An account number with no row in the year's chart. */
+    private static function accountNotInTheChart(): string
+    {
+        return (string)self::one(
+            'SELECT g AS kontonr FROM generate_series(9100, 9899) g WHERE NOT EXISTS (SELECT 1 FROM kontoplan k WHERE k.kontonr = g AND k.regnskabsaar = $1) ORDER BY g DESC LIMIT 1',
+            [self::$regnaar]
+        )['kontonr'];
+    }
+
+    /** Nothing of the invoice is written, and the saved line is as the order page left it. */
+    private function assertNothingInvoiced(array $case): void
+    {
+        $this->assertNull(self::one('SELECT id FROM transaktioner WHERE ordre_id = $1 LIMIT 1', [$case['order']]), 'nothing is posted');
+        $this->assertNull(self::one('SELECT id FROM openpost WHERE refnr = $1 LIMIT 1', [$case['order']]), 'no open item');
+        $this->assertLessThan(3, (int)self::one('SELECT status FROM ordrer WHERE id = $1', [$case['order']])['status'], 'the order is not invoiced');
+        $line = self::one('SELECT momssats, vat_account FROM ordrelinjer WHERE id = $1', [$case['line']]);
+        $this->assertSame([25.0, $case['vatAccount']], [(float)$line['momssats'], (int)$line['vat_account']], 'the saved line is unchanged');
+    }
+
+    /** @return array<string, array{0:string, 1:string}> the department VAT account as stored, and the message */
+    public static function unusableDepartmentVatAccounts(): array
+    {
+        return [
+            'not in the chart' => ['notInTheChart', 'findes ikke i kontoplanen'],
+            'a fraction' => ['{vat}.5', 'har et ugyldigt kontonummer for salgsmoms'],
+            'letters after the number' => ['{vat}x', 'har et ugyldigt kontonummer for salgsmoms'],
+        ];
+    }
+
+    /**
+     * A department VAT account that is not a whole account number in the year's chart stops the invoice with a message
+     * naming the VAT code. It was posted: a number not in the chart got the VAT, and «7680.5» or «7680x» posted on 7680.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('unusableDepartmentVatAccounts')]
+    public function test_an_unusable_department_vat_account_stops_the_invoice(string $account, string $message): void
+    {
+        $case = $this->departmentOrderWithVatAccount($account === 'notInTheChart' ? self::accountNotInTheChart() : $account);
+
+        $this->pressFakturer($case['order']);
+
+        $this->assertStringContainsString('Momskode S' . self::DEPARTMENT, $this->bogforHtml, 'the message names the VAT code');
+        $this->assertStringContainsString($message, $this->bogforHtml, 'the invoice stops with a message');
+        $this->assertNothingInvoiced($case);
+    }
+
+    /** A web service caller (remoteBooking, the APIs) gets the message back, and its transaction is closed. */
+    public function test_an_unusable_department_vat_account_answers_a_web_service_caller(): void
+    {
+        $case = $this->departmentOrderWithVatAccount(self::accountNotInTheChart());
+
+        $res = $this->runChildJson('run_order_invoice.php', ['invoice-webservice', $case['order'], CharacterizationEnv::testDb()]);
+
+        $this->assertStringContainsString('findes ikke i kontoplanen', (string)$res['bogfor'], 'bogfor() answers with the message');
+        $this->assertSame(0, $res['transactionDepth'], 'no transaction is left open');
+        $this->assertTrue($res['connectionIdle'], 'the connection is idle');
+        $this->assertNothingInvoiced($case);
+    }
+
+    /** @return array<string, array{0:string}> */
+    public static function usableDepartmentVatAccounts(): array
+    {
+        return ['as it is' => ['{vat}'], 'with a plus sign' => ['+{vat}'], 'with leading zeros' => ['00{vat}']];
+    }
+
+    /** The ways the database reads a whole account number still post the VAT on that account. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('usableDepartmentVatAccounts')]
+    public function test_a_whole_department_vat_account_posts_the_vat_on_it(string $account): void
+    {
+        $case = $this->departmentOrderWithVatAccount($account);
+
+        $this->assertSame('', $this->pressFakturer($case['order']), 'posting is not refused');
+
+        $this->assertSame(250.0, $this->balancedReceivable($case['order']), 'the receivable is 200 + 50');
+        $this->assertSame(50.0, self::credited($case['order'], $case['vatAccount']), 'output VAT 50 on the department\'s VAT account');
     }
 
     /**
