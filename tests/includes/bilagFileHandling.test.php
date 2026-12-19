@@ -156,9 +156,9 @@ namespace {
 	 *                 The temp copy also clears hidden names and is not written when its name cannot be cleared or the folder is a link (SST-1080).
 	 *                 A read-only temp folder: no copy, nothing changed, no PHP warning (checked with a scoped handler, no @) (SST-1080).
 	 * 20261214 CL/MMR The read-only temp folder part runs only where chmod 0555 makes the folder unwritable; root in the CI container still writes there (SST-1080).
- * 20261219 CL/MMR The fake convert writes to its last argument (pdf: prefix) and can fail in several ways (convert-mode); a failed conversion keeps the image byte for byte and leaves no pdf,
- *                 a pdf that appears during the conversion is kept, a large image is shrunk by convert (no mogrify), and the Bilagspulje uses the same helper (SST-1085).
- *                 The one-line stubs with several statements are split, one statement per line (php-statements guardrail from master).
+	 * 20261219 CL/MMR The fake convert writes to its last argument (pdf: prefix) and can fail in several ways (convert-mode); a failed conversion keeps the image byte for byte and leaves no pdf,
+	 *                 a pdf that appears during the conversion is kept, a large image is shrunk by convert (no mogrify), and the Bilagspulje uses the same helper (SST-1085).
+	 *                 The one-line stubs with several statements are split, one statement per line (php-statements guardrail from master).
 	 */
 	final class bilagFileHandling extends TestCase
 	{
