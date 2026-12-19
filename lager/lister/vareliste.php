@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- lager/lister/vareliste.php --- ver 5.1.1 --- 2026.11.13 ---
+// ---- lager/lister/vareliste.php --- ver 5.1.1 --- 2026.12.19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -37,6 +37,7 @@
 // 20261026 LOE MB-65: assign module 9 so the Items right is consulted before the page opens.
 // 20260916 SS Declared $permission_key (roles & permissions, phase 3)
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261219 CL/MMR SST-1182 A new or reset setup shows the price incl. VAT when «Vis priser med moms på varekort» is on (it was the other way round), and a missing setting counts as off, as on the item card. The grid id is unchanged, and a stored setup keeps exactly the price columns it has.
 @session_start();
 $s_id = session_id();
 
@@ -75,8 +76,15 @@ $grid_start = microtime(true);
 include(get_relative() . "includes/grid.php");
 log_performance("Grid include loaded", $grid_start);
 
+// SST-1182: $vatOnItemCard only builds the grid id (varelst1/varelst), exactly as before, so every
+// user's saved column setup and search are found again. Which price a new or reset setup shows
+// follows the setting as the item card reads it: «Vis priser med moms på varekort» on shows the
+// price incl. VAT, off or a missing setting shows the price excl. VAT. A stored setup keeps exactly
+// the price columns it has, so both are code-hidden while one is stored (grid_has_stored_setup()).
 $vatOnItemCard = get_settings_value("vatOnItemCard", "items", "on") == "on"
     ? true : false;
+$showPricesWithVat = (bool)get_settings_value("vatOnItemCard", "items", "");
+$priceSetupStored = grid_has_stored_setup("varelst$vatOnItemCard");
 
 // Columnconfig
 
@@ -388,7 +396,7 @@ $columns[] = array(
     "type" => "number",
     "align" => "right",
     "width" => "0.5",
-    "hidden" => (!$vatOnItemCard),
+    "hidden" => $priceSetupStored || $showPricesWithVat,
     "sqlOverride" => "v.salgspris"
 );
 $columns[] = array(
@@ -398,7 +406,7 @@ $columns[] = array(
     "type" => "number",
     "align" => "right",
     "width" => "0.5",
-    "hidden" => $vatOnItemCard,
+    "hidden" => $priceSetupStored || !$showPricesWithVat,
     "sqlOverride" => "CASE 
         WHEN vg.box7 = 'on' THEN v.salgspris
         ELSE (100+sm.box2::float)/100*v.salgspris
