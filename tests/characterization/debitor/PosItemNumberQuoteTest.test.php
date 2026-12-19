@@ -20,6 +20,7 @@
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
+require_once __DIR__ . '/../../../includes/std_func.php'; // ifset()
 
 final class PosItemNumberQuoteTest extends CharacterizationTestCase
 {
@@ -39,6 +40,12 @@ final class PosItemNumberQuoteTest extends CharacterizationTestCase
             VALUES ('POS','2',$1,'localhost','','','','','','on')", [self::$regnaar]);
         self::rows("INSERT INTO grupper (art,kodenr,fiscal_year,box2,box3)
             VALUES ('POS','3',$1,'10','')", [self::$regnaar]);
+        // A side menu (H, shown all day) with one button that opens menu 92 (funktion 2): its link carries the typed item number.
+        self::rows("DELETE FROM grupper WHERE art='POSBUT'");
+        self::rows("INSERT INTO grupper (art,kodenr,kode,beskrivelse,box1,box2,box3,box4,box5,box6,box7,box8,box12)
+            VALUES ('POSBUT','91','H','Side','!','1','1','30','100','on','00:00','23:59','')");
+        self::rows("DELETE FROM pos_buttons WHERE menu_id = 91");
+        self::rows("INSERT INTO pos_buttons (menu_id,col,row,beskrivelse,vare_id,funktion,color) VALUES (91,1,1,'Menu 92',92,2,'')");
     }
 
     protected function setUp(): void
@@ -102,7 +109,7 @@ final class PosItemNumberQuoteTest extends CharacterizationTestCase
             [$query, CharacterizationEnv::sessionId(), $post === [] ? '' : http_build_query($post)]
         );
         $this->assertStringNotContainsString('Fatal error', $res['html'], "pos_ordre.php?$query crashed");
-        return ['html' => (string)$res['html'], 'warnings' => $res['warnings'] ?? []];
+        return ['html' => (string)$res['html'], 'warnings' => ifset($res, 'warnings', [])];
     }
 
     /**
@@ -113,7 +120,7 @@ final class PosItemNumberQuoteTest extends CharacterizationTestCase
     private static function form(array $page): array
     {
         preg_match("/<form name='pos_ordre' action='pos_ordre\\.php\\?([^']*)'/", $page['html'], $m);
-        return ['query' => html_entity_decode($m[1] ?? '', ENT_QUOTES), 'fields' => PageForm::fields($page['html'], 'pos_ordre')];
+        return ['query' => html_entity_decode(ifset($m, 1, ''), ENT_QUOTES), 'fields' => PageForm::fields($page['html'], 'pos_ordre')];
     }
 
     /** The SQL errors the request ran into, as db_select()/db_modify() report them on the page. */
@@ -142,9 +149,9 @@ final class PosItemNumberQuoteTest extends CharacterizationTestCase
         $this->assertSame([], self::sqlErrors($page), "$what runs no broken SQL");
         $this->assertStringNotContainsString("name='vareopslag'", $page['html'], "$what does not open the item lookup");
         $fields = self::form($page)['fields'];
-        $this->assertSame($varenr, $fields['varenr_ny'] ?? null, "$what shows the item number as typed");
+        $this->assertSame($varenr, ifset($fields, 'varenr_ny'), "$what shows the item number as typed");
         $this->assertArrayHasKey('antal_ny', $fields, "$what goes on to the quantity");
-        $this->assertSame('50,00', $fields['pris_old'] ?? null, "$what shows the price with VAT");
+        $this->assertSame('50,00', ifset($fields, 'pris_old'), "$what shows the price with VAT");
     }
 
     /** Enter in the quantity field: the line is saved. */
@@ -200,5 +207,23 @@ final class PosItemNumberQuoteTest extends CharacterizationTestCase
         $this->assertSame([], self::sqlErrors($saved), 'Enter after the quantity runs no broken SQL');
         $this->assertSame([['vare_id' => (string)$item['id'], 'varenr' => $varenr, 'antal' => '1', 'pris' => '40']],
             $this->lines(), 'one line of the item at 40,00 kr. ex VAT');
+    }
+
+    /**
+     * The side menu drawn with a typed item number: the button's link is one JavaScript string,
+     * and the item number comes back from its query as typed.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('itemNumbers')]
+    public function test_the_side_menu_link_carries_the_typed_item_number(string $varenr, string $barcode): void
+    {
+        $this->item($varenr, $barcode);
+        $typed = $barcode !== '' ? $barcode : $varenr;
+
+        $page = $this->till('id=0&kasse=1', ['varenr_ny' => $typed, 'fokus' => 'varenr_ny']);
+        $this->assertSame([], self::sqlErrors($page), 'the side menu runs no broken SQL');
+        $this->assertSame(1, preg_match('/<span onclick = "location\.href = \'([^\'"]*sidemenu=92[^\'"]*)\'">/', $page['html'], $m),
+            'the menu button\'s handler is one quoted JavaScript string');
+        parse_str((string)parse_url(html_entity_decode($m[1], ENT_QUOTES), PHP_URL_QUERY), $query);
+        $this->assertSame($typed, ifset($query, 'varenr_ny'), 'the link carries the item number as typed');
     }
 }
