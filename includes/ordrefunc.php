@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-15 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -236,6 +236,7 @@
 //                linjeopdat() does the same when a line's own delivery of an item without batch control is taken back.
 // 20261215 CL/SS SST-821 sidehoved() menu T: Tilbage follows the returside (e.g. Kassespor, popup luk.php) instead of always the order list; order-list and order targets keep the order list.
 //                The returside goes through nav_sanitize_returside() first: finans/ordre.php passes it straight from the request (review).
+// 20261219 CL/MMR SST-1175 find_pris() escapes the item number in its own query, so an item number with an apostrophe (ABC'1) no longer stops the till.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -3689,7 +3690,8 @@ function find_pris($varenr)
 		}
 	}
 	# <- 20140704 + !$pris && herunder.
-	$qtxt = "select * from varer where varenr = '$varenr' or stregkode='$varenr' limit 1";
+	$varenrSql = db_escape_string($varenr); # SST-1175 callers pass the item number as typed or as stored
+	$qtxt = "select * from varer where varenr = '$varenrSql' or stregkode='$varenrSql' limit 1";
 	if (!$pris && $r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 		$vare_id = $r['id'];
 		$vg = $r['gruppe'];

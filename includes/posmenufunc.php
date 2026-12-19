@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/posmenufunc.php --- ver 5.1.1 --- 2026.12.01 ---
+//--- includes/posmenufunc.php --- ver 5.1.1 --- 2026.12.19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -61,6 +61,7 @@
 // 20261117 CL/MMR MB-162 The Ekspedient button opens the password dialog with the user preselected (skift_bruger=1) instead of switching user without a password.
 // 20261130 CL/MMR MB-162 The active Ekspedient button is matched as a string, so the user 01 does not also light up the button for 1.
 // 20261201 CDX/NTR Pass the sale, register and window context from both POS delivery-note buttons.
+// 20261219 CL/MMR SST-1175 menubuttons(): the item number of the line being typed is escaped for the follow-up item lookup, now that the till keeps it as typed.
 
 include(__DIR__ . "/posmenufunc_includes/buttonFunc.php");
 require_once __DIR__ . '/stdFunc/navStack.php';
@@ -139,7 +140,7 @@ if (!function_exists('menubuttons')) {
 		($r['box7']) ? $bord = explode(chr(9), $r['box7']) : $bord = array(); #20140508
 
 		if ($varenr_ny && $plads == 'H') { #20140702
-			$tmp = strtolower($varenr_ny);
+			$tmp = db_escape_string(strtolower($varenr_ny)); # SST-1175 the till keeps the typed number unescaped
 			$r = db_fetch_array(db_select("select id,folgevare from varer where lower(varenr) = '$tmp' or lower(stregkode) = '$tmp'", __FILE__ . " linje " . __LINE__));
 			$vare_id = $r['id'];
 			if ($r['folgevare'] < 0) {
