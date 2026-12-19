@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-15 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -236,6 +236,8 @@
 //                linjeopdat() does the same when a line's own delivery of an item without batch control is taken back.
 // 20261215 CL/SS SST-821 sidehoved() menu T: Tilbage follows the returside (e.g. Kassespor, popup luk.php) instead of always the order list; order-list and order targets keep the order list.
 //                The returside goes through nav_sanitize_returside() first: finans/ordre.php passes it straight from the request (review).
+// 20261219 CL/MMR SST-1168 linjeopdat(): with two or more lagerstatus rows for the warehouse and variant, a delivery adds them up and keeps the sum on the oldest row.
+//                 It kept the row the database returned first with its own stock only and deleted the others, so the stock on them was lost.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -711,18 +713,30 @@ function linjeopdat($id, $gruppe, $linje_id, $beholdning, $vare_id, $antal, $pri
 			}
 		}
 		$tmp = $antal * -1;
-		$qtxt = "select id,beholdning from lagerstatus where vare_id='$vare_id' and variant_id = '$variant_id' and lager='$lager'";
-		$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__)); #20161011 + næste 2
+		# SST-1168 An item can have more than one lagerstatus row for the same warehouse and variant. The rows are locked in a
+		# fixed order and added up; the oldest row keeps the sum with this line's change, and the others are deleted.
+		# Before, the row the database happened to return first was kept with its own stock only, and the stock on the deleted
+		# rows was lost.
+		$qtxt = "select id,beholdning from lagerstatus where vare_id='$vare_id' and variant_id = '$variant_id' and lager='$lager' order by id for update";
+		$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+		$keepId = 0;
+		$warehouseStock = 0;
+		while ($r = db_fetch_array($q)) {
+			if (!$keepId) {
+				$keepId = (int) $r['id'];
+			}
+			$warehouseStock += (float) $r['beholdning'];
+		}
 		// A redirected warehouse receives this line's delta, never the item's total across warehouses.
 		if ($lager > 0 || $warehouseRedirected) {
-			$ny_beh = (float) ifset($r, 'beholdning', 0) + $tmp;
+			$ny_beh = $warehouseStock + $tmp;
 		} else {
 			$ny_beh = $beholdning;
 		}
-		if (ifset($r, 'id')) {
-			$qtxt = "delete from lagerstatus where vare_id='$vare_id' and variant_id = '$variant_id' and lager='$lager' and id !='$r[id]'";
+		if ($keepId) {
+			$qtxt = "delete from lagerstatus where vare_id='$vare_id' and variant_id = '$variant_id' and lager='$lager' and id !='$keepId'";
 			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-			$qtxt = "update lagerstatus set beholdning='$ny_beh' where id='$r[id]'";
+			$qtxt = "update lagerstatus set beholdning='$ny_beh' where id='$keepId'";
 		} else {
 			$qtxt = "insert into lagerstatus (vare_id,variant_id,beholdning,lager) values ('$vare_id','$variant_id','$tmp','$lager')";
 		}
