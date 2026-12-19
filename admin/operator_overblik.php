@@ -1,7 +1,7 @@
 <?php
 @session_start();
 $s_id=session_id();
-// --- admin/operator_overblik.php --- ver 5.1.1 --- 2026-11-13 ---
+// --- admin/operator_overblik.php --- ver 5.1.1 --- 2026-12-19 ---
 // 20261012 CL/ASR Operator copy of index/admin_menu.php for Saldi staff only (vr_require_operator). The original page is
 //                  unchanged for bookkeepers and everyone else; this copy carries the operator panel's changes.
 // LICENSE
@@ -27,6 +27,7 @@ $s_id=session_id();
 //                  rights and gating as before ($admin/$oprette/$slette, $revisorregnskab/$forhandlerregnskab,
 //                  settings.useAdminPanel, ROTARY). Partner users land on their own menu.
 // 20261113 CL/ASR The user name is escaped before it reaches SQL (review #785).
+// 20261219 CL/MMR SST-1181 «Slet regnskab» says what the page does (deletes a closed account) and where a reset is: on the account's Indstillinger tab.
 
 $css="../css/standard.css";
 $title="Administration";
@@ -66,7 +67,7 @@ $desc = array(
 	'vis_regnskaber.php' => vr_t('Alle regnskaber, grupperet efter bogholder og koncern','All accounts, grouped by accountant and group'),
 	'partnere.php'       => vr_t('Bogholdere, revisorer og koncerner med adgang til flere regnskaber','Accountants and groups with access to several accounts'),
 	'operator_opret.php'          => vr_t('Nyt regnskab med standardkontoplan','New account with the standard chart of accounts'),
-	'operator_slet.php'  => vr_t('Slet eller nulstil et regnskab','Delete or reset an account'),
+	'operator_slet.php'  => vr_t('Slet et lukket regnskab. Nulstil et regnskab på regnskabets fane Indstillinger','Delete a closed account. Reset an account on its Settings tab'),
 	'operator_brugere.php'  => vr_t('Brugere i administrationslaget','Users in the administration layer'),
 	'operator_indstillinger.php' => vr_t('Indstillinger for installationen','Installation settings'),
 	'operator_panel.php'    => vr_t('Alle regnskaber med abonnement, forbrug, brugere, betalinger og indstillinger','All accounts with subscription, usage, users, payments and settings'),
