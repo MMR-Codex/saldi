@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-08 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -210,6 +210,7 @@
 //                 The cast used to post the cost on account 1100; the base stopped on the database error.
 // 20261201 CL/MMR SST-1008 batchSalgAccountNumber() accepts «+1100» and «00000001100» like the database does, and «abc» is called invalid, not missing (Codex).
 // 20261208 CL/MMR SST-1008 bogfor() and batch_salg(): braces on the one-line bodies in the edited blocks, and the voucher include is anchored with __DIR__ (Codex).
+// 20261219 CL/MMR SST-1199 batch(): the automatic pick takes only what other order lines have not reserved on a batch, so their delivery no longer takes it below 0.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -1341,12 +1342,15 @@ function batch($linje_id)
 			}
 			$k_ordreantal = $x;
 			if (!$valgt) {
-				if ($rest[$x] >= $lev_rest) {
+				// 20261219 CL/MMR SST-1199 Only what other order lines have not reserved on the batch can be picked,
+				// as the batch window shows it; picking their units let their delivery take the batch below 0.
+				$fri = max(0, round($rest[$x] - $reserveret[$x], 3));
+				if ($fri >= $lev_rest) {
 					$valg[$x] = $lev_rest;
 					$lev_rest = 0;
 				} else {
-					$valg[$x] = $rest[$x];
-					$lev_rest = $lev_rest - $rest[$x];
+					$valg[$x] = $fri;
+					$lev_rest = $lev_rest - $fri;
 				}
 			}
 		}
