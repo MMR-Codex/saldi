@@ -164,6 +164,7 @@ namespace {
 	 *                 The temp copy is not written through a link with its name, and a removed temp/<db> is made again (SST-1130).
 	 *                 Codex round 1: ?hent= opens the file of its own entry when clicked, says so for a missing or foreign name; the newest upload of a name opens and is listed once;
 	 *                 Delete takes the deleted first name's old doc_<id> out of use (SST-1130).
+	 *                 Codex round 2: ?hent= sends only the file's bytes; a replaced untagged file keeps its sibling open; a replaced and deleted old file never reaches another name (SST-1130).
 	 */
 	final class bilagFileHandling extends TestCase
 	{
@@ -822,9 +823,103 @@ namespace {
 			rename($tagged, $this->root . '/lost');
 			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: new.pdf', $this->hent(801, 903, 'new.pdf'));
 			$this->assertFileDoesNotExist("$folder/doc_903");
-			$retired = preg_grep('/^doc_903\.slettet-\d{14}-[0-9a-f]{6}$/', scandir($folder));
+			// Tagged with old.pdf first (bilagPinStoredFiles()), then taken out of use.
+			$retired = preg_grep('/^doc_903_\d+_0_' . substr(sha1('old.pdf'), 0, 16) . '\.slettet-\d{14}-[0-9a-f]{6}$/', scandir($folder));
 			$this->assertCount(1, $retired);
 			$this->assertSame('OLD', file_get_contents("$folder/" . reset($retired)));
+		}
+
+		private function uploadHistorik(int $konto, int $id, string $name, string $bytes): void
+		{
+			file_put_contents($this->tempFile($name), $bytes);
+			$_POST = array('csrf_token' => 'synthetic-token');
+			$this->runPage(function () use ($konto, $id, $name) {
+				\BilagFileHandlingFixture\upload_bilag($konto, 'historik', $id, '', '', $name, '', 'documents', bilagPostedFields($_POST));
+			});
+		}
+
+		/**
+		 * SST-1130 (Codex round 2): ?hent= throws away what was printed into the page's buffer before (online.php's body
+		 * tag and style block), so the answer is exactly the file's bytes, also for a one-byte file and a pdf's last bytes.
+		 */
+		public function testHentSendsOnlyTheFilesBytes(): void
+		{
+			$pdf = "%PDF-1.4\n" . str_repeat('x', 5000) . "\n%%EOF\n";
+			file_put_contents($this->docFolder(801) . '/doc_901_1766140000_1111_' . substr(sha1('scan.pdf'), 0, 16), $pdf);
+			file_put_contents($this->docFolder(801) . '/doc_901_1766140000_1112_' . substr(sha1('a.txt'), 0, 16), 'A');
+			State::$dokument = 'scan.pdf|a.txt';
+			foreach (array('scan.pdf' => $pdf, 'a.txt' => 'A', 'gone.pdf' => null) as $name => $bytes) {
+				$output = $this->runPage(function () use ($name) {
+					$GLOBALS['visBilagObBase'] = ob_get_level();
+					ob_start();
+					print "<body><style>input[type=\"submit\"] {color: red;}</style>";
+					\BilagFileHandlingFixture\visBilagHent('historik', 801, 901, $name);
+				});
+				unset($GLOBALS['visBilagObBase']);
+				if ($bytes === null) {
+					$this->assertStringStartsWith('<html><head><meta charset="UTF-8"></head><body><p>Filen findes ikke i bilagsmappen: gone.pdf', $output);
+				} else {
+					$this->assertSame($bytes, $output);
+				}
+			}
+			$source = (string) file_get_contents(__DIR__ . '/../../includes/vis_bilag.php');
+			$this->assertLessThan(strpos($source, '@session_start();'), strpos($source, "\tob_start();\n"), 'the buffer starts before anything is included');
+		}
+
+		/**
+		 * SST-1130 (Codex round 2): uploading a.pdf again on a note whose a.pdf and b.pdf are untagged files from 13/2
+		 * leaves b.pdf opening its own file (the certain matches are tagged before the new file is stored).
+		 */
+		public function testReplacingOneUntaggedFileKeepsItsSiblingOpen(): void
+		{
+			$folder = $this->docFolder(801);
+			file_put_contents("$folder/doc_905_1760000000_1111", 'A');
+			file_put_contents("$folder/doc_905_1760000001_2222", 'B');
+			State::$dokument = 'a.pdf|b.pdf';
+			$this->assertSame('A', $this->hent(801, 905, 'a.pdf'));
+			$this->assertSame('B', $this->hent(801, 905, 'b.pdf'));
+			$this->uploadHistorik(801, 905, 'a.pdf', 'NEW A');
+			$this->assertStringContainsString("dokument='a.pdf|b.pdf' where id = '905'", (string) end(State::$writes));
+			$this->assertSame('NEW A', $this->hent(801, 905, 'a.pdf'));
+			$this->assertSame('B', $this->hent(801, 905, 'b.pdf'));
+		}
+
+		/**
+		 * SST-1130 (Codex round 2): old.pdf (the old single doc_<id>) uploaded again and then deleted: keep.pdf still opens
+		 * KEEP, and never the deleted ORIGINAL, also when keep.pdf's own file is lost later.
+		 */
+		public function testDeletingAReplacedOldFileNeverHandsItToAnotherName(): void
+		{
+			$folder = $this->docFolder(801);
+			file_put_contents("$folder/doc_909", 'ORIGINAL');
+			file_put_contents("$folder/doc_909_1760000000_1111", 'KEEP');
+			State::$dokument = 'old.pdf|keep.pdf';
+			$this->uploadHistorik(801, 909, 'old.pdf', 'UPDATED');
+			$this->assertSame('UPDATED', $this->hent(801, 909, 'old.pdf'));
+			$this->assertSame('KEEP', $this->hent(801, 909, 'keep.pdf'));
+			$this->runPage(function () {
+				\BilagFileHandlingFixture\slet_bilag(909, 'old.pdf', 801, 'historik', false);
+			});
+			State::$dokument = 'keep.pdf';
+			$this->assertSame('KEEP', $this->hent(801, 909, 'keep.pdf'));
+			$keep = preg_grep('/^doc_909_1760000000_1111_' . substr(sha1('keep.pdf'), 0, 16) . '$/', scandir($folder));
+			$this->assertCount(1, $keep, 'keep.pdf now has its own tag');
+			rename("$folder/" . reset($keep), $this->root . '/lost');
+			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: keep.pdf', $this->hent(801, 909, 'keep.pdf'));
+			$this->assertCount(2, preg_grep('/\.slettet-/', scandir($folder)), 'ORIGINAL and UPDATED are out of use, bytes kept');
+		}
+
+		/** SST-1130 (Codex round 2): a match that cannot be told apart is not tagged (nothing is guessed). */
+		public function testPinningLeavesAnUncertainMatchAlone(): void
+		{
+			$folder = $this->docFolder(801);
+			file_put_contents("$folder/doc_906_1760000000_1111", 'A');
+			file_put_contents("$folder/doc_906_1760000000_2222", 'B');
+			$this->assertSame(0, bilagPinStoredFiles($folder, 'doc_', 906, array('a.pdf', 'b.pdf')));
+			$this->assertSame(array('doc_906_1760000000_1111', 'doc_906_1760000000_2222'), array_values(array_diff(scandir($folder), array('.', '..'))));
+			file_put_contents("$folder/doc_907", 'OLD');
+			$this->assertSame(1, bilagPinStoredFiles($folder, 'doc_', 907, array('first.pdf', 'second.pdf')));
+			$this->assertFileDoesNotExist("$folder/doc_907");
 		}
 
 		/** SST-1130: the frame's own upload stores the file under the tagged name too. */

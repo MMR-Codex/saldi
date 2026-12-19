@@ -41,6 +41,7 @@
 // 20261219 CL/MMR SST-1130 A stored attachment's name carries a tag of its original name (bilagStoredName()), and bilagStoredFile() finds exactly the file stored for a name: by tag, else the old single file <prefix><id> for the entry's first name, else an untagged file from 13/2 when the match is certain.
 //                 Uploads of one name are ordered by time and microseconds, placed after an existing file of that name when needed; a listed name is not added again (bilagAddDocumentName()).
 //                 bilagAttachmentFolder() and bilagAttachmentType() serve vis_bilag.php's opening of a file, and bilagRetireStoredFiles() takes a deleted name's files out of use.
+//                 bilagPinStoredFiles() tags the files the entry's names certainly own before an upload or a Delete, so neither can move a file to another name.
 
 /**
  * A voucher file name as a folder holds it: a bare name, never a path.
@@ -453,6 +454,44 @@ function bilagStoredName($prefix, $id, $originalName, $folder = '') {
 		if ($stored >= $point) $point = array($stored[0], $stored[1] + 1);
 	}
 	return $stem . '_' . $point[0] . '_' . $point[1] . '_' . $tag;
+}
+
+/**
+ * Gives every file that one of the entry's names certainly owns the tag of that name (SST-1130), before the entry's
+ * names or files change (an upload, a Delete): the old single <prefix><id> of the first name and an untagged file
+ * from 13/2 that bilagStoredFile() matches with certainty are renamed to <prefix><id>_<time>_<n>_<tag>, keeping their
+ * time and number (the old single file takes its modification time and 0). Afterwards a new file or a removed name
+ * cannot move another name's file to a different name. All matches are found first, then renamed; a file that cannot
+ * be told apart is left as it is (nothing is guessed), and a target name that exists is never replaced.
+ *
+ * @param string $folder The entry's voucher folder.
+ * @param string $prefix "bilag_" or "doc_".
+ * @param int $id The entry's id.
+ * @param string[] $names The entry's names as its dokument lists them now.
+ * @return int How many files got a tag.
+ */
+function bilagPinStoredFiles($folder, $prefix, $id, array $names) {
+	$stem = $prefix . (int) $id;
+	$plan = array();
+	foreach ($names as $name) {
+		if (trim((string) $name) === '') continue;
+		$file = bilagStoredFile($folder, $prefix, $id, $names, $name);
+		if ($file === '' || isset($plan[$file])) continue;
+		$base = basename($file);
+		if ($base === $stem) {
+			$point = array((int) filemtime($file), 0);
+		} elseif (preg_match('/^' . preg_quote($stem, '/') . '_(\d+)_(\d+)$/', $base, $m)) {
+			$point = array((int) $m[1], (int) $m[2]);
+		} else {
+			continue;
+		}
+		$plan[$file] = "$folder/{$stem}_{$point[0]}_{$point[1]}_" . substr(sha1((string) $name), 0, 16);
+	}
+	$pinned = 0;
+	foreach ($plan as $from => $to) {
+		if (!bilagPoolEntryExists($to) && rename($from, $to)) $pinned++;
+	}
+	return $pinned;
 }
 
 /**

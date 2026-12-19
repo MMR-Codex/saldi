@@ -56,6 +56,7 @@
 //                 vis_bilag() copies every file of the entry to temp from the file stored for that name (bilagStoredFile()); the frame opens each name through vis_bilag.php?hent=, found for the entry and name when it is clicked.
 //                 A name whose file cannot be found removes the old temp copy and shows a message, instead of a 404 or another file; a name already listed is not listed twice.
 //                 The copy is never written through a link in temp (a link with its name is removed first, a linked temp/<db> gets no copy), and a removed temp/<db> is made again.
+//                 upload_bilag() tags the files the entry's names certainly own before it stores a new one (bilagPinStoredFiles()).
 @session_start();
 $s_id=session_id();
 $css="../css/standard.css";
@@ -297,8 +298,7 @@ function upload_bilag($kilde_id,$kilde,$bilag_id,$bilag,$fokus,$filnavn,$funktio
 					} 
 				}
 				
-				// A unique name per file, tagged with the name the entry lists, so vis_bilag() finds exactly this file (SST-1130).
-				$bilagfilnavn = bilagStoredName('bilag_', $bilag_id, $puljefil ? $puljefil : $filnavn, "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe);
+				$storedPrefix = 'bilag_';
 				
 			} else {
 				$mappe='dokumenter';
@@ -308,10 +308,14 @@ function upload_bilag($kilde_id,$kilde,$bilag_id,$bilag,$fokus,$filnavn,$funktio
 				$undermappe="debitor_$kilde_id";
 				if (!file_exists("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe)) mkdir ("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe,0777);
 				
-				// A unique name per file, tagged with the name the entry lists, so vis_bilag() finds exactly this file (SST-1130).
-				$bilagfilnavn = bilagStoredName('doc_', $bilag_id, $puljefil ? $puljefil : $filnavn, "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe);
+				$storedPrefix = 'doc_';
 			}
 			
+			// The files the entry's names certainly own get their name's tag first, so the new file moves none of them; then
+			// a unique name per file, tagged with the name the entry lists, so vis_bilag() finds exactly this file (SST-1130).
+			$r_pin = db_fetch_array(db_select("select dokument from $kilde where id='" . intval($bilag_id) . "'", __FILE__ . " linje " . __LINE__));
+			bilagPinStoredFiles("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe, $storedPrefix, $bilag_id, explode('|', (string) ifset($r_pin, 'dokument', '')));
+			$bilagfilnavn = bilagStoredName($storedPrefix, $bilag_id, $puljefil ? $puljefil : $filnavn, "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe);
 			if ($puljefil) $fra="../".$nfs_mappe."/".$db."/pulje/".$puljefil;
 			else $fra="../temp/".$db."/".$filnavn;
 			$til="../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe."/".$bilagfilnavn;

@@ -29,6 +29,13 @@
 // 20261219 CL/MMR SST-1130 An uploaded file is stored under a name tagged with its original name (bilagStoredName()), so includes/bilag.php finds exactly that file again.
 //                 In own storage a file opens through this page (?hent=, visBilagHent()), found for this entry and name when it is clicked; a name without a file is shown without a link and ?hent= says so.
 //                 A name uploaded again replaces the listed one instead of being listed twice, and Delete takes the file the name opened out of use (bilagRetireStoredFiles()).
+//                 ?hent= catches what the includes print and throws it away before the file; upload and Delete tag the files the names certainly own first (bilagPinStoredFiles()).
+// Opening a file (?hent=): what the includes print (online.php's body tag and style block) is caught and thrown away
+// before the file is sent, so the answer carries nothing but the file or the reason (SST-1130).
+if (isset($_GET['hent'])) {
+	$visBilagObBase = ob_get_level();
+	ob_start();
+}
 @session_start();
 $s_id=session_id();
 $css="../css/standard.css";
@@ -116,6 +123,8 @@ if (isset($_FILES['uploadedfile']) && isset($_FILES['uploadedfile']['name'][0]) 
     // Get existing documents
     $r_existing = db_fetch_array(db_select("select dokument from $kilde where id='$bilag_id'", __FILE__ . " linje " . __LINE__));
     $existing_docs = $r_existing['dokument'];
+    // The files the listed names certainly own get their name's tag first, so the new files move none of them (SST-1130).
+    if ($box6) bilagPinStoredFiles("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe, ($kilde == "kassekladde" || $kilde == "ordrer") ? 'bilag_' : 'doc_', $bilag_id, explode('|', (string) $existing_docs));
     $new_filenames = array();
     
     for($i = 0; $i < $fileCount; $i++) {
@@ -316,6 +325,7 @@ function slet_bilag($bilag_id, $filnavn, $kilde_id, $kilde, $slet_alle = false){
         if ($box6) {
             // The file the name opened (and older uploads of the name) is taken out of use, so no other name inherits it (SST-1130).
             list($folder, $prefix) = bilagAttachmentFolder($nfs_mappe, $db, $kilde, $kilde_id);
+            bilagPinStoredFiles($folder, $prefix, $bilag_id, $filnavn_array);
             bilagRetireStoredFiles($folder, $prefix, $bilag_id, $filnavn_array, $filnavn);
 
             // Delete from temp folder
@@ -343,7 +353,8 @@ function visBilagNfsMappe() {
 
 /**
  * Sends one attachment of an entry in own storage (SST-1130): the name must be one of the entry's names, and the file
- * is the one bilagStoredFile() finds for it now. The browser shows pdf, text and pictures (bilagAttachmentType()) and
+ * is the one bilagStoredFile() finds for it now. What was printed into the page's buffer before (from $visBilagObBase,
+ * set at the top of the page) is thrown away first, so the answer is the file's bytes only. The browser shows pdf, text and pictures (bilagAttachmentType()) and
  * downloads anything else. A name without a file gets a readable message (status 404) instead of another file.
  *
  * @param string $kilde "kassekladde", "ordrer" or "historik" (checked by the page).
@@ -353,13 +364,18 @@ function visBilagNfsMappe() {
  * @return void
  */
 function visBilagHent($kilde, $kilde_id, $bilag_id, $name) {
-	global $db;
+	global $db, $visBilagObBase;
 
 	$r = db_fetch_array(db_select("select box6 from grupper where art='bilag'", __FILE__ . " linje " . __LINE__));
 	$entry = db_fetch_array(db_select("select dokument from $kilde where id='" . (int) $bilag_id . "'", __FILE__ . " linje " . __LINE__));
 	$names = explode('|', (string) ifset($entry, 'dokument', ''));
 	list($folder, $prefix) = bilagAttachmentFolder(visBilagNfsMappe(), $db, $kilde, $kilde_id);
 	$file = ifset($r, 'box6', '') ? bilagStoredFile($folder, $prefix, $bilag_id, $names, $name) : '';
+	// Everything printed since the page started its buffer (online.php's body tag and style block) is thrown away.
+	$obBase = isset($visBilagObBase) ? (int) $visBilagObBase : ob_get_level();
+	while (ob_get_level() > $obBase) {
+		ob_end_clean();
+	}
 	if ($file === '') {
 		http_response_code(404);
 		print "<html><head><meta charset=\"UTF-8\"></head><body><p>" . htmlspecialchars("Filen findes ikke i bilagsmappen: $name", ENT_QUOTES) . "</p></body></html>";
