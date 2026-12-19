@@ -62,6 +62,7 @@
 // 20261130 CL/MMR MB-162 The active Ekspedient button is matched as a string, so the user 01 does not also light up the button for 1.
 // 20261201 CDX/NTR Pass the sale, register and window context from both POS delivery-note buttons.
 // 20261219 CL/MMR SST-1175 menubuttons(): the item number of the line being typed is escaped for the follow-up item lookup, now that the till keeps it as typed.
+//                 The menu buttons put it URL-encoded into their links, so an apostrophe no longer ends the JavaScript string.
 
 include(__DIR__ . "/posmenufunc_includes/buttonFunc.php");
 require_once __DIR__ . '/stdFunc/navStack.php';
@@ -293,19 +294,19 @@ if (!function_exists('menubuttons')) {
 #					print "&antal_ny=$antal&varenr_ny=$varenr_ny&pris_ny=$pris_ny&folger=$folger&fokus=$fokus&bordnr=$bordnr&lager=$afd_lager";
 #					print "&tilfravalgNy=". str_replace(chr(9),'|',$tilfravalgNy) .">$knap</a>\n";
 						print "<td><span onclick = \"location.href = 'pos_ordre.php?{$posNavigationQuery}id=$id&$menu=$menu_id&vare_id=$vare_id&vare_id_ny=$c";
-						print "&antal_ny=$antal&varenr_ny=$varenr_ny&pris_ny=$pris_ny&folger=$folger&fokus=$fokus&bordnr=$bordnr&lager=$afd_lager";
+						print "&antal_ny=$antal&varenr_ny=" . rawurlencode((string)$varenr_ny) . "&pris_ny=$pris_ny&folger=$folger&fokus=$fokus&bordnr=$bordnr&lager=$afd_lager";
 						print "&tilfravalgNy=" . str_replace(chr(9), '|', $tilfravalgNy) . "'\">$knap</span>\n";
 					} elseif ($d == 2) {
 						# print "<td><a style=\"text-decoration:none\" href=pos_ordre.php?id=$id&vare_id=$vare_id&$menu=$c&varenr_ny=$varenr_ny&pris_ny=$pris_ny&folger=$folger&fokus=$fokus&bordnr=$bordnr&lager=$afd_lager>$knap</a>\n";
 						print "<td><span onclick = \"location.href = 'pos_ordre.php?{$posNavigationQuery}id=$id&vare_id=$vare_id&$menu=$c";
-						print "&varenr_ny=$varenr_ny&pris_ny=$pris_ny&folger=$folger&fokus=$fokus&bordnr=$bordnr&lager=$afd_lager'\">$knap</span>\n";
+						print "&varenr_ny=" . rawurlencode((string)$varenr_ny) . "&pris_ny=$pris_ny&folger=$folger&fokus=$fokus&bordnr=$bordnr&lager=$afd_lager'\">$knap</span>\n";
 					} elseif ($d == 3) {
 						#					print "<td><a style=\"text-decoration:none\" href=pos_ordre.php?id=$id&konto_id=$c&varenr_ny=$varenr_ny&pris_ny=$pris_ny&folger=$folger&fokus=$fokus&bordnr=$bordnr&lager=$afd_lager>$knap</a>\n";
-						print "<td><span onclick = \"location.href = 'pos_ordre.php?{$posNavigationQuery}id=$id&konto_id=$c&varenr_ny=$varenr_ny";
+						print "<td><span onclick = \"location.href = 'pos_ordre.php?{$posNavigationQuery}id=$id&konto_id=$c&varenr_ny=" . rawurlencode((string)$varenr_ny);
 						print "&pris_ny=$pris_ny&folger=$folger&fokus=$fokus&bordnr=$bordnr&lager=$afd_lager'\">$knap</span>\n";
 					} elseif ($d == 4) {
 						#					print "<td><a style=\"text-decoration:none\" href=pos_ordre.php?id=$id&spec_func=spec_$c&varenr_ny=$varenr_ny&pris_ny=$pris_ny&folger=$folger&fokus=$fokus&bordnr=$bordnr&lager=$afd_lager>$knap</a>\n";
-						print "<td><span onclick = \"location.href = 'pos_ordre.php?{$posNavigationQuery}id=$id&spec_func=spec_$c&varenr_ny=$varenr_ny";
+						print "<td><span onclick = \"location.href = 'pos_ordre.php?{$posNavigationQuery}id=$id&spec_func=spec_$c&varenr_ny=" . rawurlencode((string)$varenr_ny);
 						print "&pris_ny=$pris_ny&folger=$folger&fokus=$fokus&bordnr=$bordnr&lager=$afd_lager'\">$knap</span>\n";
 					} elseif ($d == 5) {
 						$tmp = str_replace("background-color: ;", "background-color: $b;", $stil);

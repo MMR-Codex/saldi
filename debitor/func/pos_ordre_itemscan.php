@@ -350,7 +350,7 @@ function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$r
 		if ($varenr_ny === $varenrEscaped) {
 			$varenr_ny = $varenrTyped;
 		}
-			if ($qtxt && $r=db_fetch_array(db_select("$qtxt",__FILE__ . " linje " . __LINE__))) {
+		if ($qtxt && $r=db_fetch_array(db_select("$qtxt",__FILE__ . " linje " . __LINE__))) {
 			$beholdning[0] = $r['beholdning'];
 			$min_lager[0]  = $r['min_lager'];
 			$itemGroup[0]  = $r['gruppe'];

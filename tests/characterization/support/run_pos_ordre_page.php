@@ -30,7 +30,7 @@ if ($argc < 3) {
 }
 $chartestQuery = $argv[1];
 $chartestSessionId = $argv[2];
-$chartestBody = $argv[3] ?? '';
+$chartestBody = $argc > 3 ? $argv[3] : '';
 
 error_reporting(E_ALL);
 $chartestRoot = dirname(__DIR__, 3) . '/';

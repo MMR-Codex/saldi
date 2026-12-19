@@ -1074,7 +1074,7 @@ if ($vare_id) {
 #	$modtaget2=if_isset($_POST['modtaget2']);
 	$kundeordnr = if_isset($_POST['kundeordnr']);
 	$fokus = if_isset($_POST['fokus']);
-	$varenr_ny = trim($_POST['varenr_ny'] ?? ''); # SST-1175 kept as typed: varescan(), opret_ordrelinje() and find_pris() escape it, the queries here escape it themselves
+	$varenr_ny = trim((string)ifset($_POST, 'varenr_ny', '')); # SST-1175 kept as typed: varescan(), opret_ordrelinje() and find_pris() escape it, the queries here escape it themselves
 	$lager_ny = if_isset($_POST['lager_ny']);
 	$tilfravalgNy = if_isset($_POST['tilfravalgNy']);
 	if (count($lagernr)) {
@@ -1143,19 +1143,22 @@ if ($vare_id) {
 		}
 	}
 	if (strpos($betaling, 'på beløb')) {
-		if (!$id || $id == 0)
+		if (!$id || $id == 0) {
 			$id = opret_posordre(NULL, $kasse);
+		}
 		$antal_ny = 1;
 		if ($id && $varenr_ny && strlen($varenr_ny) > 1) {
 			$varenrSql = db_escape_string($varenr_ny);
 			$qtxt = "select id,salgspris,beskrivelse,samlevare from varer where varenr = '$varenrSql' or stregkode='$varenrSql'";
-			if (strlen($varenr_ny) == 12 && is_numeric($varenr_ny))
+			if (strlen($varenr_ny) == 12 && is_numeric($varenr_ny)) {
 				$qtxt .= " or stregkode='0$varenrSql'";
+			}
 			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 			if ($r['samlevare']) {
 				opret_saet($id, $r['id'], usdecimal($pris_ny, 2), $momssats, $antal_ny, 'on', $lager_ny); #20261023
-			} else
+			} else {
 				$linje_id = opret_ordrelinje($id, $r['id'], $varenr_ny, 1, '', usdecimal($pris_ny, 2), 0, 100, 'PO', '', '', '0', 'on', '', '', '', '', '', '0', $lager_ny, __LINE__); #20140226
+			}
 			if ($linje_id && $tilfravalgNy) {
 				db_modify("update ordrelinjer set tilfravalg = '$tilfravalgNy' where id = '$linje_id'", __FILE__ . " linje " . __LINE__);
 			}
@@ -1658,8 +1661,9 @@ if ($vare_id) {
 					}
 				}
 				if (!$blockOnStockWarning) {
-					if (usdecimal($pris_ny, 2) == 0.00)
+					if (usdecimal($pris_ny, 2) == 0.00) {
 						$obstxt = "Obs, vare " . addslashes($varenr_ny) . " sælges til kr 0,00"; # alert() puts the text in a JavaScript string
+					}
 					if ($svar && !is_numeric($svar)) {
 						print "<BODY onLoad=\"javascript:alert('$svar')\">\n";
 						$fokus = "pris_ny";
