@@ -2,9 +2,9 @@
 // tests/characterization/support/run_debitor_list_page.php
 //
 // Child-process runner for the customer list pages: debitor/debitor.php, the
-// page behind Debitor (its ?valg=kommission shows the Kommission view), and
+// page behind Debitor (its ?valg=kommission shows the Kommission view),
 // debitor/debitor_kommission.php, the Kommission view itself, which the list's
-// top line links to directly.
+// top line links to directly, and debitor/ordreliste.php, the order list.
 //
 // Both are legacy page scripts: they start a session, include
 // connect/online/std_func at top level and print as they go, so they cannot be
@@ -16,12 +16,13 @@
 // CharacterizationTestCase::runChild() reports as a crash.
 //
 // argv: 1 = session id (must match the seeded online row)
-//       2 = the page, from the repository root: debitor/debitor.php or
-//           debitor/debitor_kommission.php
+//       2 = the page, from the repository root: debitor/debitor.php,
+//           debitor/debitor_kommission.php or debitor/ordreliste.php
 //       3 = query string, e.g. "valg=kommission"
 //
 // History:
 // 20261121 CL/ASR Created for CommissionViewEntryPointsTest.
+// 20261219 CL/MMR SST-1200 Also runs debitor/ordreliste.php for OrderListColumnSetupTest.
 
 if ($argc < 4) {
     fwrite(STDERR, "usage: php run_debitor_list_page.php <session_id> <page> <query string>\n");
@@ -30,7 +31,7 @@ if ($argc < 4) {
 $chartestSessionId = $argv[1];
 $chartestPage = $argv[2];
 $chartestQuery = $argv[3];
-if (!in_array($chartestPage, ['debitor/debitor.php', 'debitor/debitor_kommission.php'], true)) {
+if (!in_array($chartestPage, ['debitor/debitor.php', 'debitor/debitor_kommission.php', 'debitor/ordreliste.php'], true)) {
     fwrite(STDERR, "unknown page $chartestPage\n");
     exit(2);
 }

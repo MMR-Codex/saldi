@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordreliste.php -----ver 5.1.1 ----2026-12-18--------------
+// --- debitor/ordreliste.php -----ver 5.1.1 ----2026-12-19--------------
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -80,6 +80,7 @@
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261125 CDX/NTR Use the grid's escaped text and highlighting instead of escaping again in individual renderers.
 // 20261218 CL/MJ SST-1166 The totals bar prints once below the list instead of on top of rows on every sheet.
+// 20261219 CL/MMR SST-1200 Stored column rows without a usable field name are ignored, and a setup without any gets the default columns.
 @session_start();
 $s_id = session_id();
 
@@ -1316,20 +1317,24 @@ $dt_row = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 $saved_columns     = null;  // decoded array from datatables, or null
 $active_column_names = [];  // final ordered list of visible field names
  
+$saved_column_names = [];  // SST-1200: the stored rows' usable field names
 if ($dt_row && !empty($dt_row['column_setup'])) {
     $decoded = json_decode($dt_row['column_setup'], true);
     if (is_array($decoded) && !empty($decoded)) {
-        $saved_columns = $decoded;
+        // SST-1200: a row without a usable field name (e.g. [1]) says nothing about any column, so a
+        // setup made only of such rows is treated as empty and gets the defaults below.
+        foreach ($decoded as $decoded_row) {
+            $decoded_field = grid_setup_row_field($decoded_row);
+            if ($decoded_field !== null) $saved_column_names[] = $decoded_field;
+        }
+        if (!empty($saved_column_names)) $saved_columns = $decoded;
     }
 }
  
 //decide source 
 if ($saved_columns !== null) {
     // datatables already owns the config — derive active list from it
-    $active_column_names = array_values(array_filter(
-        array_column($saved_columns, 'field'),
-        function ($f) { return !empty($f); }
-    ));
+    $active_column_names = $saved_column_names;
 
 } else {
     // datatables has no column_setup yet — check grupper.box3 for migration
