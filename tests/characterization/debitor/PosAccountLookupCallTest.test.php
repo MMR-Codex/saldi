@@ -5,6 +5,7 @@
 // loads, with as many arguments as that function takes.
 //
 // 20261124 CL/MJ MB-188: created.
+// 20261219 CL/MMR SST-1204: debitor/pos_ordre_includes/itemId.php is deleted (included nowhere), so only pos_ordre.php is read.
 
 namespace Saldi\Tests\PosCallSites;
 
@@ -18,8 +19,22 @@ final class PosAccountLookupCallTest extends TestCase
     {
         return [
             'pos_ordre.php' => ['debitor/pos_ordre.php'],
-            'itemId.php' => ['debitor/pos_ordre_includes/itemId.php'],
         ];
+    }
+
+    /**
+     * SST-1204: debitor/pos_ordre_includes/itemId.php was an old copy of this branch that nothing included; fixes made in it
+     * never ran. It is deleted, and no PHP file names it.
+     */
+    public function testTheOldItemIdCopyIsGone(): void
+    {
+        self::assertFileDoesNotExist($this->root() . '/debitor/pos_ordre_includes/itemId.php');
+        $it = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($this->root() . '/debitor', \FilesystemIterator::SKIP_DOTS));
+        foreach ($it as $file) {
+            if ($file->getExtension() === 'php') {
+                self::assertStringNotContainsString('itemId.php', (string) file_get_contents($file->getPathname()), $file->getPathname() . ' names itemId.php');
+            }
+        }
     }
 
     #[DataProvider('files')]

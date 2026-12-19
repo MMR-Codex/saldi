@@ -6,6 +6,8 @@
 // PHP 8 adding a set there died with an ArgumentCountError, and the lager sat in $incl_moms. It also
 // handed over the raw Danish-format price. The calls are read from the shipped files and evaluated
 // here, so the test runs what the POS runs; opret_saet() itself is lifted from includes/ordrefunc.php.
+//
+// 20261219 CL/MMR SST-1204 debitor/pos_ordre_includes/itemId.php is deleted (included nowhere), so only pos_ordre.php is read.
 
 namespace Saldi\Tests\PosCallSites;
 
@@ -112,7 +114,7 @@ final class PosSetCallSiteTest extends TestCase
     {
         require_once __DIR__ . '/support/pos_call_sites_database.php';
         $cases = [];
-        foreach (['debitor/pos_ordre.php', 'debitor/pos_ordre_includes/itemId.php'] as $file) {
+        foreach (['debitor/pos_ordre.php'] as $file) {
             foreach (callsOf(shipped($file), 'opret_saet') as $n => $call) {
                 $cases["$file call " . ($n + 1)] = [$file, $call];
             }
@@ -160,7 +162,6 @@ final class PosSetCallSiteTest extends TestCase
     {
         return [
             'pos_ordre.php' => ['debitor/pos_ordre.php', 'if (strpos($betaling, \'på beløb\')) {'],
-            'itemId.php' => ['debitor/pos_ordre_includes/itemId.php', 'if (strpos($betaling,\'på beløb\')) {'],
         ];
     }
 
