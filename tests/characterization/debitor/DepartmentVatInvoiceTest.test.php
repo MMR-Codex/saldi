@@ -1,0 +1,263 @@
+<?php
+// tests/characterization/debitor/DepartmentVatInvoiceTest.test.php
+//
+// Regression test for SST-1161: an invoice from a department with department-controlled VAT was posted out of
+// balance.
+//
+// With the setting maxDepVatRate_<afd> a department's sales carry the VAT of the department's VAT group
+// (grupper art='SM', kodenr = afd). opret_ordrelinje() gives each new line that rate and VAT account, whatever the
+// line's sales account's own VAT code is, and the order page saves the order's VAT from it. When the order was
+// invoiced, batch_salg() wrote the sales account's own VAT code back onto the line. For a line on an account with a
+// lower rate (19 % on an account for sales abroad, 25 % for the department) momsupdat() saw mixed rates and kept the
+// header's VAT, so the receivable was booked at 25 % and the output VAT at 19 %. Before JOB-056 the voucher was posted
+// out of balance (89,40 kr. on a customer's invoice in March 2026); since JOB-056 the balance check refuses it:
+// "Bogføring afbrudt: ordren balancerer ikke".
+//
+// The order is made on the order page and invoiced with Fakturér, through support/run_debitor_order_page.php.
+//
+// Requires the docker-compose stack - skips cleanly otherwise.
+//
+// History:
+// 20261219 CL/MMR SST-1161 Created.
+
+require_once __DIR__ . '/../support/CharacterizationTestCase.php';
+require_once __DIR__ . '/../support/PageForm.php';
+
+final class DepartmentVatInvoiceTest extends CharacterizationTestCase
+{
+    /** The department the orders are made in; its VAT group is the stock 25 % group (SM kodenr 1). */
+    private const DEPARTMENT = 1;
+
+    /** @var list<array{0:string, 1:array}> the statements that put back the settings a test changed */
+    private array $restore = [];
+
+    protected function tearDown(): void
+    {
+        foreach (array_reverse($this->restore) as [$sql, $params]) {
+            self::rows($sql, $params);
+        }
+        $this->restore = [];
+    }
+
+    /**
+     * Two departments (grupper art='AFD'), so the order page draws its Afd. list and posts the order's department
+     * back, with self::DEPARTMENT among them, until tearDown().
+     */
+    private function departments(): void
+    {
+        foreach ([self::DEPARTMENT, self::DEPARTMENT + 1] as $kodenr) {
+            if (self::one("SELECT id FROM grupper WHERE art = 'AFD' AND kodenr = $1", [$kodenr]) === null) {
+                $row = self::one(
+                    "INSERT INTO grupper (beskrivelse, kode, kodenr, art, fiscal_year, box1) VALUES ($1, '', $2, 'AFD', $3, '') RETURNING id",
+                    ["chartest afdeling $kodenr", $kodenr, self::$regnaar]
+                );
+                $this->restore[] = ['DELETE FROM grupper WHERE id = $1', [$row['id']]];
+            }
+        }
+    }
+
+    /** Department-controlled VAT for self::DEPARTMENT (setting maxDepVatRate_1), until tearDown(). */
+    private function departmentVatOn(): void
+    {
+        $name = 'maxDepVatRate_' . self::DEPARTMENT;
+        $this->assertNull(self::one('SELECT id FROM settings WHERE var_name = $1', [$name]), 'precondition: the tenant has no ' . $name);
+        $row = self::one(
+            "INSERT INTO settings (var_name, var_grp, var_value, var_description) VALUES ($1, 'orders', '25', 'chartest') RETURNING id",
+            [$name]
+        );
+        $this->restore[] = ['DELETE FROM settings WHERE id = $1', [$row['id']]];
+        $vatGroup = self::one(
+            "SELECT box1, box2 FROM grupper WHERE art = 'SM' AND kodenr = $1 AND fiscal_year = $2",
+            [self::DEPARTMENT, self::$regnaar]
+        );
+        $this->assertNotNull($vatGroup, 'precondition: the department has a VAT group');
+        $this->assertEqualsWithDelta(25.0, (float)$vatGroup['box2'], 0.001, 'precondition: the department\'s VAT is 25 %');
+    }
+
+    /**
+     * An item whose item group sells on a new account with a 19 % VAT code (as an account for sales abroad).
+     *
+     * @return array{item: array{id:int, varenr:string}, account:int, vatAccount:int}
+     */
+    private static function itemOnA19PercentAccount(float $price): array
+    {
+        [$account, $vatAccount] = self::$fx->vatSalesAccountAt(19.0);
+        $item = self::$fx->item(['salgspris' => $price, 'kostpris' => 50.00, 'beholdning' => 100]);
+        $boxes = implode(', ', array_map(static fn(int $n): string => "box$n", range(1, 14)));
+        $copied = str_replace('box4,', '$3,', "$boxes,");
+        $group = self::one(
+            "INSERT INTO grupper (beskrivelse, kode, kodenr, art, fiscal_year, $boxes)
+             SELECT 'chartest salg 19 %', kode, (SELECT max(kodenr) + 1 FROM grupper WHERE art = 'VG'), art, fiscal_year, "
+            . rtrim($copied, ',') . " FROM grupper WHERE art = 'VG' AND kodenr = $1 AND fiscal_year = $2 RETURNING kodenr",
+            [$item['gruppe'], self::$regnaar, (string)$account]
+        );
+        self::rows('UPDATE varer SET gruppe = $1 WHERE id = $2', [(int)$group['kodenr'], $item['id']]);
+        return ['item' => $item, 'account' => $account, 'vatAccount' => $vatAccount];
+    }
+
+    /** The VAT account (box1) of the stock 25 % VAT group. */
+    private static function departmentVatAccount(): int
+    {
+        return (int)self::one(
+            "SELECT box1 FROM grupper WHERE art = 'SM' AND kodenr = $1 AND fiscal_year = $2",
+            [self::DEPARTMENT, self::$regnaar]
+        )['box1'];
+    }
+
+    /**
+     * A page, through support/run_debitor_order_page.php: a GET, or a POST of its form.
+     *
+     * @param array<string, string> $post
+     */
+    private function page(string $page, string $query, array $post = []): string
+    {
+        $res = $this->runChildJson(
+            'run_debitor_order_page.php',
+            [$query, CharacterizationEnv::sessionId(), $post === [] ? '' : http_build_query($post), $page]
+        );
+        $this->assertStringNotContainsString('Fatal error', $res['html'], "$page?$query crashed");
+        return $res['html'];
+    }
+
+    /** The query of the page a meta refresh hands over to, or null. */
+    private static function refreshTo(string $html, string $page): ?string
+    {
+        if (!preg_match('~content="0;URL=' . preg_quote($page, '~') . '\?([^"]*)"~', $html, $m)) {
+            return null;
+        }
+        return html_entity_decode($m[1]);
+    }
+
+    /**
+     * An order made on the order page in self::DEPARTMENT: opened from the customer (ordre.php?konto_id=), the
+     * department set, each item typed into the new line and saved with Gem.
+     *
+     * @param list<array{0:string,1:string}> $lines varenr and Antal as typed
+     * @return int the order's id
+     */
+    private function orderMadeOnThePage(array $debtor, array $lines): int
+    {
+        $before = (int)self::one('SELECT coalesce(max(id), 0) AS id FROM ordrer')['id'];
+        $this->page('debitor/ordre.php', "konto_id={$debtor['id']}");
+        $orderId = (int)self::one('SELECT coalesce(max(id), 0) AS id FROM ordrer WHERE konto_id = $1', [$debtor['id']])['id'];
+        $this->assertGreaterThan($before, $orderId, 'the order page made an order for the customer');
+        self::rows('UPDATE ordrer SET afd = $1 WHERE id = $2', [self::DEPARTMENT, $orderId]);
+        foreach ($lines as [$varenr, $antal]) {
+            $form = PageForm::fields($this->page('debitor/ordre.php', "id=$orderId"), 'ordre');
+            $this->assertSame((string)self::DEPARTMENT, $form['afd'] ?? null, 'the order page posts the order\'s department');
+            $form['vare0'] = $varenr;
+            $form['dkan0'] = $antal;
+            $form['save'] = 'Gem';
+            $this->page('debitor/ordre.php', "id=$orderId", $form);
+        }
+        return $orderId;
+    }
+
+    /**
+     * Fakturér on the order page, and the pages it hands over to: debitor/levering.php (fast invoicing), then
+     * debitor/bogfor.php.
+     *
+     * @return string debitor/bogfor.php's refusal, or '' when it posted
+     */
+    private function pressFakturer(int $orderId): string
+    {
+        $form = PageForm::fields($this->page('debitor/ordre.php', "id=$orderId"), 'ordre');
+        $form['doInvoice'] = 'Fakturér';
+        $html = $this->page('debitor/ordre.php', "id=$orderId", $form);
+        $levering = self::refreshTo($html, 'levering.php');
+        if ($levering !== null) {
+            $html = $this->page('debitor/levering.php', $levering);
+        }
+        $bogfor = self::refreshTo($html, 'bogfor.php');
+        $this->assertNotNull($bogfor, 'Fakturér hands the order over to debitor/bogfor.php');
+        $html = $this->page('debitor/bogfor.php', $bogfor);
+        return preg_match('~Svar (.*?)<br>~s', $html, $m) ? html_entity_decode($m[1], ENT_QUOTES, 'UTF-8') : '';
+    }
+
+    /** The invoice's credit (credit less debit) on $kontonr, in kr. */
+    private static function credited(int $orderId, int $kontonr): float
+    {
+        return round((float)self::one(
+            'SELECT coalesce(sum(kredit), 0) - coalesce(sum(debet), 0) AS amount FROM transaktioner WHERE ordre_id = $1 AND kontonr = $2',
+            [$orderId, $kontonr]
+        )['amount'], 2);
+    }
+
+    /** Asserts that the invoice's voucher balances, and returns its receivable (total debit), in kr. */
+    private function balancedReceivable(int $orderId): float
+    {
+        $total = self::one('SELECT coalesce(sum(debet), 0) AS debet, coalesce(sum(kredit), 0) AS kredit FROM transaktioner WHERE ordre_id = $1', [$orderId]);
+        $this->assertGreaterThan(0.0, (float)$total['debet'], 'the invoice is posted');
+        $this->assertEqualsWithDelta((float)$total['debet'], (float)$total['kredit'], 0.005, 'the voucher balances');
+        return round((float)$total['debet'], 2);
+    }
+
+    /**
+     * The case of SST-1161: a department with department-controlled VAT at 25 % sells one item on its ordinary
+     * 25 % account and one on an account with a 19 % VAT code. The order page gives both lines the department's 25 %
+     * (2 x 125 + 200 = 450, VAT 112,50). The invoice keeps it: revenue 450, output VAT 112,50 on the department's VAT
+     * account, receivable 562,50. It was refused: the line on the 19 % account got 19 % back at invoicing.
+     */
+    public function test_an_invoice_from_a_department_with_department_vat_keeps_the_department_vat(): void
+    {
+        $this->departments();
+        $this->departmentVatOn();
+        $abroad = self::itemOnA19PercentAccount(200.00);
+        $ordinary = self::$fx->item(['salgspris' => 125.00, 'kostpris' => 50.00, 'beholdning' => 100]);
+        $orderId = $this->orderMadeOnThePage(self::$fx->debtor(), [[$ordinary['varenr'], '2'], [$abroad['item']['varenr'], '1']]);
+
+        $line = self::one('SELECT bogf_konto, momssats, vat_account FROM ordrelinjer WHERE ordre_id = $1 AND vare_id = $2', [$orderId, $abroad['item']['id']]);
+        $this->assertSame(
+            [$abroad['account'], 25.0, self::departmentVatAccount()],
+            [(int)$line['bogf_konto'], (float)$line['momssats'], (int)$line['vat_account']],
+            'precondition: the order page gives the line on the 19 % account the department\'s VAT'
+        );
+        $order = self::one('SELECT afd, sum, moms FROM ordrer WHERE id = $1', [$orderId]);
+        $this->assertSame([self::DEPARTMENT, 450.0, 112.5], [(int)$order['afd'], (float)$order['sum'], (float)$order['moms']], 'precondition: the order\'s VAT is the department\'s 25 %');
+
+        $refusal = $this->pressFakturer($orderId);
+
+        $this->assertSame('', $refusal, 'posting is not refused (it was: Bogføring afbrudt: ordren balancerer ikke)');
+        $order = self::one('SELECT status, sum, moms FROM ordrer WHERE id = $1', [$orderId]);
+        $this->assertGreaterThanOrEqual(3, (int)$order['status'], 'the order is invoiced');
+        $this->assertSame([450.0, 112.5], [(float)$order['sum'], (float)$order['moms']], 'the invoice is 450 + 112,50 VAT');
+        $line = self::one('SELECT bogf_konto, momssats, vat_account FROM ordrelinjer WHERE ordre_id = $1 AND vare_id = $2', [$orderId, $abroad['item']['id']]);
+        $this->assertSame(
+            [$abroad['account'], 25.0, self::departmentVatAccount()],
+            [(int)$line['bogf_konto'], (float)$line['momssats'], (int)$line['vat_account']],
+            'the invoiced line keeps the department\'s VAT (it got the account\'s 19 %)'
+        );
+        $this->assertSame(562.5, $this->balancedReceivable($orderId), 'the receivable is 562,50');
+        $this->assertSame(200.0, self::credited($orderId, $abroad['account']), 'revenue 200 on the line\'s own account');
+        $this->assertSame(112.5, self::credited($orderId, self::departmentVatAccount()), 'output VAT 112,50 on the department\'s VAT account');
+    }
+
+    /**
+     * Without department-controlled VAT nothing changes: the line on the 19 % account carries 19 % from the order
+     * page to the posting. 2 x 125 at 25 % and 200 at 19 % = 450 + 62,50 + 38 VAT.
+     */
+    public function test_without_department_vat_a_line_keeps_its_accounts_own_vat(): void
+    {
+        $this->departments();
+        $abroad = self::itemOnA19PercentAccount(200.00);
+        $ordinary = self::$fx->item(['salgspris' => 125.00, 'kostpris' => 50.00, 'beholdning' => 100]);
+        $orderId = $this->orderMadeOnThePage(self::$fx->debtor(), [[$ordinary['varenr'], '2'], [$abroad['item']['varenr'], '1']]);
+
+        $line = self::one('SELECT momssats FROM ordrelinjer WHERE ordre_id = $1 AND vare_id = $2', [$orderId, $abroad['item']['id']]);
+        $this->assertEqualsWithDelta(19.0, (float)$line['momssats'], 0.001, 'precondition: the line has its account\'s 19 %');
+
+        $refusal = $this->pressFakturer($orderId);
+
+        $this->assertSame('', $refusal, 'posting is not refused');
+        $order = self::one('SELECT sum, moms FROM ordrer WHERE id = $1', [$orderId]);
+        $this->assertSame([450.0, 100.5], [(float)$order['sum'], (float)$order['moms']], 'the invoice is 450 + 62,50 + 38 VAT');
+        $line = self::one('SELECT bogf_konto, momssats, vat_account FROM ordrelinjer WHERE ordre_id = $1 AND vare_id = $2', [$orderId, $abroad['item']['id']]);
+        $this->assertSame(
+            [$abroad['account'], 19.0, $abroad['vatAccount']],
+            [(int)$line['bogf_konto'], (float)$line['momssats'], (int)$line['vat_account']],
+            'the invoiced line keeps its account\'s 19 %'
+        );
+        $this->assertSame(550.5, $this->balancedReceivable($orderId), 'the receivable is 550,50');
+        $this->assertSame(200.0, self::credited($orderId, $abroad['account']), 'revenue 200 on the line\'s own account');
+    }
+}

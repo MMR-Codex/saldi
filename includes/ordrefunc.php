@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-15 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -236,6 +236,8 @@
 //                linjeopdat() does the same when a line's own delivery of an item without batch control is taken back.
 // 20261215 CL/SS SST-821 sidehoved() menu T: Tilbage follows the returside (e.g. Kassespor, popup luk.php) instead of always the order list; order-list and order targets keep the order list.
 //                The returside goes through nav_sanitize_returside() first: finans/ordre.php passes it straight from the request (review).
+// 20261219 CL/MMR SST-1161 batch_salg(): an order from a department with department-controlled VAT (setting maxDepVatRate_<afd>) keeps the department's VAT on its lines, as opret_ordrelinje() gave them.
+//                 The sales account's own VAT code wrote a lower rate back, momsupdat() kept the header's VAT, and the invoice was out of balance (refused since JOB-056).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -2135,9 +2137,18 @@ function batch_salg($id)
 	global $momsfri, $momssats;
 	global $regnaar;
 
-	$r = db_fetch_array(db_select("select art,cvrnr from ordrer where id = '$id'", __FILE__ . " linje " . __LINE__));
+	$r = db_fetch_array(db_select("select art,cvrnr,afd from ordrer where id = '$id'", __FILE__ . " linje " . __LINE__));
 	$cvrnr = $r['cvrnr'];
 	$art = $r['art'];
+	# SST-1161 With department-controlled VAT (setting maxDepVatRate_<afd>) opret_ordrelinje() gives a line the VAT of the
+	# department's VAT group (SM kodenr = afd), whatever the sales account's own VAT code is; the line keeps it here too.
+	$departmentVatCode = (int) $r['afd'];
+	if ($departmentVatCode) {
+		$qtxt = "select id from settings where var_name = 'maxDepVatRate_$departmentVatCode'";
+		if (!db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+			$departmentVatCode = 0;
+		}
+	}
 	$r_bc = db_fetch_array(db_select("select var_value from settings where var_name='baseCountry' limit 1", __FILE__ . " linje " . __LINE__));
 	$baseCountry = $r_bc['var_value'] ?: 'dk';
 
@@ -2259,7 +2270,14 @@ function batch_salg($id)
 			}
 			$qtxt = "select moms from kontoplan where kontonr = '$bf_kto' and regnskabsaar = '$regnaar'";
 			$r2 = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-			if ($tmp = (int) substr($r2['moms'], 1)) {
+			$tmp = (int) substr($r2['moms'], 1);
+			if ($departmentVatCode) {
+				$qtxt = "select id from grupper where art = 'SM' and kodenr = '$departmentVatCode' and fiscal_year = '$regnaar'";
+				if (db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+					$tmp = $departmentVatCode;
+				}
+			}
+			if ($tmp) {
 				$qtxt = "select box1,box2 from grupper where art = 'SM' and kodenr = '$tmp' and fiscal_year = '$regnaar'";
 				$r2 = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 				$vatAccount = $r2['box1'] * 1;
