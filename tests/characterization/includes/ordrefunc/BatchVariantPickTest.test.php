@@ -1,0 +1,202 @@
+<?php
+// tests/characterization/includes/ordrefunc/BatchVariantPickTest.test.php
+//
+// SST-1174: the batch window (debitor/batch.php), batch() and linjeopdat() picked purchase batches (batch_kob) by
+// item only, not by the order line's variant. A line with variant A was delivered from variant B's batch: B's rest went
+// down while A's stock went down. They now take only the line's own variant's batches; a line without a variant
+// takes any batch of the item, as before. All data is made up.
+//
+// Requires the docker-compose stack - skips cleanly otherwise.
+//
+// History:
+// 20261219 CL/MMR SST-1174 Created.
+
+require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
+
+final class BatchVariantPickTest extends CharacterizationTestCase
+{
+    /** An item group with stock and batch control, copied from the fixture's stock group. */
+    private static int $batchGroup = 0;
+
+    private function deliver(int $orderId, float $qty): array
+    {
+        return $this->runChildJson('run_order_lifecycle.php', ['deliver', $orderId, $qty, CharacterizationEnv::testDb()]);
+    }
+
+    private static function lineId(int $orderId): int
+    {
+        return (int)self::one('SELECT id FROM ordrelinjer WHERE ordre_id = $1 AND vare_id > 0', [$orderId])['id'];
+    }
+
+    /** A stock item, in an item group with batch control when $batchControl. */
+    private function stockItem(bool $batchControl): array
+    {
+        $item = self::$fx->item(['beholdning' => 9.0, 'kostpris' => 50.00]);
+        if (!$batchControl) {
+            return $item;
+        }
+        if (self::$batchGroup === 0) {
+            $from = self::one("SELECT * FROM grupper WHERE art = 'VG' AND kodenr::text = $1 AND fiscal_year = $2", [(string)$item['gruppe'], self::$regnaar]);
+            unset($from['id']);
+            $from['kodenr'] = (string)(9340 + random_int(0, 99));
+            $from['beskrivelse'] = 'Batch-kontrol (SST-1174 test)';
+            $from['box9'] = 'on';
+            $cols = array_keys($from);
+            $marks = implode(', ', array_map(fn (int $i): string => '$' . ($i + 1), array_keys($cols)));
+            self::rows('INSERT INTO grupper (' . implode(', ', $cols) . ") VALUES ($marks)", array_values($from));
+            self::$batchGroup = (int)$from['kodenr'];
+        }
+        self::rows('UPDATE varer SET gruppe = $1 WHERE id = $2', [self::$batchGroup, $item['id']]);
+        $item['gruppe'] = self::$batchGroup;
+        return $item;
+    }
+
+    /**
+     * Variants A and B of $item on warehouse 1: 5 of A and 4 of B, each with its own batch and lagerstatus row.
+     * B's batch is made first and expires first, so an item-only pick (lowest id, FEFO or FIFO) takes B's.
+     * Without $variants both batches are the item's own (variant 0).
+     *
+     * @return array{A: array{variant: int, batch: int}, B: array{variant: int, batch: int}}
+     */
+    private static function twoBatches(array $item, bool $variants = true): array
+    {
+        $out = [];
+        foreach (['B' => [4, '-3 days', '+10 days'], 'A' => [5, '-2 days', '+60 days']] as $name => [$qty, $bought, $expires]) {
+            $variant = $variants ? (int)self::one(
+                'INSERT INTO variant_varer (vare_id, variant_type, variant_beholdning, variant_stregkode, lager) VALUES ($1, 0, $2, $3, 0) RETURNING id',
+                [$item['id'], $qty, "SST1174-{$item['id']}-$name"]
+            )['id'] : 0;
+            $batch = (int)self::one(
+                'INSERT INTO batch_kob (linje_id, vare_id, ordre_id, kobsdate, fakturadate, due_date, antal, rest, pris, lager, variant_id)
+                 VALUES (0, $1, 0, $2, $2, $3, $4, $4, 100, 1, $5) RETURNING id',
+                [$item['id'], date('Y-m-d', strtotime($bought)), date('Y-m-d', strtotime($expires)), $qty, $variant]
+            )['id'];
+            self::rows('INSERT INTO lagerstatus (vare_id, variant_id, beholdning, lager) VALUES ($1, $2, $3, 1)', [$item['id'], $variant, $qty]);
+            $out[$name] = ['variant' => $variant, 'batch' => $batch];
+        }
+        return $out;
+    }
+
+    /** An order with $qty of $item's $variant on warehouse 1; returns [order id, line id]. */
+    private function order(array $item, float $qty, int $variant): array
+    {
+        $sale = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => $qty]]);
+        $line = self::lineId($sale['id']);
+        self::rows('UPDATE ordrelinjer SET lager = 1, variant_id = $1 WHERE id = $2', [$variant, $line]);
+        return [$sale['id'], $line];
+    }
+
+    private static function rest(int $batchId): float
+    {
+        return (float)self::one('SELECT rest FROM batch_kob WHERE id = $1', [$batchId])['rest'];
+    }
+
+    /** The batch ids the line's delivery was taken from. @return list<int> */
+    private static function soldFrom(int $line): array
+    {
+        return array_map(fn (array $r): int => (int)$r['batch_kob_id'], self::rows('SELECT batch_kob_id FROM batch_salg WHERE linje_id = $1 ORDER BY id', [$line]));
+    }
+
+    public function test_a_batch_item_variant_is_delivered_automatically_from_its_own_batch(): void
+    {
+        $item = $this->stockItem(true);
+        $b = self::twoBatches($item);
+        [$order, $line] = $this->order($item, 2, $b['A']['variant']);
+
+        $this->deliver($order, 2);
+
+        $this->assertSame([$b['A']['batch']], self::soldFrom($line), "A is delivered from A's batch");
+        $this->assertEqualsWithDelta(3.0, self::rest($b['A']['batch']), 0.001, "A's batch");
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001, "B's batch is not touched");
+    }
+
+    public function test_a_reservation_on_another_variants_batch_is_not_used(): void
+    {
+        $item = $this->stockItem(true);
+        $b = self::twoBatches($item);
+        [$order, $line] = $this->order($item, 2, $b['A']['variant']);
+        // As the batch window saved it before it showed only the line's variant
+        self::rows('INSERT INTO reservation (linje_id, vare_id, batch_kob_id, antal, lager) VALUES ($1, $2, $3, 2, 0)', [$line, $item['id'], $b['B']['batch']]);
+
+        $this->deliver($order, 2);
+
+        $this->assertSame([$b['A']['batch']], self::soldFrom($line));
+        $this->assertEqualsWithDelta(3.0, self::rest($b['A']['batch']), 0.001, "A's batch");
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001, "B's batch");
+        $this->assertNull(self::one('SELECT linje_id FROM reservation WHERE linje_id = $1', [$line]), 'no reservation is left behind');
+    }
+
+    public function test_a_reservation_on_the_lines_own_variants_batch_is_used(): void
+    {
+        $item = $this->stockItem(true);
+        $b = self::twoBatches($item);
+        // A second batch of A that expires last, picked by hand
+        $second = (int)self::one(
+            "INSERT INTO batch_kob (linje_id, vare_id, ordre_id, kobsdate, fakturadate, due_date, antal, rest, pris, lager, variant_id)
+             VALUES (0, $1, 0, now(), now(), now() + interval '90 days', 3, 3, 100, 1, $2) RETURNING id",
+            [$item['id'], $b['A']['variant']]
+        )['id'];
+        [$order, $line] = $this->order($item, 2, $b['A']['variant']);
+        self::rows('INSERT INTO reservation (linje_id, vare_id, batch_kob_id, antal, lager) VALUES ($1, $2, $3, 2, 0)', [$line, $item['id'], $second]);
+
+        $this->deliver($order, 2);
+
+        $this->assertSame([$second], self::soldFrom($line), 'the batch picked by hand');
+        $this->assertEqualsWithDelta(1.0, self::rest($second), 0.001);
+        $this->assertEqualsWithDelta(5.0, self::rest($b['A']['batch']), 0.001);
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001);
+    }
+
+    public function test_a_variant_without_batch_control_is_sold_from_its_own_purchase(): void
+    {
+        $item = $this->stockItem(false);
+        $b = self::twoBatches($item);
+        [$order, $line] = $this->order($item, 2, $b['A']['variant']);
+
+        $this->deliver($order, 2);
+
+        $this->assertSame([$b['A']['batch']], self::soldFrom($line));
+        $this->assertEqualsWithDelta(3.0, self::rest($b['A']['batch']), 0.001, "A's purchase");
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001, "B's purchase");
+    }
+
+    /** @return array<string, array{0: bool}> */
+    public static function batchControl(): array
+    {
+        return ['with batch control' => [true], 'without batch control' => [false]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('batchControl')]
+    public function test_an_item_without_variants_is_delivered_as_before(bool $batchControl): void
+    {
+        $item = $this->stockItem($batchControl);
+        $b = self::twoBatches($item, false);
+        [$order, $line] = $this->order($item, 6, 0);
+
+        $this->deliver($order, 6);
+
+        // The batch made first (and expiring first) is emptied, then the next
+        $this->assertSame([$b['B']['batch'], $b['A']['batch']], self::soldFrom($line));
+        $this->assertEqualsWithDelta(0.0, self::rest($b['B']['batch']), 0.001);
+        $this->assertEqualsWithDelta(3.0, self::rest($b['A']['batch']), 0.001);
+    }
+
+    public function test_the_batch_window_offers_only_the_lines_variant(): void
+    {
+        $item = $this->stockItem(true);
+        $b = self::twoBatches($item);
+        foreach ($b as $name => ['batch' => $batch]) {
+            self::rows("UPDATE batch_kob SET batch_no = $1 WHERE id = $2", ["SST1174-$name-{$item['id']}", $batch]);
+        }
+        [, $lineA] = $this->order($item, 2, $b['A']['variant']);
+        [, $lineNone] = $this->order($item, 2, 0);
+
+        $html = $this->runChildJson('run_batch_window_page.php', ["linje_id=$lineA", '', CharacterizationEnv::sessionId()])['html'];
+        $this->assertStringContainsString("SST1174-A-{$item['id']}", $html, "A's batch is offered");
+        $this->assertStringNotContainsString("SST1174-B-{$item['id']}", $html, "B's batch is not offered for A");
+
+        $html = $this->runChildJson('run_batch_window_page.php', ["linje_id=$lineNone", '', CharacterizationEnv::sessionId()])['html'];
+        $this->assertStringContainsString("SST1174-A-{$item['id']}", $html, 'a line without a variant is offered every batch');
+        $this->assertStringContainsString("SST1174-B-{$item['id']}", $html);
+    }
+}

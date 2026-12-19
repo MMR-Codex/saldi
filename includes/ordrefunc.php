@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-17 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -241,6 +241,8 @@
 //                 lagerstatus per warehouse then matches the batches' rest per warehouse; the total is unchanged.
 //                 Accounts without warehouses, and a batch of another variant than the line's, are left as they were (Codex).
 //                 batch_salg_lev(): braces on the one-line bodies.
+// 20261219 CL/MMR SST-1174 batch() and linjeopdat() take only the order line's own variant's batches (a line without a variant as before), so variant A is no longer delivered from B's batch.
+//                 batch_salg_lev() drops a saved reservation on another variant's batch before the delivery.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -847,7 +849,12 @@ function linjeopdat($id, $gruppe, $linje_id, $beholdning, $vare_id, $antal, $pri
 				}
 			} else {
 				$tmp = $antal;
-				$qtxt = "select * from batch_kob where vare_id = '$vare_id' and rest > '0' and lager = '$lager' order by id";
+				# 20261219 CL/MMR SST-1174 Only the line's own variant's purchases, so variant A is not sold from B's.
+				$qtxt = "select * from batch_kob where vare_id = '$vare_id' and rest > '0' and lager = '$lager'";
+				if ((int)$variant_id) {
+					$qtxt .= " and variant_id = '" . (int)$variant_id . "'";
+				}
+				$qtxt .= " order by id";
 				$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 				while ($r = db_fetch_array($q)) {
 					$ny_rest = $r['rest'];
@@ -968,6 +975,13 @@ function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $ant
 	$res_linje_antal = 0;
 	$lineWarehouse = (int)$lager; # linjeopdat() has posted the delivery to this warehouse; $lager is reused below
 
+	# 20261219 CL/MMR SST-1174 A reservation on a batch of another variant than the line's, saved in the batch window
+	# before it showed only the line's variant, is dropped, so batch() below picks the line's own variant's batches.
+	if ((int)$variant_id) {
+		$qtxt = "delete from reservation where linje_id = '" . (int)$linje_id . "' and batch_kob_id in";
+		$qtxt .= " (select id from batch_kob where vare_id = '" . (int)$vare_id . "' and coalesce(variant_id, 0) != '" . (int)$variant_id . "')";
+		db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+	}
 	if (!db_fetch_array(db_select("select * from reservation where linje_id = $linje_id", __FILE__ . " linje " . __LINE__))) {
 		batch($linje_id);  #Hvis der ikke manuelt er reserveret varer tages automatisk fra den ldste indkbsordre
 	}
@@ -1435,6 +1449,7 @@ function batch($linje_id)
 		$leveres = $row['leveres'] * 1;
 		$posnr = $row['posnr'];
 		$vare_id = $row['vare_id'] * 1;
+		$variant_id = (int)$row['variant_id'];
 		$varenr = $row['varenr'];
 		$serienr = $row['serienr'];
 		$query = db_select("select status, art, konto_id, ref from ordrer where id = '$row[ordre_id]'", __FILE__ . " linje " . __LINE__);
@@ -1461,10 +1476,12 @@ function batch($linje_id)
 		$lev_rest = $leveres;
 		# FEFO: batches with the earliest due_date are drawn first. Batches without a due_date
 		# sort last and then by kobsdate, so items without expiry dates keep the old FIFO order.
+		# 20261219 CL/MMR SST-1174 A line with a variant only takes that variant's batches; a line without one takes any, as before.
+		$variantCondition = $variant_id ? " and variant_id = $variant_id" : "";
 		if ($lager) {
-			$query = db_select("select * from batch_kob where vare_id=$vare_id and rest > 0 and lager = $lager order by " . fefo_order_clause(), __FILE__ . " linje " . __LINE__);
+			$query = db_select("select * from batch_kob where vare_id=$vare_id and rest > 0 and lager = $lager$variantCondition order by " . fefo_order_clause(), __FILE__ . " linje " . __LINE__);
 		} else {
-			$query = db_select("select * from batch_kob where vare_id=$vare_id and rest > 0 order by " . fefo_order_clause(), __FILE__ . " linje " . __LINE__);
+			$query = db_select("select * from batch_kob where vare_id=$vare_id and rest > 0$variantCondition order by " . fefo_order_clause(), __FILE__ . " linje " . __LINE__);
 		}
 		while ($row = db_fetch_array($query)) {
 			$x++;

@@ -1,5 +1,5 @@
 <?php
-// ------------------debitor/batch.php--------ver 5.1.1----2026.11.16--
+// ------------------debitor/batch.php--------ver 5.1.1----2026.12.19--
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -37,6 +37,7 @@
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261116 CL/MMR SST-1023 Gem in the batch window no longer gives a blank page on PHP 8: the posted lager, row count and Vælg fields are read as numbers, so an empty field counts as 0.
 // 20261116 CL/MMR SST-1023 The line id from the address and the chosen credit line are cast to whole numbers before they reach SQL.
+// 20261219 CL/MMR SST-1174 The window offers only the batches of the line's own variant, so variant A can no longer be reserved on variant B's batch.
 @session_start();
 $s_id=session_id();
 
@@ -126,6 +127,7 @@ if ($row = db_fetch_array($query)) {
 	$leveres=$row['leveres'];
 	$posnr=$row['posnr'];
 	$vare_id=$row['vare_id'];
+	$variant_id = (int)($row['variant_id'] ?? 0);
 	$varenr=$row['varenr'];
 	$serienr=$row['serienr'];
 	$query = db_select("select status, art, konto_id, ref from ordrer where id = '$row[ordre_id]'",__FILE__ . " linje " . __LINE__);
@@ -160,8 +162,10 @@ if (($antal>=0)&&($art!="DK")){
 	$x=0;
 	$rest=array();
 	$lev_rest=$leveres;
-	if ($lager) $query = db_select("select * from batch_kob where vare_id=$vare_id and rest > 0 and lager = $lager order by " . fefo_order_clause(),__FILE__ . " linje " . __LINE__);
-	else $query = db_select("select * from batch_kob where vare_id=$vare_id and rest > 0 order by " . fefo_order_clause(),__FILE__ . " linje " . __LINE__);
+	// 20261219 CL/MMR SST-1174 A line with a variant is offered only that variant's batches; a line without one all, as before.
+	$variantCondition = !empty($variant_id) ? " and variant_id = " . (int)$variant_id : "";
+	if ($lager) $query = db_select("select * from batch_kob where vare_id=$vare_id and rest > 0 and lager = $lager$variantCondition order by " . fefo_order_clause(),__FILE__ . " linje " . __LINE__);
+	else $query = db_select("select * from batch_kob where vare_id=$vare_id and rest > 0$variantCondition order by " . fefo_order_clause(),__FILE__ . " linje " . __LINE__);
 	while ($row = db_fetch_array($query)) {
 		$x++;
 		$batch_kob_id[$x]=$row['id'];

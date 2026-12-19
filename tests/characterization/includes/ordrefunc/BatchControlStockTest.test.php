@@ -17,6 +17,7 @@
 // 20261217 CL/MMR SST-1004 A delivery from a batch in another warehouse than the line's takes the stock off the batch's warehouse in lagerstatus.
 //                 A credit note against such a sale puts it back there, and an account without warehouses is left as it was (Codex).
 //                 A batch of another variant than the line's moves nothing (Codex).
+// 20261219 CL/MMR SST-1174 A variant is no longer delivered from another variant's batch, picked automatically or saved in the batch window.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -492,19 +493,20 @@ final class BatchControlStockTest extends CharacterizationTestCase
     }
 
     /**
-     * Variant A sold on warehouse 1 from variant B's batch in warehouse 2 (the batch window and batch() do
-     * not filter on the variant): nothing moves, so A is not posted to a warehouse it was never in.
+     * Variant A sold on warehouse 1 while variant B's batch in warehouse 2 is the oldest, picked automatically or
+     * saved in the batch window: A is delivered from its own batch (SST-1174), so nothing moves and B is untouched.
      */
-    public function test_a_delivery_from_another_variants_batch_moves_nothing(): void
+    public function test_a_delivery_never_takes_another_variants_batch(): void
     {
         foreach (['automatic' => false, 'picked' => true] as $how => $picked) {
             $this->inTwoWarehouses(function (array $item, int $one, int $two) use ($how, $picked): void {
                 $variant = self::variantsByWarehouse($item, false);
-                self::rows('UPDATE batch_kob SET kobsdate = now() WHERE id = $1', [$one]); # batch() takes the oldest: B's
+                self::rows('UPDATE batch_kob SET kobsdate = now() WHERE id = $1', [$one]); # an item-only pick takes the oldest: B's
 
                 $this->saleOnWarehouseOne($item, 3, $picked ? [$two => 3] : [], $variant[1]);
 
-                $this->assertEqualsWithDelta(1.0, self::rest($two), 0.001, "$how: B's batch was sold from");
+                $this->assertEqualsWithDelta(4.0, self::rest($two), 0.001, "$how: B's batch is not sold from");
+                $this->assertEqualsWithDelta(2.0, self::rest($one), 0.001, "$how: A's batch is");
                 $this->assertEqualsWithDelta(2.0, self::variantStockIn($item, $variant[1], 1), 0.001, "$how: A in warehouse 1");
                 $this->assertNull(self::variantStockIn($item, $variant[1], 2), "$how: no A in warehouse 2");
                 $this->assertEqualsWithDelta(4.0, self::variantStockIn($item, $variant[2], 2), 0.001, "$how: B in warehouse 2");
