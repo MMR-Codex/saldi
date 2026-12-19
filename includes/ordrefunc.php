@@ -237,6 +237,8 @@
 // 20261215 CL/SS SST-821 sidehoved() menu T: Tilbage follows the returside (e.g. Kassespor, popup luk.php) instead of always the order list; order-list and order targets keep the order list.
 //                The returside goes through nav_sanitize_returside() first: finans/ordre.php passes it straight from the request (review).
 // 20261219 CL/MMR SST-1175 find_pris() escapes the item number in its own query, so an item number with an apostrophe (ABC'1) no longer stops the till.
+// 20261219 CL/MMR SST-1203 find_pris() reads the item group only when the item has one: kodenr = '' was an SQL error («Uforudset hændelse») in the till.
+//                 Without a group row it adds no VAT and reads no offset on false, as the price came out before.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -3722,10 +3724,13 @@ function find_pris($varenr)
 			$pris = $r['salgspris'] * 1;
 			$kostpris = $r['kostpris'] * 1;
 		}
-		$qtxt = "select box4,box7 from grupper where art = 'VG' and kodenr = '$vg' and fiscal_year = '$regnaar'";
-		$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-		$momsfri = $r['box7'];
-		if (!$momsfri) {
+		$r = false;
+		if ((int)$vg) { # SST-1203 an item without an item group has no VG row; opret_ordrelinje() refuses the line
+			$qtxt = "select box4,box7 from grupper where art = 'VG' and kodenr = '" . (int)$vg . "' and fiscal_year = '$regnaar'";
+			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+		}
+		$momsfri = ifset($r, 'box7', '');
+		if ($r && !$momsfri) { # SST-1203 no group row: no VAT account to read (kontonr 0 found no VAT before either)
 			$kontonr = $r['box4'] * 1;
 			$qtxt = "select moms from kontoplan where regnskabsaar='$regnaar' and kontonr = '$kontonr'";
 			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
