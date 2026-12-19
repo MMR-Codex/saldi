@@ -237,6 +237,7 @@
 // 20261215 CL/SS SST-821 sidehoved() menu T: Tilbage follows the returside (e.g. Kassespor, popup luk.php) instead of always the order list; order-list and order targets keep the order list.
 //                The returside goes through nav_sanitize_returside() first: finans/ordre.php passes it straight from the request (review).
 // 20261219 CL/MMR SST-1199 batch(): the automatic pick takes only what other order lines have not reserved on a batch, so their delivery no longer takes it below 0.
+//                 batch() and batch_salg_lev() round the quantities they add and subtract to 3 decimals, so a split such as 0.1 + 0.7 matches 0.8 (Codex).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -958,6 +959,7 @@ function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $ant
 
 	$rest = $antal;
 	$sn_start = 0;
+	$x = 0;
 	$kobsbelob = 0;
 	$a = 0;
 	$res_sum = 0;
@@ -970,16 +972,17 @@ function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $ant
 		$x++;
 		$batch_kob_id[$x] = $row['batch_kob_id'];
 		$res_antal[$x] = $row['antal'];
-		$res_sum = $res_sum + $row['antal'];
+		// 20261219 CL/MMR SST-1199 Quantities have 3 decimals; rounding keeps e.g. 0.1 + 0.7 from adding up to just under 0.8.
+		$res_sum = round($res_sum + $row['antal'], 3);
 		$lager = $row['lager'];
 		if ($res_sum >= $antal) {  #Indsat 091106 for
-			$diff[$x] = $res_sum - $antal;
+			$diff[$x] = round($res_sum - $antal, 3);
 			$res_antal[$x] = $res_antal[$x] - $diff[$x];
 			$res_sum = $antal;
 		}
 	}
 	$res_linje_antal = $x;
-	$rest = $rest - $res_sum;
+	$rest = round($rest - $res_sum, 3);
 
 	if ($rest > 0) {  #Hvis ikke alle varer er koebt hjem eller reserveret saaaa....
 		if ($r = db_fetch_array(db_select("select * from reservation where batch_salg_id = $linje_id*-1 and antal = $rest", __FILE__ . " linje " . __LINE__))) { #Finder reserverede varer som er bestilt hos lev.
@@ -1385,7 +1388,7 @@ function batch($linje_id)
 	if (($antal >= 0) && ($art != "DK")) {
 		$x = 0;
 		$rest = array();
-		$lev_rest = $leveres;
+		$lev_rest = round($leveres, 3);
 		# FEFO: batches with the earliest due_date are drawn first. Batches without a due_date
 		# sort last and then by kobsdate, so items without expiry dates keep the old FIFO order.
 		if ($lager) {
@@ -1422,7 +1425,7 @@ function batch($linje_id)
 					$lev_rest = 0;
 				} else {
 					$valg[$x] = $fri;
-					$lev_rest = $lev_rest - $fri;
+					$lev_rest = round($lev_rest - $fri, 3);
 				}
 			}
 		}
