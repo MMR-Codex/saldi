@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 // 20261026 CL/MMR SD-774 Created. Pins when ordre.php renders and auto-opens the CVR popup, and how the popup saves: through debitor/einvoiceCvrSave.php (JSON), never by posting the order form.
 //                 Codex round 2 found that an invoiced order in PDF mode had no popup script, so choosing Digitalt after Annuller never reopened it; rounds 2-3 asked for Post/Redirect/Get for the save, which the AJAX save makes unnecessary.
 //                 einvoiceCvrPopupState(), einvoiceCvrSaveRequestProblem() and einvoiceCvrSaveJson() take plain values, so they are tested directly; ordre.php, the endpoint, the script and easyUblCvrMissing() are asserted on the source.
+// 20261219 CL/MMR SST-1176 ordreside() takes the item picked in the lookup ($lookupPick) as a third parameter, so the pin on its call and definition follows.
 #[RunTestsInSeparateProcesses]
 final class EInvoiceCvrPopupTest extends TestCase
 {
@@ -106,7 +107,9 @@ final class EInvoiceCvrPopupTest extends TestCase
         $ordre = (string)file_get_contents(self::ROOT . '/debitor/ordre.php');
         self::assertStringNotContainsString('einvoiceCvrSaveFromOrder(', $ordre, 'ordre.php saves the CVR from a form post again');
         self::assertStringNotContainsString("'einvoiceCvrSave'", $ordre);
-        self::assertStringContainsString("\nordreside(\$id, \$regnskab);\nfunction ordreside(\$id, \$regnskab)\n", $ordre);
+        // The page draws the order right after its controller part; ordreside() gets the item picked in the lookup as a
+        // parameter (SST-1176), with its PHPDoc between the call and the function.
+        self::assertMatchesRegularExpression('/\nordreside\(\$id, \$regnskab, \$lookupPick\);\n(\/\*\*(?:(?!\*\/).)*\*\/\n)?function ordreside\(\$id, \$regnskab, array \$lookupPick = array\(\)\)\n/s', $ordre);
 
         $endpoint = (string)file_get_contents(self::ROOT . '/debitor/einvoiceCvrSave.php');
         $obStart = strpos($endpoint, 'ob_start();');
