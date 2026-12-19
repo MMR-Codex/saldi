@@ -1,9 +1,6 @@
 <?php
 // 20261124 CDX/NTR Use shared database compatibility helpers and the operator-panel structure include.
 // 20261126 CL/ASR An account without a single plan shows what the billing ledger's recurring orders have instead (an older product, several plans or no order), in the list and on the overview tab.
-// 20261219 CL/MMR SST-1181 The Indstillinger tab has «Nulstil regnskab» again (it had only been on the classic admin panel, which sends staff here).
-//                 The form posts to admin_panel.php (action reset_ledger), so the same reset, name check, CSRF check and audit log run there; the answer comes back to this tab.
-ob_start();
 //                ___   _   _   ___  _     ___  _ _
 //               / __| / \ | | |   \| |   |   \| / /
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
@@ -48,6 +45,16 @@ ob_start();
 // 20261116 CL/ASR MySQL/MariaDB masters are supported too (review #785, SirRolin). The numeric sort columns cast through CAST(… AS SIGNED) there, the search uses like (ilike on PostgreSQL through db_select()), and boolean columns are read through db_bool().
 //                 The Brugere tab writes twofactor as true/false, which MySQL/MariaDB accepts for its tinyint column, and the ledger's database is selected after db_connect() (db_connect_database()).
 //                 The legacy licence flags are only read and written where the install has a license_features table.
+// 20261219 CL/MMR SST-1181 The Indstillinger tab has «Nulstil regnskab» again (it had only been on the classic admin panel, which sends staff here).
+//                 The form posts to admin_panel.php (action reset_ledger), so the same reset, name check, CSRF check and audit log run there; the answer comes back to this tab.
+//                 An account that does not exist shows the note carried in the address (e.g. «Regnskab ikke fundet. Intet er nulstillet.»).
+
+/**
+ * Injected by ../includes/connect.php, included below:
+ * @var string $sqdb
+ */
+
+ob_start();
 
 @session_start();
 $s_id = session_id();
@@ -352,7 +359,13 @@ if ($filter_regnskab) {
 	// ---------------- customer card ----------------
 	$rid = $filter_regnskab;
 	$reg = db_fetch_array(db_select("SELECT * FROM regnskab WHERE id = $rid", __FILE__ . " linje " . __LINE__));
-	if (!$reg) { vr_open(array(array('Administrationspanel', 'operator_panel.php'), 'Kunde'), vr_t('Regnskabet findes ikke','Account not found'), ''); vr_close(); print "</body></html>"; exit; }
+	if (!$reg) {
+		vr_open(array(array('Administrationspanel', 'operator_panel.php'), 'Kunde'), vr_t('Regnskabet findes ikke','Account not found'), '');
+		vr_note($notes, vr_flash_kind()); # e.g. «Regnskab ikke fundet. Intet er nulstillet.» after a reset post (SST-1181)
+		vr_close();
+		print "</body></html>";
+		exit;
+	}
 	// Auto-close if the scheduled date has passed (as before)
 	if ($reg['lukket'] != 'on' && !empty($reg['lukkes']) && $reg['lukkes'] !== '2099-12-31' && strtotime($reg['lukkes']) <= strtotime(date('Y-m-d'))) {
 		db_modify("UPDATE regnskab SET lukket='on' WHERE id=" . (int)$reg['id'], __FILE__ . " linje " . __LINE__);

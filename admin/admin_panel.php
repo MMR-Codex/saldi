@@ -30,6 +30,7 @@
 // 20261124 CL/ASR Nulstil regnskab selects the ledger's database after db_connect(), which selects none on MySQL/MariaDB.
 // 20261208 CL/LH Nulstil regnskab ends a successful reset with a 303 redirect to this page (message in the session), so reloading the page no longer sends the reset again.
 // 20261219 CL/MMR SST-1181 Nulstil regnskab can also be sent from the operator panel's Indstillinger tab (return_to=operator_panel): the same reset runs here, and the answer, done or refused, goes back to that tab.
+//                 admin_panel_reset_target() decides where a reset post goes next; the reconnect after a reset includes connect.php relative to this file.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -252,6 +253,11 @@ function admin_panel_reset_redirect_url($regnskab_id, $message, $message_type) {
  * Where Nulstil regnskab sends the browser back to when the form came from the operator panel (SST-1181): the account's
  * Indstillinger tab there, with the message as the panel's own note (msg, and mk=warn when nothing was reset).
  * Built from the id only, so the posted form cannot send the browser anywhere else.
+ *
+ * @param int|string $regnskab_id The account posted (cast to an integer).
+ * @param string $message The message for the person who posted (first 500 characters).
+ * @param string $message_type 'success' when the reset ran, otherwise shown as a warning.
+ * @return string The operator panel URL.
  */
 function admin_panel_reset_operator_url($regnskab_id, $message, $message_type) {
     $query = array('regnskab_id' => (int)$regnskab_id, 'tab' => 'indstillinger', 'msg' => array(mb_substr((string)$message, 0, 500)));
@@ -259,6 +265,27 @@ function admin_panel_reset_operator_url($regnskab_id, $message, $message_type) {
         $query['mk'] = 'warn';
     }
     return 'operator_panel.php?' . http_build_query($query) . '#nulstil';
+}
+
+/**
+ * Where a Nulstil regnskab post goes next (Post/Redirect/Get), or null when the page answers it itself.
+ * A post from the operator panel always goes back to its Indstillinger tab, done or refused (SST-1181); a post from this
+ * page goes back here after a reset and shows a refusal on the page as before.
+ *
+ * @param int|string $regnskab_id The account posted.
+ * @param string $message The message for the person who posted.
+ * @param string $message_type 'success' when the reset ran, otherwise 'error'.
+ * @param bool $to_operator_panel The form came from the operator panel (return_to=operator_panel).
+ * @return string|null The URL for a 303, or null.
+ */
+function admin_panel_reset_target($regnskab_id, $message, $message_type, $to_operator_panel) {
+    if ($to_operator_panel) {
+        return admin_panel_reset_operator_url($regnskab_id, $message, $message_type);
+    }
+    if ($message_type === 'success') {
+        return admin_panel_reset_redirect_url($regnskab_id, $message, $message_type);
+    }
+    return null;
 }
 
 /** The message a redirect left in the session, once: array(message, type), or null. */
@@ -347,6 +374,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $typed_name = trim((string)if_isset($_POST['confirm_name'], ''));
         $keep_accounts = !empty($_POST['keep_accounts']);
         $keep_items = !empty($_POST['keep_items']);
+        $reset_to_operator_panel = (ifset($_POST, 'return_to', '') === 'operator_panel'); # the form on the operator panel's Indstillinger tab (SST-1181)
         $message_type = 'error';
         if ($reset_db === '' || $reset_db === $sqdb) {
             $message = "Regnskab ikke fundet. Intet er nulstillet.";
@@ -396,15 +424,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $db = $admin_db;
             }
             // Reconnect master
-            include("../includes/connect.php");
+            include(__DIR__ . '/../includes/connect.php');
             $db = $admin_db;
         }
-        if (ifset($_POST, 'return_to', '') === 'operator_panel') {
-            header('Location: ' . admin_panel_reset_operator_url($regnskab_id, $message, $message_type), true, 303);
-            exit;
-        }
-        if ($message_type === 'success') {
-            header('Location: ' . admin_panel_reset_redirect_url($regnskab_id, $message, $message_type), true, 303);
+        $reset_target = admin_panel_reset_target($regnskab_id, $message, $message_type, $reset_to_operator_panel);
+        if ($reset_target !== null) {
+            header('Location: ' . $reset_target, true, 303);
             exit;
         }
     }
