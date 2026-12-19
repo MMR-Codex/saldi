@@ -242,7 +242,8 @@
 //                 Accounts without warehouses, and a batch of another variant than the line's, are left as they were (Codex).
 //                 batch_salg_lev(): braces on the one-line bodies.
 // 20261219 CL/MMR SST-1174 batch() and linjeopdat() take only the order line's own variant's batches (a line without a variant as before), so variant A is no longer delivered from B's batch.
-//                 batch_salg_lev() drops a saved reservation on another variant's batch before the delivery and tops the line's own choices up from its variant's batches (reserve_own_variant_batches()).
+//                 batch_salg_lev() drops a saved reservation on another variant's batch before the delivery and reserves the rest on the variant's batches (reserve_own_variant_batches()).
+//                 It keeps the line's own choices, its incoming purchase and the saved warehouse, and takes no stock other lines have reserved.
 //                 batch(): braces on the multi-line else and while bodies.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
@@ -977,17 +978,19 @@ function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $ant
 	$lineWarehouse = (int)$lager; # linjeopdat() has posted the delivery to this warehouse; $lager is reused below
 
 	# 20261219 CL/MMR SST-1174 A reservation on a batch of another variant than the line's, saved in the batch window
-	# before it showed only the line's variant, is dropped. The line's own choices are kept and topped up from its own
-	# variant's batches; with none left, batch() below picks them all.
+	# before it showed only the line's variant, is dropped. The line's own choices and incoming purchases are kept and
+	# the rest is reserved on its own variant's batches; batch() is then not used, as it does not keep those.
+	$repaired = false;
 	if ((int)$variant_id) {
 		$otherVariant = " and batch_kob_id in (select id from batch_kob where vare_id = '" . (int)$vare_id . "' and coalesce(variant_id, 0) != '" . (int)$variant_id . "')";
-		$r = db_fetch_array(db_select("select count(*) as n from reservation where linje_id = '" . (int)$linje_id . "'$otherVariant", __FILE__ . " linje " . __LINE__));
+		$r = db_fetch_array(db_select("select count(*) as n, max(lager) as lager from reservation where linje_id = '" . (int)$linje_id . "'$otherVariant", __FILE__ . " linje " . __LINE__));
 		if ($r && (int)$r['n']) {
 			db_modify("delete from reservation where linje_id = '" . (int)$linje_id . "'$otherVariant", __FILE__ . " linje " . __LINE__);
-			reserve_own_variant_batches($linje_id, $vare_id, $variant_id, $antal);
+			reserve_own_variant_batches($linje_id, $vare_id, $variant_id, $antal, (int)$r['lager']);
+			$repaired = true;
 		}
 	}
-	if (!db_fetch_array(db_select("select * from reservation where linje_id = $linje_id", __FILE__ . " linje " . __LINE__))) {
+	if (!$repaired && !db_fetch_array(db_select("select * from reservation where linje_id = $linje_id", __FILE__ . " linje " . __LINE__))) {
 		batch($linje_id);  #Hvis der ikke manuelt er reserveret varer tages automatisk fra den ldste indkbsordre
 	}
 	$query = db_select("select * from reservation where linje_id = $linje_id", __FILE__ . " linje " . __LINE__); #Finder reserverede varer som er koebt hjem
@@ -1066,38 +1069,41 @@ function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $ant
 } # endfunc batch_salg_lev
 
 /**
- * Tops up an order line's batch reservations from its own variant's batches (SST-1174).
+ * Reserves the rest of an order line's delivery on its own variant's batches (SST-1174).
  *
- * batch_salg_lev() calls it after it dropped the line's reservations on another variant's batches. The choices left
- * are kept, and what they lack of the delivered quantity is reserved on the variant's batches with stock nobody else
- * has reserved, in FEFO order and in the warehouse the choices were saved for (0: any). With no choice left it does
- * nothing, as batch() then picks the whole quantity. If the variant's batches cannot cover it, the shortfall is left,
- * and batch_salg_lev() stops the delivery as for any batch item without enough stock.
+ * batch_salg_lev() calls it after it dropped the line's reservations on another variant's batches. The line's
+ * own batch choices are kept, and so is a reservation on an incoming purchase (batch_salg_id = -line id), which
+ * batch_salg_lev() delivers as before. What they lack of the delivered quantity is reserved on the variant's
+ * batches, in FEFO order, from the stock other lines have not reserved, in the warehouse the choices were saved
+ * for (0: any). If the variant's batches cannot cover it, the shortfall is left, and batch_salg_lev() stops the
+ * delivery as for any batch item without enough stock.
  *
  * @param int|string   $linje_id   The order line.
  * @param int|string   $vare_id    The item.
  * @param int|string   $variant_id The line's variant.
  * @param float|string $antal      The quantity to deliver.
+ * @param int          $warehouse  The warehouse the batch window saved the choices for, 0 for any.
  * @return void
  */
-function reserve_own_variant_batches($linje_id, $vare_id, $variant_id, $antal)
+function reserve_own_variant_batches($linje_id, $vare_id, $variant_id, $antal, $warehouse)
 {
 	$linje_id = (int)$linje_id;
 	$vare_id = (int)$vare_id;
 	$variant_id = (int)$variant_id;
+	$warehouse = (int)$warehouse;
 
 	$mine = array();
-	$reserved = 0;
-	$warehouse = 0;
-	$q = db_select("select batch_kob_id, antal, lager from reservation where linje_id = '$linje_id' and batch_kob_id > 0", __FILE__ . " linje " . __LINE__);
+	$covered = 0;
+	$q = db_select("select batch_kob_id, antal from reservation where linje_id = '$linje_id' and batch_kob_id > 0", __FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($q)) {
 		$id = (int)$r['batch_kob_id'];
-		$mine[$id] = ($mine[$id] ?? 0) + (float)$r['antal'];
-		$reserved += (float)$r['antal'];
-		$warehouse = (int)$r['lager'];
+		$mine[$id] = ifset($mine, $id, 0) + (float)$r['antal'];
+		$covered += (float)$r['antal'];
 	}
-	$missing = round((float)$antal - $reserved, 3);
-	if (!$mine || $missing <= 0) {
+	$r = db_fetch_array(db_select("select coalesce(sum(antal), 0) as antal from reservation where batch_salg_id = '" . ($linje_id * -1) . "'", __FILE__ . " linje " . __LINE__));
+	$covered += (float)$r['antal'];
+	$missing = round((float)$antal - $covered, 3);
+	if ($missing <= 0) {
 		return;
 	}
 	$qtxt = "select id, rest from batch_kob where vare_id = '$vare_id' and variant_id = '$variant_id' and rest > 0";
@@ -1108,7 +1114,7 @@ function reserve_own_variant_batches($linje_id, $vare_id, $variant_id, $antal)
 	while ($missing > 0 && ($r = db_fetch_array($q))) {
 		$id = (int)$r['id'];
 		$others = db_fetch_array(db_select("select coalesce(sum(antal), 0) as antal from reservation where batch_kob_id = '$id' and linje_id != '$linje_id'", __FILE__ . " linje " . __LINE__));
-		$take = min(round((float)$r['rest'] - (float)$others['antal'] - ($mine[$id] ?? 0), 3), $missing);
+		$take = min(round((float)$r['rest'] - (float)$others['antal'] - ifset($mine, $id, 0), 3), $missing);
 		if ($take <= 0) {
 			continue;
 		}

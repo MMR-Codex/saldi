@@ -11,6 +11,7 @@
 // History:
 // 20261219 CL/MMR SST-1174 Created.
 // 20261219 CL/MMR SST-1174 Codex round 1: Gem with one unit of each variant, and with a later batch of the line's variant, then delivery.
+// 20261219 CL/MMR SST-1174 Codex round 2: stock another order reserved, an incoming purchase choice and the saved warehouse are kept.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -154,15 +155,23 @@ final class BatchVariantPickTest extends CharacterizationTestCase
      *
      * @param array<int, float> $picks
      */
-    private function saveWindow(int $line, int $itemId, float $qty, array $picks, array $rests): void
+    private function saveWindow(int $line, int $itemId, float $qty, array $picks, array $rests, array $incoming = [], int $lager = 0): void
     {
-        $body = ['submit' => 'Gem', 'vare_id' => $itemId, 'antal' => $qty, 'lager' => '', 'art' => 'DO', 'status' => 1, 'batch_antal' => count($picks)];
+        $body = ['submit' => 'Gem', 'vare_id' => $itemId, 'antal' => $qty, 'lager' => $lager ?: '', 'art' => 'DO', 'status' => 1, 'batch_antal' => count($picks) + count($incoming)];
         $x = 0;
         foreach ($picks as $batchId => $antal) {
             $x++;
             $body["batch_kob_id_$x"] = $batchId;
             $body["valg_$x"] = $antal;
             $body["rest_$x"] = $rests[$batchId];
+        }
+        // A purchase not received yet, as the window lists it under «Varer på vej»
+        foreach ($incoming as $purchaseLine => $antal) {
+            $x++;
+            $body["batch_kob_id_$x"] = 0;
+            $body["res_linje_id_$x"] = $purchaseLine;
+            $body["valg_$x"] = $antal;
+            $body["rest_$x"] = $antal;
         }
         $this->runChildJson('run_batch_window_page.php', ["linje_id=$line", http_build_query($body), CharacterizationEnv::sessionId()]);
     }
@@ -201,6 +210,86 @@ final class BatchVariantPickTest extends CharacterizationTestCase
         $this->assertEqualsWithDelta(4.0, self::rest($b['A']['batch']), 0.001, "the missing 1 from A's first-expiring batch");
         $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001, "B's batch");
         $this->assertEqualsWithDelta(2.0, (float)self::one('SELECT sum(antal) AS n FROM batch_salg WHERE linje_id = $1', [$line])['n'], 0.001);
+    }
+
+    public function test_a_batch_another_order_has_reserved_is_not_taken(): void
+    {
+        $item = $this->stockItem(true);
+        $b = self::twoBatches($item);
+        $late = (int)self::one(
+            "INSERT INTO batch_kob (linje_id, vare_id, ordre_id, kobsdate, fakturadate, due_date, antal, rest, pris, lager, variant_id)
+             VALUES (0, $1, 0, now(), now(), now() + interval '90 days', 3, 3, 100, 1, $2) RETURNING id",
+            [$item['id'], $b['A']['variant']]
+        )['id'];
+        [$other, $otherLine] = $this->order($item, 5, $b['A']['variant']);
+        $this->saveWindow($otherLine, $item['id'], 5, [$b['A']['batch'] => 5], [$b['A']['batch'] => 5]);
+        [$order, $line] = $this->order($item, 2, $b['A']['variant']);
+        $this->saveWindow($line, $item['id'], 2, [$b['B']['batch'] => 2], [$b['B']['batch'] => 4]);
+
+        $this->deliver($order, 2);
+        $this->deliver($other, 5);
+
+        $this->assertSame([$late], self::soldFrom($line), 'the stale B choice is replaced from A stock nobody has reserved');
+        $this->assertSame([$b['A']['batch']], self::soldFrom($otherLine), 'the other order gets the 5 it reserved');
+        $this->assertEqualsWithDelta(0.0, self::rest($b['A']['batch']), 0.001, 'never below 0');
+        $this->assertEqualsWithDelta(1.0, self::rest($late), 0.001);
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001);
+    }
+
+    /** @return array<string, array{0: list<string>, 1: float, 2: float}> picks besides 1 incoming, quantity, A's rest after */
+    public static function withIncoming(): array
+    {
+        return [
+            '1 A + 1 B + 1 incoming for 3' => [['A', 'B'], 3.0, 3.0],
+            '1 B + 1 incoming for 2' => [['B'], 2.0, 4.0],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('withIncoming')]
+    public function test_an_incoming_purchase_choice_keeps_its_link(array $picks, float $qty, float $restA): void
+    {
+        $item = $this->stockItem(true);
+        $b = self::twoBatches($item);
+        $purchase = self::$fx->creditorOrder(self::$fx->creditor(), [['item' => $item, 'antal' => 5, 'pris' => 100.00]]);
+        $purchaseLine = self::lineId($purchase['id']);
+        [$order, $line] = $this->order($item, $qty, $b['A']['variant']);
+        $chosen = [];
+        $rests = [];
+        foreach ($picks as $name) {
+            $chosen[$b[$name]['batch']] = 1;
+            $rests[$b[$name]['batch']] = $name === 'A' ? 5 : 4;
+        }
+        $this->saveWindow($line, $item['id'], $qty, $chosen, $rests, [$purchaseLine => 1]);
+
+        $this->deliver($order, $qty);
+
+        $this->assertEqualsWithDelta($restA, self::rest($b['A']['batch']), 0.001, "A's batch gives what the incoming 1 does not");
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001, "B's batch");
+        $unbatched = self::one('SELECT id, antal FROM batch_salg WHERE linje_id = $1 AND COALESCE(batch_kob_id, 0) = 0', [$line]);
+        $this->assertNotNull($unbatched, 'the incoming unit is delivered as before, without a batch');
+        $this->assertEqualsWithDelta(1.0, (float)$unbatched['antal'], 0.001);
+        $this->assertSame(
+            (int)$unbatched['id'],
+            (int)self::one('SELECT batch_salg_id FROM reservation WHERE linje_id = $1', [$purchaseLine])['batch_salg_id'],
+            'the purchase keeps its link to the sale'
+        );
+        $this->assertEqualsWithDelta($qty, (float)self::one('SELECT sum(antal) AS n FROM batch_salg WHERE linje_id = $1', [$line])['n'], 0.001);
+    }
+
+    public function test_a_stale_choice_saved_for_a_warehouse_is_only_replaced_from_that_warehouse(): void
+    {
+        $item = $this->stockItem(true);
+        $b = self::twoBatches($item);
+        self::rows('UPDATE batch_kob SET lager = 2 WHERE id = $1', [$b['A']['batch']]); # A only in warehouse 2
+        [$order, $line] = $this->order($item, 2, $b['A']['variant']);
+        $this->saveWindow($line, $item['id'], 2, [$b['B']['batch'] => 2], [$b['B']['batch'] => 4], [], 1);
+        $this->assertSame('1', self::one('SELECT lager FROM reservation WHERE linje_id = $1', [$line])['lager'], 'Gem saved warehouse 1');
+
+        self::runChild('run_order_lifecycle.php', ['deliver', $order, 2, CharacterizationEnv::testDb()]);
+
+        $this->assertSame([], self::soldFrom($line), 'no A in warehouse 1: the delivery stops, as for any batch item without stock');
+        $this->assertEqualsWithDelta(5.0, self::rest($b['A']['batch']), 0.001, "A's batch in warehouse 2 is not taken");
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001);
     }
 
     public function test_a_variant_without_batch_control_is_sold_from_its_own_purchase(): void
