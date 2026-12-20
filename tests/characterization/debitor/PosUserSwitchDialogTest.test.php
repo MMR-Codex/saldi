@@ -2,6 +2,7 @@
 // 20261217 CL/MMR SST-1128 The dialog keeps the order, table and menu it was opened from, and the posted switch (the page's real POST block) goes back to them after a right and after a wrong password.
 //                 The timeout switch (id=0) keeps the usual choice of order.
 //                 With the user 1 active the dialog still offers the user 01, and the other way round.
+// 20261220 CL/MMR SST-1128 Review (Saul 19/12): the switch links carry the side and bottom menu; an order moved to another table while the dialog was open comes back on its new table; a finished sale is not reopened after the right password.
 
 declare(strict_types=1);
 
@@ -142,5 +143,61 @@ final class PosUserSwitchDialogTest extends TestCase
         $result = self::runCase(['users' => $users, 'active' => '1', 'get' => ['skift_bruger' => '1']]);
         self::assertSame(['1', '01', 'anna'], array_map(fn($o) => $o['name'], $result['options']));
         self::assertSame([], $result['writes']);
+    }
+
+    /**
+     * Saul 19/12: the links that open the dialog sent only id and bordnr, so the till came back on the first menu.
+     * They now carry the side and bottom menu shown; the menu the link is drawn in takes its own slot.
+     */
+    public function testTheSwitchLinksCarryTheSideAndBottomMenu(): void
+    {
+        $query = fn(array $m) => self::runCase(['active' => 'kasse', 'menuQuery' => $m])['query'];
+        self::assertSame('&sidemenu=4&bundmenu=9', $query(['sidemenu' => '4', 'bundmenu' => '9']));
+        self::assertSame('&sidemenu=4&bundmenu=9', $query(['sidemenu' => '4', 'bundmenu' => '', 'menu' => 'bundmenu', 'menuId' => '9']), 'the Bruger button in the second bottom menu');
+        self::assertSame('&sidemenu=6&bundmenu=9', $query(['sidemenu' => '4', 'bundmenu' => '9', 'menu' => 'sidemenu', 'menuId' => '6']));
+        self::assertSame('', $query([]), 'no menu chosen: the till chooses as before');
+        self::assertSame('&bundmenu=9', $query(['sidemenu' => '4 or 1=1', 'bundmenu' => '9']), 'only whole numbers');
+
+        // every link that opens the dialog from a button carries both menus; the timeout links (id=0) stay as they were
+        $source = (string)file_get_contents(__DIR__ . '/../../../includes/posmenufunc.php');
+        preg_match_all('/^.*skift_bruger=[12].*$/m', $source, $lines);
+        $links = array_values(array_filter($lines[0], fn($l) => strpos($l, 'id=$id&skift_bruger=') !== false));
+        self::assertCount(4, $links);
+        foreach ($links as $line) {
+            self::assertStringContainsString('posUserSwitchMenuQuery(', $line);
+        }
+    }
+
+    /**
+     * CodeRabbit 17/12 / Saul 19/12: a sale moved from table 1 to 3 while the dialog was open comes back on table 3,
+     * after the right and after the wrong password.
+     */
+    public function testAnOrderMovedToAnotherTableComesBackOnItsNewTable(): void
+    {
+        $post = ['ny_bruger' => 'boss', 'kode' => 'x', 'retur_id' => '12', 'retur_bordnr' => '1', 'retur_bundmenu' => '5'];
+        foreach ([true, false] as $ok) {
+            $result = self::runCase(['active' => 'kasse', 'post' => $post, 'passwordOk' => $ok, 'order' => ['nr' => '3', 'status' => '1']]);
+            self::assertSame('pos_ordre.php?id=12&bordnr=3&bundmenu=5', $result['refresh'], $ok ? 'right password' : 'wrong password');
+        }
+        // on the same table, without a table, or gone: as the dialog had it
+        foreach ([['nr' => '1', 'status' => '1'], ['nr' => null, 'status' => '1'], null] as $order) {
+            $result = self::runCase(['active' => 'kasse', 'post' => $post, 'passwordOk' => true, 'order' => $order]);
+            self::assertSame('pos_ordre.php?id=12&bordnr=1&bundmenu=5', $result['refresh']);
+        }
+    }
+
+    /**
+     * momocoder14 18/12: a switch while a finished sale (a receipt) is on screen opened that receipt again. After the
+     * right password the till starts the next sale (on the same table); after a wrong one it goes back to the receipt.
+     */
+    public function testAFinishedSaleIsNotReopenedAfterTheRightPassword(): void
+    {
+        $post = ['ny_bruger' => 'boss', 'kode' => 'x', 'retur_id' => '12', 'retur_bordnr' => '2'];
+        $result = self::runCase(['active' => 'kasse', 'post' => $post, 'passwordOk' => true, 'order' => ['nr' => '2', 'status' => '3']]);
+        self::assertSame('boss', $result['user']);
+        self::assertSame('pos_ordre.php?bordnr=2', $result['refresh']);
+
+        $result = self::runCase(['active' => 'kasse', 'post' => $post, 'passwordOk' => false, 'order' => ['nr' => '2', 'status' => '3']]);
+        self::assertSame('pos_ordre.php?id=12&bordnr=2', $result['refresh']);
     }
 }

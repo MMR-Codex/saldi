@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.17 ---
+// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -164,6 +164,8 @@
 //                 Without an order or table (the timeout switch) the till chooses the order as before, and a wrong password opens the dialog again.
 //                 The user name is escaped in the password check and in the Ekspedient button's lookup, and the order id there is cast to a number.
 //                 The switch dialog compares user names as strings, so with the user 1 active the user 01 is still offered, and the other way round.
+// 20261220 CL/MMR SST-1128 Review (Saul 19/12): the side and bottom menu come along from the switch links (includes/posmenufunc.php); an order moved to another table while the dialog was open comes back on that table (posUserSwitchOrder()).
+//                 After the right password a finished sale (a receipt on screen) is not reopened; the till starts the next sale.
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -382,10 +384,19 @@ if (isset($_POST['ny_bruger'])) {
 	// SST-1128: the switch from the dialog is handled here, before the order and table are chosen from the user,
 	// and the till then goes back to the order, table and menu the dialog was opened from
 	$retur = posUserSwitchReturn($_POST, 'retur_');
+	$returOrder = posUserSwitchOrder($retur);
+	if ($returOrder && isset($retur['bordnr']) && $returOrder['nr'] !== '' && $returOrder['nr'] !== $retur['bordnr']) {
+		// moved to another table while the dialog was open: back to the order on the table it is on now
+		$retur['bordnr'] = $returOrder['nr'];
+	}
 	$nyBruger = ifset($_POST, 'ny_bruger', '');
 	$kode = ifset($_POST, 'kode', '');
 	if (is_string($nyBruger) && $nyBruger !== '') {
 		skift_bruger($nyBruger, is_string($kode) ? $kode : '', 1, $retur);
+		// the right password: a sale that is finished (a receipt on screen) is not reopened; the till starts the next one
+		if ($returOrder && $returOrder['status'] >= 3) {
+			unset($retur['id']);
+		}
 	}
 	print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}" . http_build_query($retur) . "\">\n";
 	exit;
@@ -2223,6 +2234,28 @@ function posUserSwitchReturn(array $source, string $prefix = ''): array {
 		}
 	}
 	return $retur;
+}
+
+/**
+ * SST-1128: the order the till goes back to after the user switch, as it is now: its table (ordrer.nr, '' when it has
+ * none) and its status. Null without an order id in $retur, or when the order is gone.
+ *
+ * @param array<string, string> $retur from posUserSwitchReturn()
+ * @return array{nr: string, status: int}|null
+ */
+function posUserSwitchOrder(array $retur): ?array {
+	if (!isset($retur['id'])) {
+		return null;
+	}
+	$r = db_fetch_array(db_select("select nr, status from ordrer where id = '" . (int) $retur['id'] . "'", __FILE__ . " linje " . __LINE__));
+	if (!$r) {
+		return null;
+	}
+	$nr = ifset($r, 'nr', '');
+	return array(
+		'nr' => (is_scalar($nr) && ctype_digit((string) $nr)) ? (string) (int) $nr : '',
+		'status' => (int) ifset($r, 'status', 0),
+	);
 }
 
 function find_bon($bon) {

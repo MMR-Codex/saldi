@@ -14,6 +14,8 @@
 //
 // History:
 // 20261217 CL/MMR SST-1128: created (live twin of the master runner).
+// 20261220 CL/MMR SST-1128 Review: a "post" case may give the order as it is now ("order": {"nr": .., "status": ..} or null), read by posUserSwitchOrder().
+//                 A "menuQuery" case runs posUserSwitchMenuQuery() from includes/posmenufunc.php with the menus shown.
 
 $case = json_decode($argv[1], true, 512, JSON_THROW_ON_ERROR);
 error_reporting(E_ALL);
@@ -50,6 +52,10 @@ function db_fetch_array($query)
 	}
 	if (strpos($query, ' and (kode = ') !== false) {
 		return $passwordOk ? ['id' => '7'] : false;
+	}
+	if (strpos($query, 'select nr, status from ordrer') === 0) {
+		$order = $GLOBALS['case']['order'] ?? null;
+		return is_array($order) ? $order : false;
 	}
 	return ['id' => '7'];
 }
@@ -120,6 +126,15 @@ function report(string $html): void
 		'user' => $brugernavn, 'included' => $included, 'writes' => $writes]) . "\n";
 }
 
+if (isset($case['menuQuery'])) {
+	// the menus the till shows, and the menu the link is drawn in
+	$sidemenu = $case['menuQuery']['sidemenu'] ?? null;
+	$bundmenu = $case['menuQuery']['bundmenu'] ?? null;
+	eval(extractBlock(__DIR__ . '/../../../../includes/posmenufunc.php', "if (!function_exists('posUserSwitchMenuQuery')) {"));
+	echo json_encode(['query' => posUserSwitchMenuQuery($case['menuQuery']['menu'] ?? '', $case['menuQuery']['menuId'] ?? null)]) . "\n";
+	exit;
+}
+
 $page = __DIR__ . '/../../../../debitor/pos_ordre.php';
 // the switch re-reads connect.php and online.php; here they are only recorded
 eval(str_replace(
@@ -128,6 +143,7 @@ eval(str_replace(
 	extractBlock($page, 'function skift_bruger(')));
 if (isset($case['get']) || isset($case['post'])) {
 	eval(extractBlock($page, 'function posUserSwitchReturn('));
+	eval(extractBlock($page, 'function posUserSwitchOrder('));
 }
 
 if (isset($case['post'])) {
