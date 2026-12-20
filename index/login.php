@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- index/login.php --- ver 5.1.1 --- 2026-12-04 ---
+// --- index/login.php --- ver 5.1.1 --- 2026-12-20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -96,6 +96,8 @@
 // 20261204 CL/LH Merge of master into #1199: the two-factor step of 20261114 stays, and runs before the session's row in online is written.
 //                The row a text message needs while it is sent is written under the key no browser can send of 20261127.
 //                A user row that cannot be read counts as two-factor (includes/twoFactor.php), as in 20261127.
+// 20261218 CL/MMR SST-1113 After the update at login, the activity log rows a restore kept in temp/<db>/audit_log_kept_*.json go into audit_log (includes/restoreLogKept.php).
+// 20261220 CL/MMR SST-1113 The kept rows are read from temp/restore_log/<db>, the restore's own folder (restore_log_kept_dir()).
 
 if (isset($_GET['invite'])) {
 	$inviteToken = preg_match('/^\d{1,9}-[a-f0-9]{48}$/', (string) $_GET['invite']) ? (string) $_GET['invite'] : '';
@@ -1093,6 +1095,9 @@ if(!isset($afbryd)){
 		if (file_exists("../includes/betweenUpdates.php")) {
 			include("../includes/betweenUpdates.php");
 		}
+		// SST-1113: activity log rows a restore kept in a file because the restored ledger had no audit_log, now that the update made it
+		include_once(__DIR__ . "/../includes/restoreLogKept.php");
+		restore_log_import_kept(restore_log_kept_dir($db));
 		hent_shop_ordrer(0,'');
 if (!$sag_rettigheder && !$rettigheder && $brugernavn == 'kds?') print "<meta http-equiv=\"refresh\" content=\"0;URL=../debitor/kds/\">";
 if (!$sag_rettigheder&&$rettigheder) {
