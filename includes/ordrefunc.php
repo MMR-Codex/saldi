@@ -243,6 +243,7 @@
 //                 batch_salg_lev(): braces on the one-line bodies.
 // 20261220 CL/MMR SST-1004 batch_salg_lev() and krediter(): the batch_salg row records the warehouse the units left or went back to: the batch's when they moved, else the line's.
 //                 Opening the item card or lagerstatus then does not recount them onto warehouse 1 (review).
+//                 An account without warehouses saves 1 there, the only warehouse the item card counts, also for an old line with another number (Codex).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -993,7 +994,8 @@ function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $ant
 		if ($r = db_fetch_array(db_select("select * from reservation where batch_salg_id = $linje_id*-1 and antal = $rest", __FILE__ . " linje " . __LINE__))) { #Finder reserverede varer som er bestilt hos lev.
 			#Hvis linjen eksisterer indsættes en linje i batch_salg 
 			// The row keeps the line's warehouse, which linjeopdat() took the units off; the item card counts stock per warehouse from these rows.
-			db_modify("insert into batch_salg(vare_id, linje_id, salgsdate, ordre_id, antal, lev_nr, lager, variant_id) values ($vare_id, $linje_id, '$levdate', $id, $rest, '$lev_nr', '$lineWarehouse', '$variant_id')", __FILE__ . " linje " . __LINE__);
+			$saleWarehouse = batchSaleRowWarehouse($lineWarehouse);
+			db_modify("insert into batch_salg(vare_id, linje_id, salgsdate, ordre_id, antal, lev_nr, lager, variant_id) values ($vare_id, $linje_id, '$levdate', $id, $rest, '$lev_nr', '$saleWarehouse', '$variant_id')", __FILE__ . " linje " . __LINE__);
 			$q2 = db_select("select id from batch_salg where vare_id=$vare_id and linje_id=$linje_id and salgsdate='$levdate' and ordre_id=$id and antal=$rest and	lev_nr='$lev_nr' order by id desc", __FILE__ . " linje " . __LINE__);
 			$r2 = db_fetch_array($q2);
 			$batch_salg_lev_id = $r2['id']; #Reservationen opdateres med ID fra batch salg   
@@ -1029,7 +1031,7 @@ function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $ant
 			// 20261217 CL/MMR SST-1004 It took it off the line's warehouse; units from a batch in another warehouse move there.
 			// The sale row records the warehouse the units left, as the item card (showLocations.php) and lager/lagerstatus.php
 			// recount lagerstatus per warehouse from batch_kob and batch_salg.
-			$saleWarehouse = batchSaleStockToBatchWarehouse($vare_id, $variant_id, $lineWarehouse, $lager, $row['variant_id'], $res_antal[$x]) ? (int)$lager : $lineWarehouse;
+			$saleWarehouse = batchSaleStockToBatchWarehouse($vare_id, $variant_id, $lineWarehouse, $lager, $row['variant_id'], $res_antal[$x]) ? (int)$lager : batchSaleRowWarehouse($lineWarehouse);
 			db_modify("insert into batch_salg(batch_kob_id, vare_id, linje_id, salgsdate, ordre_id, antal, lev_nr, lager, variant_id) values ($batch_kob_id[$x], $vare_id, $linje_id, '$levdate', $id, $res_antal[$x], '$lev_nr', '$saleWarehouse', '$variant_id')", __FILE__ . " linje " . __LINE__);
 			$query2 = db_select("select id from batch_salg where batch_kob_id=$batch_kob_id[$x] and vare_id=$vare_id and linje_id=$linje_id and salgsdate='$levdate' and ordre_id=$id and antal=$res_antal[$x] and	lev_nr='$lev_nr' order by id desc", __FILE__ . " linje " . __LINE__);
 			$row2 = db_fetch_array($query2);
@@ -1050,6 +1052,25 @@ function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $ant
 		}
 	}
 } # endfunc batch_salg_lev
+
+/**
+ * The warehouse a batch_salg row of a sale or return that stayed on the order line's warehouse is saved with (SST-1004).
+ *
+ * The item card (lager/productCardIncludes/showLocations.php) and lager/lagerstatus.php count stock per warehouse from
+ * batch_kob and batch_salg, and an account without warehouses (no grupper art='LG') has only warehouse 1 there; a row
+ * without a warehouse counts as 1. So in such an account the row gets 1, also when an old order line still carries
+ * another number, and the card keeps counting the sale. With warehouses the row gets the line's warehouse.
+ *
+ * @param int|string $lineWarehouse The warehouse linjeopdat() posted the units to.
+ * @return int
+ */
+function batchSaleRowWarehouse($lineWarehouse)
+{
+	if (!db_fetch_array(db_select("select id from grupper where art = 'LG' limit 1", __FILE__ . " linje " . __LINE__))) {
+		return 1;
+	}
+	return (int)$lineWarehouse;
+}
 
 /**
  * Moves units delivered from or returned to a batch to the batch's own warehouse in lagerstatus (SST-1004).
@@ -1140,7 +1161,7 @@ function krediter($id, $levdate, $beholdning, $vare_id, $antal, $pris, $linje_id
 	$posnr = $row['posnr'];
 
 	$batch_kob_id = 0;
-	$creditWarehouse = $lager;
+	$creditWarehouse = batchSaleRowWarehouse($lager);
 	if ($kred_linje_id > 0) {
 		$qtxt = "select bs.batch_kob_id, bk.rest, bk.lager from batch_salg bs left join batch_kob bk on bk.id = bs.batch_kob_id";
 		$qtxt .= " where bs.linje_id = '$kred_linje_id' and bs.vare_id = '$vare_id' order by bs.id desc";

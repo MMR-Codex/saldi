@@ -18,6 +18,7 @@
 //                 A credit note against such a sale puts it back there, and an account without warehouses is left as it was (Codex).
 //                 A batch of another variant than the line's moves nothing (Codex).
 // 20261220 CL/MMR SST-1004 Opening the item card after the sale and after the credit keeps lagerstatus per warehouse (review).
+//                 An account without warehouses keeps the item total on the card when an old line says warehouse 2 (Codex).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -375,8 +376,14 @@ final class BatchControlStockTest extends CharacterizationTestCase
     /** A credit note of $qty on warehouse 1 against the sale's line (Kreditér). */
     private function creditOnWarehouseOne(array $item, int $saleId, float $qty, int $variant = 0): void
     {
+        $this->creditOnWarehouse(1, $item, $saleId, $qty, $variant);
+    }
+
+    /** A credit note of $qty on warehouse $lager against the sale's line (Kreditér). */
+    private function creditOnWarehouse(int $lager, array $item, int $saleId, float $qty, int $variant = 0): void
+    {
         $note = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => -$qty]], ['art' => 'DK']);
-        self::rows('UPDATE ordrelinjer SET kred_linje_id = $1, lager = 1, variant_id = $2 WHERE ordre_id = $3', [self::lineId($saleId), $variant, $note['id']]);
+        self::rows('UPDATE ordrelinjer SET kred_linje_id = $1, lager = $2, variant_id = $3 WHERE ordre_id = $4', [self::lineId($saleId), $lager, $variant, $note['id']]);
         $this->deliver($note['id'], -$qty);
     }
 
@@ -389,10 +396,20 @@ final class BatchControlStockTest extends CharacterizationTestCase
      * Opens the item card (lager/varekort.php). productCardIncludes/showLocations.php recounts lagerstatus per
      * warehouse from batch_kob.antal - batch_salg.antal, with a sale row's warehouse as it was saved.
      */
-    private function openItemCard(array $item): void
+    private function openItemCard(array $item, string $lastWarehouse = 'lagerid[2]'): void
     {
         $out = $this->runChildJson('run_varekort_page.php', ['id=' . $item['id'], '', CharacterizationEnv::sessionId()]);
-        $this->assertStringContainsString('lagerid[2]', (string)$out['html'], 'the card shows both warehouses');
+        $this->assertStringContainsString($lastWarehouse, (string)$out['html'], 'the card shows its warehouses');
+    }
+
+    private static function itemTotal(array $item): float
+    {
+        return (float)self::one('SELECT beholdning FROM varer WHERE id = $1', [$item['id']])['beholdning'];
+    }
+
+    private static function restTotal(array $item): float
+    {
+        return (float)self::one('SELECT COALESCE(sum(rest), 0) AS r FROM batch_kob WHERE vare_id = $1', [$item['id']])['r'];
     }
 
     /** lagerstatus in warehouses 1 and 2, before and after opening the item card. */
@@ -589,5 +606,34 @@ final class BatchControlStockTest extends CharacterizationTestCase
             $this->assertSame(['1'], array_column(self::rows('SELECT lager FROM batch_salg WHERE linje_id = $1', [self::lineId($sale)]), 'lager'));
             $this->assertStockSplitSurvivesTheCard($item, 2.0, 4.0, 'after the sale');
         });
+    }
+
+    /**
+     * An account without warehouses where an old order line still says warehouse 2 and all stock is in warehouse 1:
+     * the item card counts only warehouse 1, so the sale and credit rows must be saved there, or opening the card
+     * drops the sale from the item total (Codex round 5).
+     */
+    public function test_an_account_without_warehouses_keeps_the_item_total_when_an_old_line_says_warehouse_2(): void
+    {
+        foreach ([2, 1] as $lineWarehouse) {
+            $this->inTwoWarehouses(function (array $item, int $one, int $two) use ($lineWarehouse): void {
+                self::rows('UPDATE batch_kob SET lager = 1 WHERE id = $1', [$two]);
+                self::rows('DELETE FROM lagerstatus WHERE vare_id = $1 AND lager = 2', [$item['id']]);
+                self::rows('UPDATE lagerstatus SET beholdning = 9 WHERE vare_id = $1 AND lager = 1', [$item['id']]);
+
+                $sale = $this->saleOnWarehouse($lineWarehouse, $item, 3, [$one => 3]);
+                $this->assertSame(['1'], array_column(self::rows('SELECT lager FROM batch_salg WHERE linje_id = $1', [self::lineId($sale)]), 'lager'), "line $lineWarehouse: the sale row is on the only warehouse");
+                foreach (['after the sale', 'opened again'] as $when) {
+                    $this->openItemCard($item, 'lagerid[1]');
+                    $this->assertEqualsWithDelta(6.0, self::itemTotal($item), 0.001, "line $lineWarehouse, $when: the item total");
+                    $this->assertEqualsWithDelta(6.0, self::restTotal($item), 0.001, "line $lineWarehouse, $when: the batches' rest");
+                }
+
+                $this->creditOnWarehouse($lineWarehouse, $item, $sale, 1);
+                $this->openItemCard($item, 'lagerid[1]');
+                $this->assertEqualsWithDelta(7.0, self::itemTotal($item), 0.001, "line $lineWarehouse, after a credit of 1: the item total");
+                $this->assertEqualsWithDelta(7.0, self::restTotal($item), 0.001, "line $lineWarehouse, after a credit of 1: the batches' rest");
+            }, false);
+        }
     }
 }
