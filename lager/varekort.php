@@ -149,7 +149,8 @@
 // 20261116 CL/ASR OK on the Salgspris, Kostpris and Beskrivelse questions clicks Gem only when it is on the card, so a user who may only read items gets no script error.
 // 20261207 CL/LH A variant's stock per warehouse is read from the rows lagerreguler() books (stock_rows_condition()), so a Gem that changes nothing books no stock out of a row saved with warehouse 0 or NULL (review #1199, Loe4g).
 // 20261220 CL/MMR SST-1205 A stock field left empty or holding text keeps that warehouse's current stock when the card is saved.
-//                 It stopped the card with «Unsupported operand types» on PHP 8; the total and the stock-change question count it as unchanged.
+//                 It stopped the card with «Unsupported operand types» on PHP 8.
+//                 The total and the stock-change question count it with its current stock, and OK books nothing for it.
 ob_start(); //Starts output buffering
 
 @session_start();
@@ -375,7 +376,7 @@ if ($acceptStockChange) {
     $qtxt .= "'" . $stockchange . "','" . date("U") . "')";
     db_modify($qtxt, __FILE__ . " linje " . __LINE__);
     $lagerbeh = if_array($_POST, 'lagerbeh');
-    $ny_lagerbeh = productCardStockInputs(ifset($_POST, 'ny_lagerbeh'), $lagerbeh);
+    $ny_lagerbeh = productCardStockInputs(ifset($_POST, 'ny_lagerbeh'));
     foreach ($warehouseNames as $x => $warehouseName) {
         if (!isset($ny_lagerbeh[$x])) {
             continue;
@@ -522,7 +523,7 @@ if ($saveItem || $submit = trim($submit)) {
     $variant_vare_stregkode = ifset($_POST, 'variant_vare_stregkode');
     $variantVarerQty = if_array($_POST, 'variant_varer_beholdning');
     $lagerbeh = ifset($_POST, 'lagerbeh');
-    $ny_lagerbeh = productCardStockInputs(ifset($_POST, 'ny_lagerbeh'), $lagerbeh);
+    $ny_lagerbeh = productCardStockInputs(ifset($_POST, 'ny_lagerbeh'));
     #20221004
     $on_price_list = ifset($_POST, 'on_price_list');
     $tier_price_multiplier = usdecimal(ifset($_POST, 'tier_price_multiplier'), 2);
@@ -1311,11 +1312,8 @@ if ($saveItem || $submit = trim($submit)) {
     $qtxt = "update varer set beskrivelse='$newDecsription' where id='$id'";
   db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 }
-foreach ($warehouseNames as $x => $warehouseName) {
-    if (isset($ny_lagerbeh[$x])) {
-        $ny_beholdning += $ny_lagerbeh[$x];
-    }
-}
+// A stock field left empty or holding text counts with the warehouse's current stock, and is not carried further
+$ny_beholdning = productCardStockTotal($ny_beholdning, $warehouseNames, $ny_lagerbeh, $lagerbeh);
 if ($confirmStockChange && !$changeStock && $ny_beholdning != $beholdning) {
     include("productCardIncludes/confirmStockChange.php");
 }

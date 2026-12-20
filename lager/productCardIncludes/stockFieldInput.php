@@ -32,17 +32,16 @@ if (!function_exists('productCardStockInputs')) {
 	/**
 	 * The new stock per warehouse the item card posted (ny_lagerbeh[<warehouse>]), as numbers.
 	 *
-	 * A field that is empty or does not hold a number keeps the warehouse's current stock (lagerbeh[<warehouse>], the
-	 * hidden field the card draws next to it), so the total, the stock-change question and stocklog count that
-	 * warehouse as unchanged and lagerreguler() books nothing for it. On PHP 8 adding such a value stopped the card
-	 * with «Unsupported operand types». Without a usable current stock the warehouse is left out. A decimal comma is
-	 * read as a decimal point ("1,5" is 1.5), as the field shows the stored stock with a point.
+	 * A field that is empty or does not hold a number is left out, so the card neither books nor carries anything for
+	 * that warehouse: its stock stays as it is in the database, also when stock arrives while the stock-change
+	 * question is open. productCardStockTotal() counts such a warehouse with its current stock. On PHP 8 adding the
+	 * posted value stopped the card with «Unsupported operand types». A decimal comma is read as a decimal point
+	 * ("1,5" is 1.5), as the field shows the stored stock with a point.
 	 *
 	 * @param mixed $posted $_POST['ny_lagerbeh'], or NULL when the card posted no such fields
-	 * @param mixed $current $_POST['lagerbeh'], the stock per warehouse the card showed
 	 * @return array<int|string, string> warehouse => the stock as a numeric string
 	 */
-	function productCardStockInputs($posted, $current = array()): array
+	function productCardStockInputs($posted): array
 	{
 		$stock = array();
 		if (!is_array($posted)) {
@@ -50,14 +49,36 @@ if (!function_exists('productCardStockInputs')) {
 		}
 		foreach ($posted as $warehouse => $value) {
 			$number = productCardStockNumber($value);
-			if ($number === null) {
-				$number = is_array($current) ? productCardStockNumber(ifset($current, $warehouse)) : null;
-			}
 			if ($number !== null) {
 				$stock[$warehouse] = $number;
 			}
 		}
 		return $stock;
+	}
+}
+
+if (!function_exists('productCardStockTotal')) {
+	/**
+	 * The stock the card is about to give the item: each warehouse's new figure, or its current one (lagerbeh, the
+	 * hidden field the card draws next to the input) where the field was left out by productCardStockInputs().
+	 *
+	 * @param float|int|string|null $start What the total starts from (the posted ny_beholdning, as before)
+	 * @param array<int|string, string> $warehouses The card's warehouses (number => name)
+	 * @param array<int|string, string> $newStock productCardStockInputs()
+	 * @param mixed $currentStock $_POST['lagerbeh']
+	 * @return float|int|string|null $start when no warehouse adds anything, otherwise the sum as a number
+	 */
+	function productCardStockTotal($start, array $warehouses, array $newStock, $currentStock)
+	{
+		$total = $start;
+		foreach ($warehouses as $warehouse => $name) {
+			if (isset($newStock[$warehouse])) {
+				$total += $newStock[$warehouse];
+			} elseif (is_array($currentStock) && ($current = productCardStockNumber(ifset($currentStock, $warehouse))) !== null) {
+				$total += $current;
+			}
+		}
+		return $total;
 	}
 }
 
