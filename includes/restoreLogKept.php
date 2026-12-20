@@ -28,6 +28,7 @@
 //                 A kept file is written under a .tmp name and renamed .json when it is complete, so a login never reads half a file (restore_log_keep_file()).
 //                 The id sequence is set past the rows put in also when an insert fails half way, so the next entry of the activity log gets a free id.
 //                 A file imported more than 30 days ago is removed at the next import, and the folder gets a .htaccess that refuses web access (as temp/backup).
+//                 MySQL's latin1 is read as Windows-1252 (the euro sign and quotation marks), and a file with text the connection's encoding cannot hold is not imported and stays (restore_log_rows_fit()) (Codex).
 
 if (!defined('RESTORE_LOG_IMPORTED_TTL')) define('RESTORE_LOG_IMPORTED_TTL', 30 * 86400); // an imported file is kept 30 days, then removed
 
@@ -45,13 +46,13 @@ if (!function_exists('restore_log_kept_dir')) {
 if (!function_exists('restore_log_charset')) {
 	/**
 	 * The encoding of the connection's text when it is not UTF-8 (includes/db_query.php: PostgreSQL LATIN9, MySQL latin1),
-	 * as mb_convert_encoding() names it; null on a UTF-8 connection. Both map every byte, so text turned into UTF-8 and back
-	 * is the same bytes.
+	 * as mb_convert_encoding() names it; null on a UTF-8 connection. MySQL's latin1 is Windows-1252 (0x80 is the euro sign,
+	 * 0x93/0x94 quotation marks), as MySQL itself turns it into utf8mb4; PostgreSQL's LATIN9 is ISO-8859-15.
 	 */
 	function restore_log_charset() {
 		global $db_encode, $db_type;
 		if ($db_encode === 'UTF8') return null;
-		return in_array($db_type, array('mysql', 'mysqli'), true) ? 'ISO-8859-1' : 'ISO-8859-15';
+		return in_array($db_type, array('mysql', 'mysqli'), true) ? 'Windows-1252' : 'ISO-8859-15';
 	}
 }
 
@@ -69,6 +70,20 @@ if (!function_exists('restore_log_rows_recode')) {
 			}
 		}
 		return $rows;
+	}
+}
+
+if (!function_exists('restore_log_rows_fit')) {
+	/**
+	 * Whether every text of rows read from a kept file (UTF-8) can be written over the connection unchanged: turned into
+	 * the connection's encoding and back it is the same text. Always true on a UTF-8 connection.
+	 *
+	 * @param array<int, array<string, string|int|float|bool|null>> $rows
+	 */
+	function restore_log_rows_fit(array $rows) {
+		$charset = restore_log_charset();
+		if ($charset === null) return true;
+		return restore_log_rows_recode(restore_log_rows_recode($rows, 'UTF-8', $charset), $charset, 'UTF-8') === $rows;
 	}
 }
 
@@ -323,6 +338,10 @@ if (!function_exists('restore_log_import_kept')) {
 				} else {
 					error_log("restoreLogKept.php: $file is not a list of activity log rows, nothing imported, and it could not be renamed .unreadable");
 				}
+			} elseif (!restore_log_rows_fit($rows)) {
+				// text the connection's encoding cannot hold (e.g. an emoji kept from a UTF-8 connection, imported over LATIN9):
+				// nothing goes in and the file stays, so the text is not changed to «?»; the rows are not written to the log
+				error_log("restoreLogKept.php: $file has text the connection's encoding (" . restore_log_charset() . ") cannot hold; nothing imported, it is read again at the next login");
 			} else {
 				// A failed statement throws here (caught below) instead of the error box that would end the login.
 				$throwBefore = isset($GLOBALS['db_throw_errors']) ? $GLOBALS['db_throw_errors'] : null;
