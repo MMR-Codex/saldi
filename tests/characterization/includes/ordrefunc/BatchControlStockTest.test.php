@@ -17,6 +17,7 @@
 // 20261217 CL/MMR SST-1004 A delivery from a batch in another warehouse than the line's takes the stock off the batch's warehouse in lagerstatus.
 //                 A credit note against such a sale puts it back there, and an account without warehouses is left as it was (Codex).
 //                 A batch of another variant than the line's moves nothing (Codex).
+// 20261220 CL/MMR SST-1004 Opening the item card after the sale and after the credit keeps lagerstatus per warehouse (review).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -354,9 +355,15 @@ final class BatchControlStockTest extends CharacterizationTestCase
     /** A sale of $qty on warehouse 1, with $reserve as batch id => quantity picked in the batch window. */
     private function saleOnWarehouseOne(array $item, float $qty, array $reserve, int $variant = 0): int
     {
+        return $this->saleOnWarehouse(1, $item, $qty, $reserve, $variant);
+    }
+
+    /** A sale of $qty on warehouse $lager, with $reserve as batch id => quantity picked in the batch window. */
+    private function saleOnWarehouse(int $lager, array $item, float $qty, array $reserve, int $variant = 0): int
+    {
         $sale = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => $qty]]);
         $line = self::lineId($sale['id']);
-        self::rows('UPDATE ordrelinjer SET lager = 1, variant_id = $1 WHERE id = $2', [$variant, $line]);
+        self::rows('UPDATE ordrelinjer SET lager = $1, variant_id = $2 WHERE id = $3', [$lager, $variant, $line]);
         foreach ($reserve as $batchId => $antal) {
             # as debitor/batch.php saves it: the warehouse is the user's department's, 0 when it has none
             self::rows('INSERT INTO reservation (linje_id, vare_id, batch_kob_id, antal, lager) VALUES ($1, $2, $3, $4, 0)', [$line, $item['id'], $batchId, $antal]);
@@ -376,6 +383,26 @@ final class BatchControlStockTest extends CharacterizationTestCase
     private static function stockIn(array $item, int $lager): float
     {
         return (float)self::one('SELECT COALESCE(sum(beholdning), 0) AS b FROM lagerstatus WHERE vare_id = $1 AND lager = $2', [$item['id'], $lager])['b'];
+    }
+
+    /**
+     * Opens the item card (lager/varekort.php). productCardIncludes/showLocations.php recounts lagerstatus per
+     * warehouse from batch_kob.antal - batch_salg.antal, with a sale row's warehouse as it was saved.
+     */
+    private function openItemCard(array $item): void
+    {
+        $out = $this->runChildJson('run_varekort_page.php', ['id=' . $item['id'], '', CharacterizationEnv::sessionId()]);
+        $this->assertStringContainsString('lagerid[2]', (string)$out['html'], 'the card shows both warehouses');
+    }
+
+    /** lagerstatus in warehouses 1 and 2, before and after opening the item card. */
+    private function assertStockSplitSurvivesTheCard(array $item, float $one, float $two, string $when): void
+    {
+        $this->assertEqualsWithDelta($one, self::stockIn($item, 1), 0.001, "$when: warehouse 1");
+        $this->assertEqualsWithDelta($two, self::stockIn($item, 2), 0.001, "$when: warehouse 2");
+        $this->openItemCard($item);
+        $this->assertEqualsWithDelta($one, self::stockIn($item, 1), 0.001, "$when, after opening the item card: warehouse 1");
+        $this->assertEqualsWithDelta($two, self::stockIn($item, 2), 0.001, "$when, after opening the item card: warehouse 2");
     }
 
     public function test_a_delivery_from_a_batch_in_another_warehouse_takes_the_stock_off_that_warehouse(): void
@@ -528,6 +555,39 @@ final class BatchControlStockTest extends CharacterizationTestCase
             $this->assertEqualsWithDelta(2.0, self::rest($two), 0.001);
             $this->assertEqualsWithDelta(7.0, (float)self::one('SELECT variant_beholdning FROM variant_varer WHERE id = $1', [$variant[1]])['variant_beholdning'], 0.001);
             $this->assertStockAgrees($item, 7.0);
+        });
+    }
+
+    /** The batch_salg rows record the warehouse the units left or went back to, so the item card's recount agrees (review). */
+    public function test_the_item_card_keeps_the_split_after_a_sale_and_a_credit_from_a_batch_in_another_warehouse(): void
+    {
+        $this->inTwoWarehouses(function (array $item, int $one, int $two): void {
+            $sale = $this->saleOnWarehouseOne($item, 3, [$two => 3]);
+            $this->assertSame(['2'], array_column(self::rows('SELECT lager FROM batch_salg WHERE linje_id = $1', [self::lineId($sale)]), 'lager'), 'the sale row is on the batch\'s warehouse');
+            $this->assertStockSplitSurvivesTheCard($item, 5.0, 1.0, 'after the sale');
+
+            $this->creditOnWarehouseOne($item, $sale, 1);
+            $this->assertStockSplitSurvivesTheCard($item, 5.0, 2.0, 'after a credit of 1');
+            $this->assertEqualsWithDelta(2.0, self::rest($two), 0.001);
+        });
+    }
+
+    /** A line and its batch both in warehouse 2: the sale row says 2, so the card does not count it on warehouse 1 (review). */
+    public function test_the_item_card_keeps_a_sale_from_the_lines_own_warehouse_two_there(): void
+    {
+        $this->inTwoWarehouses(function (array $item, int $one, int $two): void {
+            $this->saleOnWarehouse(2, $item, 3, [$two => 3]);
+            $this->assertStockSplitSurvivesTheCard($item, 5.0, 1.0, 'after the sale');
+        });
+    }
+
+    /** Nothing moves (batch in warehouse 1, line in warehouse 1): the sale row keeps the line's warehouse. */
+    public function test_the_item_card_keeps_a_sale_from_the_lines_own_warehouse_one_there(): void
+    {
+        $this->inTwoWarehouses(function (array $item, int $one, int $two): void {
+            $sale = $this->saleOnWarehouseOne($item, 3, [$one => 3]);
+            $this->assertSame(['1'], array_column(self::rows('SELECT lager FROM batch_salg WHERE linje_id = $1', [self::lineId($sale)]), 'lager'));
+            $this->assertStockSplitSurvivesTheCard($item, 2.0, 4.0, 'after the sale');
         });
     }
 }
