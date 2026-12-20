@@ -29,6 +29,8 @@
 //                 Only columns that the update chain alone adds and that the application reads or writes are listed; the ones a page adds itself when it is used (kassekladde.debetvat, varer.volume_lager, the rental module's) are left to it.
 //                 Every column is nullable, so adding one changes no row.
 //                 Also pool_files' unique index on filename (opdat_5.0.php's pool_files_filename_uidx), which the pool's ON CONFLICT (filename) needs, where no two rows share a filename.
+//                 Not mylabel.condition: opdat_3.9.php renamed it to state on purpose (a reserved word in MariaDB), so whether the code or the column changes is SST-1192's decision.
+//                 The duplicate upload's own guard on pool_files.archived is SST-1206 (PR #1554, #1555).
 //                 Called at the end of includes/betweenUpdates.php.
 
 if (!function_exists('tenant_column_repair_columns')) {
@@ -52,7 +54,6 @@ if (!function_exists('tenant_column_repair_columns')) {
 			'lagerstatus' => array('lok3' => 'text'),
 			'loen' => array('mentor' => 'text', 'mentor_rate' => 'numeric(15,3)'),
 			'loen_enheder' => array('varenr' => 'text'),
-			'mylabel' => array('condition' => 'varchar(10)'),
 			'openpost' => array('betalings_id' => 'text'),
 			'opgaver' => array('opg_tilknyttil' => 'text'),
 			'ordrer' => array('consignmentid' => 'varchar(25)', 'due_date' => 'date', 'fedex_label' => 'boolean DEFAULT false', 'gls_label' => 'boolean DEFAULT false', 'lock_token' => 'text', 'scan_id' => 'numeric(15,0)', 'shop_id' => 'integer'),
