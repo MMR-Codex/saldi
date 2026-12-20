@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// -----------------lager/lagerstatus.php--- ver 5.1.1 --- 2026-11-13 ----
+// -----------------lager/lagerstatus.php--- ver 5.1.1 --- 2026-12-20 ----
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -79,6 +79,7 @@
 // MB-31 - one <input> per grid search column (see $lsSFields further down); every such box uses this
 // same markup.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261220 CL/MMR SST-1168 Ret skæve lagertal sets the warehouse's stock on one of its lagerstatus rows and the others to 0, as lagerreguler() does; set on every row, two rows of a warehouse were counted twice by the delivery.
 function lsSearchInput($name, $value) {
 	return "<input class='inputbox' type='text' name='lss_$name' value='" . htmlspecialchars((string)$value, ENT_QUOTES) . "' style='width:95%;box-sizing:border-box;'>";
 }
@@ -701,7 +702,16 @@ for($x=1; $x<=$vareantal; $x++) {
 						$lagerbeh[$y]-=$r2['antal'];
 						$ny_beholdning[$x]+=$lagerbeh[$y];
 						if (!$varianter[$x]) { #20180204
-							db_modify("update lagerstatus set beholdning = '$lagerbeh[$y]' where lager='$lager[$y]' and vare_id='$vare_id[$x]'",__FILE__ . " linje " . __LINE__);
+							// SST-1168: one row of the warehouse gets its stock and the others 0, as lagerreguler() does; set on every row, two rows counted it twice
+							$lsVareId = (int) $vare_id[$x];
+							$lsLager = (int) $lager[$y];
+							$lsStock = (float) $lagerbeh[$y];
+							$r3 = db_fetch_array(db_select("select min(id) as id from lagerstatus where lager='$lsLager' and vare_id='$lsVareId'",__FILE__ . " linje " . __LINE__));
+							if ($r3 && $r3['id']) {
+								$lsKeep = (int) $r3['id'];
+								db_modify("update lagerstatus set beholdning = '$lsStock' where id='$lsKeep'",__FILE__ . " linje " . __LINE__);
+								db_modify("update lagerstatus set beholdning = '0' where lager='$lsLager' and vare_id='$lsVareId' and id<>'$lsKeep' and beholdning<>0",__FILE__ . " linje " . __LINE__);
+							}
 						}
 						db_modify("update varer set beholdning = '$ny_beholdning[$x]' where id='$vare_id[$x]'",__FILE__ . " linje " . __LINE__);
 					}	
