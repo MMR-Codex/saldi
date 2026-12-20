@@ -228,8 +228,8 @@ final class PosUserSwitchDialogTest extends TestCase
 
         // every link that opens the dialog from a button carries both menus; the timeout links (id=0) stay as they were
         $source = (string)file_get_contents(__DIR__ . '/../../../includes/posmenufunc.php');
-        preg_match_all('/^.*skift_bruger=1.*$/m', $source, $lines);
-        $links = array_values(array_filter($lines[0], fn($l) => strpos($l, 'id=$id&skift_bruger=1') !== false));
+        preg_match_all('/^.*skift_bruger=[12].*$/m', $source, $lines);
+        $links = array_values(array_filter($lines[0], fn($l) => strpos($l, 'id=$id&skift_bruger=') !== false));
         self::assertCount(4, $links);
         foreach ($links as $line) {
             self::assertStringContainsString('posUserSwitchMenuQuery(', $line);
