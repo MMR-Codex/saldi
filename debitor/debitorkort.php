@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -156,6 +156,8 @@
 // 20261214 CL/SS SD-910 A customer with contacts and no kontotype gets Erhverv too, so the card shows its contacts, Hjemmeside and EAN-nr.
 // 20261215 CL/SS SD-910 That reload keeps returside, ordre_id and fokus, so Tilbage still goes back to the order.
 // 20261218 CL/MJ SST-1166 A printed invoice overview over several sheets no longer has the buttons on top of its last rows.
+// 20261220 CL/MMR SST-1209 Gem on a company's first customer card no longer stops with «count(): ... null given».
+//                 The card posts no status fields while the company has no statuses.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -398,8 +400,9 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 
 		$status = db_escape_string(trim($_POST['status']));
 		(isset($_POST['ny_status'])) ? $ny_status = db_escape_string(trim($_POST['ny_status'])) : $ny_status = '';
-		$status_id = $_POST['status_id'];
-		$status_beskrivelse = $_POST['status_beskrivelse'];
+		// A company's first card has no statuses yet (grupper art 'DebInfo' is made when the card opens), so none are posted
+		$status_id = if_isset($_POST['status_id'], array());
+		$status_beskrivelse = if_isset($_POST['status_beskrivelse'], array());
 		$status_antal = count($status_id);
 		$rename_status = if_isset($_POST['rename_status']);
 
