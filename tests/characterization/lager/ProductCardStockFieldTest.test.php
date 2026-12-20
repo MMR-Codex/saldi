@@ -5,13 +5,15 @@
 // page with «Uncaught TypeError: Unsupported operand types: int + string» (lager/varekort.php, the loop that adds the
 // new stock per warehouse): the field went into the sum as posted, and PHP 8 does not add an empty string.
 //
-// Pins: such a field keeps that warehouse's stock (Morten 2026-12-20: «Uændret») and the card saves without a PHP
-// error; a number still sets the stock; a decimal comma is read as a decimal point. The page runs in a child process
+// Pins: such a field keeps that warehouse's stock (Morten 2026-12-20: «Uændret»), also in the stock-change question
+// and stocklog, and the card saves without a PHP error; a number still sets the stock; a decimal comma is read as a
+// decimal point; the card's other fields are saved as before. The page runs in a child process
 // (support/run_product_card_page.php) against the class's own tenant: the card is opened once, its form is posted
 // back with Gem the way a browser posts it, and the stock is read from lagerstatus.
 //
 // History:
-// 20261220 CL/MMR Created.
+// 20261220 CL/MMR SST-1205 Created.
+//                 With «Bekræft lagerændring» on, an empty field counts as that warehouse's current stock in the question and in stocklog.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -26,8 +28,14 @@ final class ProductCardStockFieldTest extends CharacterizationTestCase
 	/** @var list<int> the warehouse groups (grupper art 'LG') this test added */
 	private array $warehouses = array();
 
+	/** grupper art 'DIV' kodenr 3 box6 (FIFO) before the test; with FIFO on the card shows the stock read-only */
+	private ?string $fifo = null;
+
 	protected function setUp(): void
 	{
+		$div = self::one("SELECT box6 FROM grupper WHERE art = 'DIV' AND kodenr = '3'");
+		$this->fifo = $div === null ? null : (string)$div['box6'];
+		self::rows("UPDATE grupper SET box6 = '' WHERE art = 'DIV' AND kodenr = '3'");
 		foreach (array(1 => 'Hovedlager', 2 => 'Filial') as $kodenr => $name) {
 			if (self::one("SELECT id FROM grupper WHERE art = 'LG' AND kodenr = $1", array($kodenr)) === null) {
 				$row = self::one(
@@ -55,9 +63,14 @@ final class ProductCardStockFieldTest extends CharacterizationTestCase
 
 	protected function tearDown(): void
 	{
+		if ($this->fifo !== null) {
+			self::rows("UPDATE grupper SET box6 = $1 WHERE art = 'DIV' AND kodenr = '3'", array($this->fifo));
+		}
 		self::rows('DELETE FROM batch_salg WHERE vare_id = $1', array($this->itemId));
 		self::rows('DELETE FROM batch_kob WHERE vare_id = $1', array($this->itemId));
 		self::rows('DELETE FROM lagerstatus WHERE vare_id = $1', array($this->itemId));
+		self::rows('DELETE FROM stocklog WHERE item_id = $1', array($this->itemId));
+		self::rows("DELETE FROM settings WHERE var_name = 'confirmStockChange' AND var_grp = 'items'");
 		self::rows('DELETE FROM varer WHERE id = $1', array($this->itemId));
 		foreach ($this->warehouses as $id) {
 			self::rows('DELETE FROM grupper WHERE id = $1', array($id));
@@ -71,22 +84,68 @@ final class ProductCardStockFieldTest extends CharacterizationTestCase
 	 * @param array<int, string> $stockFields warehouse => what the user typed
 	 * @return string stdout and stderr of the save
 	 */
-	private function saveCard(array $stockFields): string
+	private function saveCard(array $stockFields, array $extra = array()): array
 	{
 		$open = self::runChild('run_product_card_page.php', array(CharacterizationEnv::sessionId(), 'id=' . $this->itemId));
 		$fields = PageForm::fields($open['stdout'], 'varekort');
 		foreach ($stockFields as $warehouse => $typed) {
-			$this->assertArrayHasKey("ny_lagerbeh[$warehouse]", $fields, "the card shows a stock field for warehouse $warehouse");
+			$this->assertMatchesRegularExpression("/<input class='inputbox' type='text'[^>]*name='ny_lagerbeh\\[$warehouse\\]'/", $open['stdout'], "the card has an editable stock field for warehouse $warehouse");
 			$fields["ny_lagerbeh[$warehouse]"] = $typed;
 		}
+		$fields = array_merge($fields, $extra);
 		$fields['saveItem'] = 'Gem';
 		$saved = self::runChild(
 			'run_product_card_page.php',
 			array(CharacterizationEnv::sessionId(), 'id=' . $this->itemId, http_build_query($fields))
 		);
-		$all = $saved['stdout'] . "\n" . $saved['stderr'];
-		$this->assertDoesNotMatchRegularExpression('/Fatal error|TypeError|Unsupported operand/', $all, 'the card saves without a PHP error');
-		return $all;
+		$this->assertNoNewDiagnostics($saved['stderr']);
+		return $saved;
+	}
+
+	/** No fatal error, and no warning from the lines this fix touched (the legacy page has other, older warnings). */
+	private function assertNoNewDiagnostics(string $stderr): void
+	{
+		$this->assertDoesNotMatchRegularExpression('/Fatal error|TypeError|Unsupported operand|A non-numeric value|stockFieldInput\.php/', $stderr, 'no PHP error from the stock fields');
+	}
+
+	private function confirmOn(): void
+	{
+		self::rows("DELETE FROM settings WHERE var_name = 'confirmStockChange' AND var_grp = 'items'");
+		self::rows("INSERT INTO settings (var_name, var_grp, var_value) VALUES ('confirmStockChange', 'items', 'on')");
+	}
+
+	/**
+	 * Answers the «Du er ved at ændre lagerbeholdningen» question the save drew, with OK (and a reason and initials) or Afbryd.
+	 *
+	 * @return array{stdout: string, stderr: string}
+	 */
+	private function answer(string $dialog, bool $ok): array
+	{
+		$fields = PageForm::fields($dialog, 'confirmStockChange');
+		if ($ok) {
+			$fields['reason'] = 'Optalt';
+			$fields['initials'] = 'TST';
+			$fields['acceptStockChange'] = 'OK';
+		} else {
+			$fields['cancelStockChange'] = 'Afbryd';
+		}
+		$res = self::runChild('run_product_card_page.php', array(CharacterizationEnv::sessionId(), 'id=' . $this->itemId, http_build_query($fields)));
+		$this->assertNoNewDiagnostics($res['stderr']);
+		return $res;
+	}
+
+	/** @return list<float> the corrections stocklog holds for the item */
+	private function corrections(): array
+	{
+		return array_map(
+			static fn(array $row): float => (float)$row['correction'],
+			self::rows('SELECT correction FROM stocklog WHERE item_id = $1 ORDER BY id', array($this->itemId))
+		);
+	}
+
+	private static function asks(string $html): ?string
+	{
+		return preg_match('/lagerbeholdningen for varenr: \S* fra ([0-9.,-]+) til ([0-9.,-]+)</u', $html, $m) ? $m[1] . ' -> ' . $m[2] : null;
 	}
 
 	/** @return array<int, float> warehouse => stock */
@@ -129,5 +188,62 @@ final class ProductCardStockFieldTest extends CharacterizationTestCase
 		$this->saveCard(array(1 => '2,5'));
 
 		$this->assertEquals(array(1 => 2.5, 2 => 7.0), $this->stock());
+	}
+
+	public function testWithTheQuestionOnAnUnchangedCardWithAnEmptyFieldAsksNothing(): void
+	{
+		$this->confirmOn();
+		$saved = $this->saveCard(array(1 => '5', 2 => ''));
+
+		$this->assertNull(self::asks($saved['stdout']), 'nothing changes, so nothing is asked');
+		$this->assertSame(array(), $this->corrections(), 'and nothing is logged');
+		$this->assertEquals(array(1 => 5.0, 2 => 7.0), $this->stock());
+	}
+
+	public function testWithTheQuestionTheEmptyFieldCountsAsItsCurrentStock(): void
+	{
+		$this->confirmOn();
+		$saved = $this->saveCard(array(1 => '3', 2 => ''));
+
+		$this->assertSame('12 -> 10', self::asks($saved['stdout']), 'the question counts lager 2 as its 7');
+		$this->assertEquals(array(1 => 5.0, 2 => 7.0), $this->stock(), 'nothing is booked before the answer');
+		$this->answer($saved['stdout'], true);
+		$this->assertSame(array(-2.0), $this->corrections(), 'stocklog gets the real change');
+		$this->assertEquals(array(1 => 3.0, 2 => 7.0), $this->stock());
+	}
+
+	public function testWithTheQuestionARaiseNextToAnEmptyFieldIsAsked(): void
+	{
+		$this->confirmOn();
+		$saved = $this->saveCard(array(1 => '12', 2 => ''));
+
+		$this->assertSame('12 -> 19', self::asks($saved['stdout']), 'lager 1 goes up by 7, and that is asked');
+		$this->answer($saved['stdout'], false);
+		$this->assertSame(array(), $this->corrections(), 'Afbryd logs nothing');
+		$this->assertEquals(array(1 => 5.0, 2 => 7.0), $this->stock(), 'and books nothing');
+	}
+
+	public function testWithTheQuestionTextInTheFirstFieldKeepsThatWarehouse(): void
+	{
+		$this->confirmOn();
+		$saved = $this->saveCard(array(1 => 'abc', 2 => '3'));
+
+		$this->assertSame('12 -> 8', self::asks($saved['stdout']));
+		$this->answer($saved['stdout'], true);
+		$this->assertSame(array(-4.0), $this->corrections());
+		$this->assertEquals(array(1 => 5.0, 2 => 3.0), $this->stock());
+	}
+
+	public function testAChangedNoteIsSavedAsWithANumberInEveryField(): void
+	{
+		$this->saveCard(array(1 => '3', 2 => ''), array('notes' => 'Note med tomt felt'));
+		$withEmpty = self::one('SELECT notes FROM varer WHERE id = $1', array($this->itemId))['notes'];
+
+		$this->saveCard(array(1 => '3', 2 => '7'), array('notes' => 'Note med tal'));
+		$withNumbers = self::one('SELECT notes FROM varer WHERE id = $1', array($this->itemId))['notes'];
+
+		$this->assertSame('Note med tomt felt', $withEmpty, 'the other fields of the card are saved');
+		$this->assertSame('Note med tal', $withNumbers);
+		$this->assertEquals(array(1 => 3.0, 2 => 7.0), $this->stock());
 	}
 }
