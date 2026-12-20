@@ -16,6 +16,7 @@
 //
 // History:
 // 20261217 CL/MMR Created (SST-1020).
+// 20261220 CL/MMR SST-1020 Review (Saul 19/12): suppliers that share the numbers 12, 2000 and 20000, created before the sellers, do not get the sellers' payments.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -28,10 +29,19 @@ final class PayListAlignSettlementAccountTest extends CharacterizationTestCase
     /** @var array<string, array{id:int, kontonr:string}> account number => debtor */
     private static array $debtors = [];
 
+    /** Account numbers a supplier (creditor) also has, created before the seller, so a lookup by number alone finds the supplier first. */
+    private const SHARED = ['12', '2000', '20000'];
+
+    /** @var array<string, array{id:int, kontonr:string}> account number => supplier */
+    private static array $suppliers = [];
+
     public static function setUpBeforeClass(): void
     {
         parent::setUpBeforeClass();
-        foreach (self::ACCOUNTS as $account) {
+        foreach (self::SHARED as $account) {
+            self::$suppliers[$account] = self::$fx->creditor(['kontonr' => $account, 'firmanavn' => "Leverandør $account"]);
+        }
+        foreach (array_merge(self::ACCOUNTS, self::SHARED) as $account) {
             self::$debtors[$account] = self::$fx->debtor(['kontonr' => $account, 'firmanavn' => "Kommissionskunde $account"]);
         }
     }
@@ -44,6 +54,8 @@ final class PayListAlignSettlementAccountTest extends CharacterizationTestCase
             '4 and 5 digits' => [['1000', '10000', '11000']],
             // A 4-character reading of «Afr: 999 - ...» is «999 », no customer, so nothing was aligned.
             'neighbours from 3 to 5 digits' => [['999', '1000', '9999', '10000', '11000']],
+            // Saul 19/12: without art = 'D' the lookup found the supplier with the same number, and posted the payment there.
+            'numbers a supplier shares' => [self::SHARED],
         ];
     }
 
@@ -103,6 +115,9 @@ final class PayListAlignSettlementAccountTest extends CharacterizationTestCase
             $account = $paid[$i];
             $this->assertSame($account, (string)$post['konto_nr'], "payment «Afr: {$account}»");
             $this->assertSame($debtors[$account]['id'], (int)$post['konto_id'], "payment «Afr: {$account}» is on debtor $account");
+            if (isset(self::$suppliers[$account])) {
+                $this->assertNotSame(self::$suppliers[$account]['id'], (int)$post['konto_id'], "not on supplier $account");
+            }
             $this->assertSame("Overførsel konto $account", $post['beskrivelse']);
         }
         $listRow = self::one('SELECT bogfort FROM betalingsliste WHERE id = $1', [$list['id']]);
