@@ -20,8 +20,11 @@
 //                                 barcode) instead of the item's own number
 //   addtext  <ordre_id> <beskrivelse> <posnr>
 //                               - opret_ordrelinje() for a pure text line (no
-//                                 item id, no item number) the way
-//                                 soapserver/addorderline.php calls it ($webservice set);
+//                                 item id, no item number) with the values
+//                                 soapserver/addorderline.php sends ($webservice set),
+//                                 but with all 21 arguments: the SOAP call passes 16
+//                                 and stops with an ArgumentCountError on master until
+//                                 #1378 (SST-1096) is merged;
 //                                 the order id and position are passed on as the
 //                                 strings given, the description unescaped (as
 //                                 the SOAP call sends it); the PHP warnings the
@@ -40,6 +43,7 @@
 //                 It passes the order id and position on as the strings given.
 // 20261217 CL/MMR SST-1094 addtext passes the description unescaped, as soapserver/addorderline.php does.
 //                 It returns the warnings opret_ordrelinje() raised.
+// 20261220 CL/MMR SST-1094 Review (PR #1458): the addtext comment says the SOAP call passes 16 arguments and the runner 21.
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_order_lifecycle.php <scenario> <args...> <tenant_db>\n");
