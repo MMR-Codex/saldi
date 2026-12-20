@@ -18,6 +18,7 @@
 // 20261217 CL/MMR Codex round 2: Antal with a decimal comma or point, over the stock and not a figure.
 // 20261217 CL/MMR Codex round 3: Antal with more than 3 decimals is refused; moves keep the warehouses' and batches' total at the item's stock.
 // 20261217 CL/MMR Review #1415/#1416: batches that add up to the move at 3 decimals (0,7 + 0,6 for 1,3) are moved; Antal 0,5 is moved, 0 gets a message.
+// 20261220 CL/MMR SST-1160 Review (Saul 19/12): a move to or from a warehouse the ledger does not have, or to the same one, writes nothing; also with one warehouse.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -50,8 +51,15 @@ final class StockMoveConcurrentWriteTest extends CharacterizationTestCase
         self::rows('INSERT INTO lagerstatus (vare_id, lager, variant_id, beholdning) VALUES ($1, 1, 0, 6)', [$this->itemId]);
     }
 
+    /** @var bool whether the test hid the ledger's other warehouses (grupper art 'LG', kodenr not 1) */
+    private bool $otherWarehousesHidden = false;
+
     protected function tearDown(): void
     {
+        if ($this->otherWarehousesHidden) {
+            self::rows("UPDATE grupper SET art = 'LG' WHERE art = 'LG_SST1160'");
+            $this->otherWarehousesHidden = false;
+        }
         self::rows('DELETE FROM batch_salg WHERE vare_id = $1', [$this->itemId]);
         self::rows('DELETE FROM batch_kob WHERE vare_id = $1', [$this->itemId]);
         self::rows('DELETE FROM lagerstatus WHERE vare_id = $1', [$this->itemId]);
@@ -374,5 +382,71 @@ final class StockMoveConcurrentWriteTest extends CharacterizationTestCase
         $this->assertSame([1 => 4.0, 2 => 2.0], $this->stockByWarehouse());
         $this->assertSame('4.000', self::one('SELECT sum(rest) AS r FROM batch_kob WHERE vare_id = $1 AND lager = 1', [$this->itemId])['r']);
         $this->assertSame('2.000', self::one('SELECT sum(rest) AS r FROM batch_kob WHERE vare_id = $1 AND lager = 2', [$this->itemId])['r']);
+    }
+
+    /**
+     * Post the move form with the given fields (vare_id and opdater are added); returns the page's HTML.
+     *
+     * @param array<string, int|string> $fields
+     */
+    private function postFields(array $fields): string
+    {
+        $body = http_build_query(['vare_id' => $this->itemId] + $fields + ['opdater' => 'Opdater']);
+        return $this->runChildJson('run_lagerflyt_page.php', [sprintf('lager=1&vare_id=%d', $this->itemId), $body, CharacterizationEnv::sessionId()])['html'];
+    }
+
+    /** Nothing of a refused move is written: the stock row, the batches and batch_salg are as setUp() made them. */
+    private function assertNothingMoved(string $when): void
+    {
+        $this->assertSame([1 => 6.0], $this->stockByWarehouse(), "stock rows $when");
+        $this->assertSame('6.000', $this->batchRest(1), "batch rest $when");
+        $this->assertSame(0, (int)self::one('SELECT count(*) AS n FROM batch_kob WHERE vare_id = $1 AND lager <> 1', [$this->itemId])['n'], "no batch elsewhere $when");
+        $this->assertSame(0, (int)self::one('SELECT count(*) AS n FROM batch_salg WHERE vare_id = $1', [$this->itemId])['n'], "no batch_salg $when");
+        $this->assertTotalKept($when);
+    }
+
+    /**
+     * @return array<string, array{0: array<string, int|string>, 1: string}> the form's warehouse fields, the alert
+     */
+    public static function warehousesNotThere(): array
+    {
+        $to = "alert('Vælg et andet lager at flytte til. Varen er ikke flyttet')";
+        return [
+            'no Til lager (one warehouse)' => [['lager' => 1], $to],
+            'Til lager 0' => [['lager' => 1, 'nyt_lager' => 0], $to],
+            'Til lager the ledger does not have' => [['lager' => 1, 'nyt_lager' => 99], $to],
+            'Til lager the same as Fra' => [['lager' => 1, 'nyt_lager' => 1], $to],
+            'Fra lager the ledger does not have' => [['lager' => 7, 'nyt_lager' => 2], "alert('Lager 7 findes ikke. Varen er ikke flyttet')"],
+        ];
+    }
+
+    /**
+     * Saul 19/12: with no nyt_lager the move went to warehouse 0. A move needs two different warehouses of the ledger.
+     *
+     * @param array<string, int|string> $warehouses
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('warehousesNotThere')]
+    public function test_a_move_to_or_from_a_warehouse_that_is_not_there_writes_nothing(array $warehouses, string $alert): void
+    {
+        $html = $this->postFields($warehouses + ['max_antal' => $this->formMax(), 'antal' => 2]);
+
+        $this->assertStringContainsString($alert, $html);
+        $this->assertStringNotContainsString('flyttet fra lager', $html);
+        $this->assertNothingMoved('after the refused move');
+    }
+
+    public function test_with_one_warehouse_the_form_has_nowhere_to_move_to_and_a_post_writes_nothing(): void
+    {
+        // Saul's case: one warehouse in the ledger. The other warehouses are hidden until tearDown().
+        self::rows("UPDATE grupper SET art = 'LG_SST1160' WHERE art = 'LG' AND kodenr <> 1");
+        $this->otherWarehousesHidden = true;
+        $html = $this->runChildJson('run_lagerflyt_page.php', [sprintf('lager=1&vare_id=%d', $this->itemId), '', CharacterizationEnv::sessionId()])['html'];
+        $this->assertStringNotContainsString('<option', $html, 'Til lager has no options');
+
+        // what the browser sends: no nyt_lager at all
+        $html = $this->postFields(['lager' => 1, 'max_antal' => '6.000', 'antal' => 2]);
+
+        $this->assertStringContainsString("alert('Vælg et andet lager at flytte til. Varen er ikke flyttet')", $html);
+        $this->assertNothingMoved('with one warehouse');
     }
 }

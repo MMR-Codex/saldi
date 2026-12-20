@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ------------------lager/lagerflyt.php-----------ver 5.1.1-------2026-12-17------
+// ------------------lager/lagerflyt.php-----------ver 5.1.1-------2026-12-20------
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -46,6 +46,7 @@ uden uden ordre & linje_id, med det flyttede antal som antal & rest, snitprisen 
 //                 Antal with a decimal comma is moved as written, and an Antal that is not a figure or has more than 3 decimals is refused.
 //                 Review: a move of batches that balances at 3 decimals (0,7 + 0,6 for 1,3) is committed, and one that does not balance is rolled back.
 //                 An Antal under 1 is moved, and 0 gets a message.
+// 20261220 CL/MMR SST-1160 Review (Saul 19/12): a move goes only between two different warehouses of the ledger; another (with one warehouse the form sent none, and the stock went to warehouse 0) is refused before anything is written.
 
 @session_start();
 $s_id=session_id();
@@ -83,6 +84,21 @@ else {
 $variant_id = $_POST['variant_id'] ?? '0';
 if (!$variant_id) $variant_id = '0';
 
+// Warehouse numbers identify stock independently of fiscal-year definitions.
+// Read before a move is posted: a move goes only between two of these warehouses.
+$warehouseNames = array();
+$qtxt = "select beskrivelse,kodenr from grupper where art='LG' ";
+$qtxt .= "order by case when fiscal_year=" . (int)$regnaar . " then 0 else 1 end, ";
+$qtxt .= "coalesce(fiscal_year,0) desc,id desc";
+$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+while ($r = db_fetch_array($q)) {
+	$warehouseNumber = (int)$r['kodenr'];
+	if ($warehouseNumber > 0 && !array_key_exists($warehouseNumber, $warehouseNames)) {
+		$warehouseNames[$warehouseNumber] = $r['beskrivelse'];
+	}
+}
+ksort($warehouseNames, SORT_NUMERIC);
+
 # Antal is a whole figure with a decimal comma or point (1,5 and 1.5 are the same) and at most 3 decimals, as the stock columns keep;
 # anything else is refused, not cut to the number it starts with or rounded differently on the two warehouses
 $antalText = trim((string)($_POST['antal'] ?? ''));
@@ -92,8 +108,22 @@ if (isset($_POST['opdater']) && !$antalOk) {
 } elseif (isset($_POST['opdater']) && (float)str_replace(',', '.', $antalText) <= 0) {
 	alert("Skriv det antal, der skal flyttes, fx 2 eller 0,5");
 }
-# Any Antal above 0 is moved, also one under 1 (0,5), as the stock keeps 3 decimals
+# Both warehouses must be warehouses of the ledger, and two different ones, before anything is written. With one warehouse
+# «Til lager» has no options and the form sends no nyt_lager: (int) made it 0, and the stock went to a warehouse 0 no list shows.
+$moveWarehousesOk = true;
 if (isset($_POST['opdater']) && $antalOk && (float)str_replace(',', '.', $antalText) > 0) {
+	$moveFrom = (int)($_POST['lager'] ?? 0);
+	$moveTo = (int)($_POST['nyt_lager'] ?? 0);
+	if (!array_key_exists($moveTo, $warehouseNames) || $moveTo === $moveFrom) {
+		$moveWarehousesOk = false;
+		alert("Vælg et andet lager at flytte til. Varen er ikke flyttet");
+	} elseif (!array_key_exists($moveFrom, $warehouseNames)) {
+		$moveWarehousesOk = false;
+		alert("Lager $moveFrom findes ikke. Varen er ikke flyttet");
+	}
+}
+# Any Antal above 0 is moved, also one under 1 (0,5), as the stock keeps 3 decimals
+if (isset($_POST['opdater']) && $antalOk && (float)str_replace(',', '.', $antalText) > 0 && $moveWarehousesOk) {
 	$opdater=$_POST['opdater'];
 	# The form's values as numbers, once, so every statement below uses the same figures
 	$vare_id = (int)$_POST['vare_id'];
@@ -231,19 +261,6 @@ if (isset($_POST['opdater']) && $antalOk && (float)str_replace(',', '.', $antalT
 		transaktion('commit');
 	}
 }
-// Warehouse numbers identify stock independently of fiscal-year definitions.
-$warehouseNames = array();
-$qtxt = "select beskrivelse,kodenr from grupper where art='LG' ";
-$qtxt .= "order by case when fiscal_year=" . (int)$regnaar . " then 0 else 1 end, ";
-$qtxt .= "coalesce(fiscal_year,0) desc,id desc";
-$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
-while ($r = db_fetch_array($q)) {
-	$warehouseNumber = (int)$r['kodenr'];
-	if ($warehouseNumber > 0 && !array_key_exists($warehouseNumber, $warehouseNames)) {
-		$warehouseNames[$warehouseNumber] = $r['beskrivelse'];
-	}
-}
-ksort($warehouseNames, SORT_NUMERIC);
 
 $qtxt="select varenr from varer where id=" . (int)$vare_id;
 $r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
