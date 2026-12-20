@@ -1,5 +1,5 @@
 <?php
-// ---- includes/restoreLogKept.php --- ver 5.1.1 --- 2026.12.18 ---
+// ---- includes/restoreLogKept.php --- ver 5.1.1 --- 2026.12.20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -23,6 +23,84 @@
 //                 A read file is renamed *.imported, one that is not a list of activity log rows *.unreadable, and two logins at the same time do not both read the same file.
 //                 The columns are read through an alias (restore_log_columns()), as MySQL 8 answers information_schema in capitals.
 //                 The content is compared column by column, and a kept file must be a JSON list of objects (restore_log_json_rows()).
+// 20261220 CL/MMR SST-1113 Review (Saul 19/12): the kept files live in temp/restore_log/<db>, a folder only the restore writes to (restore_log_kept_dir()).
+//                 A kept file is written in UTF-8 whatever the connection's encoding (a LATIN9 «Søren» stays «Søren»), and its rows are turned back into the connection's encoding before they go in (restore_log_charset()).
+//                 A kept file is written under a .tmp name and renamed .json when it is complete, so a login never reads half a file (restore_log_keep_file()).
+//                 The id sequence is set past the rows put in also when an insert fails half way, so the next entry of the activity log gets a free id.
+//                 A file imported more than 30 days ago is removed at the next import, and the folder gets a .htaccess that refuses web access (as temp/backup).
+
+if (!defined('RESTORE_LOG_IMPORTED_TTL')) define('RESTORE_LOG_IMPORTED_TTL', 30 * 86400); // an imported file is kept 30 days, then removed
+
+if (!function_exists('restore_log_kept_dir')) {
+	/**
+	 * The folder of a ledger's kept activity log files: temp/restore_log/<db>. Only the restore writes there
+	 * (restore_log_keep_file()) and only the login's import reads it (restore_log_import_kept()), apart from temp/<db>,
+	 * which other pages write and clear.
+	 */
+	function restore_log_kept_dir($db) {
+		return dirname(__DIR__) . '/temp/restore_log/' . basename((string) $db);
+	}
+}
+
+if (!function_exists('restore_log_charset')) {
+	/**
+	 * The encoding of the connection's text when it is not UTF-8 (includes/db_query.php: PostgreSQL LATIN9, MySQL latin1),
+	 * as mb_convert_encoding() names it; null on a UTF-8 connection. Both map every byte, so text turned into UTF-8 and back
+	 * is the same bytes.
+	 */
+	function restore_log_charset() {
+		global $db_encode, $db_type;
+		if ($db_encode === 'UTF8') return null;
+		return in_array($db_type, array('mysql', 'mysqli'), true) ? 'ISO-8859-1' : 'ISO-8859-15';
+	}
+}
+
+if (!function_exists('restore_log_rows_recode')) {
+	/**
+	 * The rows with every text value turned from encoding $from into $to (numbers and NULL as they are).
+	 *
+	 * @param array<int, array<string, string|int|float|bool|null>> $rows
+	 * @return array<int, array<string, string|int|float|bool|null>>
+	 */
+	function restore_log_rows_recode(array $rows, $from, $to) {
+		foreach ($rows as $i => $row) {
+			foreach ($row as $col => $value) {
+				if (is_string($value)) $rows[$i][$col] = mb_convert_encoding($value, $to, $from);
+			}
+		}
+		return $rows;
+	}
+}
+
+if (!function_exists('restore_log_keep_file')) {
+	/**
+	 * Keeps activity log rows in $dir/audit_log_kept_<time>_<random>.json until the ledger has audit_log, as a JSON list in
+	 * UTF-8 (text in the connection's encoding is turned into UTF-8 first). The file is written under a .tmp name the
+	 * import does not read and renamed .json when it is complete. The folder gets a .htaccess that refuses web access.
+	 *
+	 * @param string $dir the ledger's folder of kept files (restore_log_kept_dir())
+	 * @param array<int, array<string, string|int|float|bool|null>> $rows the rows as restore_log_snapshot() read them
+	 * @return string|null the file, or null when it could not be written
+	 */
+	function restore_log_keep_file($dir, array $rows) {
+		$dir = rtrim((string) $dir, '/');
+		$charset = restore_log_charset();
+		if ($charset !== null) $rows = restore_log_rows_recode($rows, $charset, 'UTF-8');
+		$json = json_encode(array_values($rows));
+		if ($json === false) return null;
+		if (!is_dir($dir) && !mkdir($dir, 0770, true) && !is_dir($dir)) return null;
+		// temp is served by the web server: no web access to the rows where the server reads .htaccess (as temp/backup, admin/backup.php)
+		if (!file_exists($dir . '/.htaccess') && file_put_contents($dir . '/.htaccess', "Require all denied\n") === false) {
+			error_log("restoreLogKept.php: $dir/.htaccess could not be written");
+		}
+		$name = $dir . '/audit_log_kept_' . date('Ymd_His') . '_' . bin2hex(random_bytes(4));   // two restores in the same second keep a file each
+		if (file_put_contents($name . '.tmp', $json) !== strlen($json) || !rename($name . '.tmp', $name . '.json')) {
+			if (is_file($name . '.tmp')) unlink($name . '.tmp');
+			return null;
+		}
+		return $name . '.json';
+	}
+}
 
 if (!function_exists('restore_log_insert_rows')) {
 	/**
@@ -178,13 +256,17 @@ if (!function_exists('restore_log_insert_rows')) {
 		}
 		// The rows whose id is free go back with it first. A row whose id another row has gets a new one after that, once the
 		// sequence is past them all: drawn before, it could take the id of a row still to come.
+		// The sequence is set past the rows put in also when an insert fails half way: an explicit id does not move it.
 		$n = 0;
-		foreach ($keepId as $row) $n += $insert($row, true);
-		if ($put) {
+		try {
+			foreach ($keepId as $row) $n += $insert($row, true);
+			if ($put) {
+				$sequencePastMax();
+				foreach ($put as $row) $n += $insert($row, false);
+			}
+		} finally {
 			$sequencePastMax();
-			foreach ($put as $row) $n += $insert($row, false);
 		}
-		$sequencePastMax();
 		return $n;
 	}
 }
@@ -198,12 +280,19 @@ if (!function_exists('restore_log_import_kept')) {
 	 * in and it is not read again. A file whose rows could not all go in, or whose table has no id or handling column, stays
 	 * and is read again at the next call.
 	 * A file another request is reading (flock) is left to it. A failed statement does not end the request (login).
+	 * The file is UTF-8; its text is turned into the connection's encoding before it goes in (restore_log_charset()).
+	 * A file renamed *.imported more than 30 days ago is removed.
 	 *
-	 * @param string $dir the ledger's folder in temp (temp/<db>)
+	 * @param string $dir the ledger's folder of kept files (restore_log_kept_dir())
 	 * @return int the rows put in
 	 */
 	function restore_log_import_kept($dir) {
-		$files = glob(rtrim((string) $dir, '/') . '/audit_log_kept_*.json');
+		$dir = rtrim((string) $dir, '/');
+		foreach (glob($dir . '/audit_log_kept_*.json.imported') ?: array() as $old) {
+			clearstatcache(true, $old);
+			if (!is_link($old) && is_file($old) && filemtime($old) < time() - RESTORE_LOG_IMPORTED_TTL) unlink($old);   // imported more than 30 days ago (touched at the rename)
+		}
+		$files = glob($dir . '/audit_log_kept_*.json');
 		if (!$files) return 0;
 		// the table is looked up as restore_log_putback() does (tbl_exists() warns on PostgreSQL when it is missing)
 		if (!db_fetch_array(db_select("select 1 as found from information_schema.tables where table_name = 'audit_log' " . saldi_schema_filter(), __FILE__ . " linje " . __LINE__))) return 0;
@@ -239,9 +328,12 @@ if (!function_exists('restore_log_import_kept')) {
 				$throwBefore = isset($GLOBALS['db_throw_errors']) ? $GLOBALS['db_throw_errors'] : null;
 				$GLOBALS['db_throw_errors'] = true;
 				try {
+					$charset = restore_log_charset();
+					if ($charset !== null) $rows = restore_log_rows_recode($rows, 'UTF-8', $charset);
 					$put = restore_log_insert_rows(array_values($rows));
 					$n += $put;
 					if (rename($file, $file . '.imported')) {
+						touch($file . '.imported');   // its time is the import's, for the removal after 30 days
 						error_log("restoreLogKept.php: $put of " . count($rows) . " kept activity log rows imported from $file, the others were there already; renamed .imported");
 					} else {
 						error_log("restoreLogKept.php: $put of " . count($rows) . " kept activity log rows imported from $file, but it could not be renamed .imported; it is read again at the next login (nothing twice)");
