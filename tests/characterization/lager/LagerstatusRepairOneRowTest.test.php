@@ -10,6 +10,7 @@
 //
 // History:
 // 20261220 CL/MMR SST-1168 Created.
+// 20261220 CL/MMR SST-1168 Codex r3: a move that adds a row to the warehouse while the repair waits for its lock keeps its stock, and the item card counts the move once.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -31,8 +32,15 @@ final class LagerstatusRepairOneRowTest extends CharacterizationTestCase
         self::rows('INSERT INTO lagerstatus (vare_id, variant_id, lager, beholdning) VALUES ($1, 0, 1, 0)', [$this->itemId]);
     }
 
+    /** @var list<int> warehouse groups (grupper art 'LG') this test added */
+    private array $addedWarehouses = [];
+
     protected function tearDown(): void
     {
+        foreach ($this->addedWarehouses as $id) {
+            self::rows('DELETE FROM grupper WHERE id = $1', [$id]);
+        }
+        $this->addedWarehouses = [];
         self::rows('DELETE FROM batch_kob WHERE vare_id = $1', [$this->itemId]);
         self::rows('DELETE FROM batch_salg WHERE vare_id = $1', [$this->itemId]);
         self::rows('DELETE FROM lagerstatus WHERE vare_id = $1', [$this->itemId]);
@@ -62,5 +70,86 @@ final class LagerstatusRepairOneRowTest extends CharacterizationTestCase
         self::runChild('run_lagerstatus_page.php', [CharacterizationEnv::sessionId(), 'ret_behold=2']);
 
         self::assertSame([3.0, 0.0], $this->warehouseRows());
+    }
+
+    /**
+     * Codex r3: the repair runs while another user moves 2 from warehouse 1 onto a new row of warehouse 2. The repair waits
+     * for that user's lock on warehouse 2's row; the move commits a new row the waiting statement did not see. Before, the
+     * repair then set 0 on every other row of the warehouse, the new one too: warehouse 2 held 2 where the batches had 4.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('repairLinks')]
+    public function test_a_row_a_move_adds_while_the_repair_waits_keeps_its_stock(string $query): void
+    {
+        foreach ([1, 2] as $kodenr) {
+            if (self::one("SELECT id FROM grupper WHERE art = 'LG' AND kodenr = $1", [$kodenr]) === null) {
+                $row = self::one(
+                    "INSERT INTO grupper (beskrivelse, kode, kodenr, art, fiscal_year, box1) VALUES ($1, '', $2, 'LG', $3, '') RETURNING id",
+                    ["chartest lager $kodenr", $kodenr, self::$regnaar]
+                );
+                $this->addedWarehouses[] = (int)$row['id'];
+            }
+        }
+        // 4 on warehouse 1 and 2 on warehouse 2, rows and batches; the item card says 5, so the repair runs
+        $today = date('Y-m-d');
+        self::rows('DELETE FROM batch_kob WHERE vare_id = $1', [$this->itemId]);
+        self::rows('DELETE FROM batch_salg WHERE vare_id = $1', [$this->itemId]);
+        self::rows('DELETE FROM lagerstatus WHERE vare_id = $1', [$this->itemId]);
+        self::rows('INSERT INTO batch_kob (kobsdate, fakturadate, vare_id, pris, antal, rest, lager) VALUES ($1, $1, $2, 10, 4, 4, 1)', [$today, $this->itemId]);
+        self::rows('INSERT INTO batch_kob (kobsdate, fakturadate, vare_id, pris, antal, rest, lager) VALUES ($1, $1, $2, 10, 2, 2, 2)', [$today, $this->itemId]);
+        self::rows('INSERT INTO lagerstatus (vare_id, variant_id, lager, beholdning) VALUES ($1, 0, 1, 4)', [$this->itemId]);
+        self::rows('INSERT INTO lagerstatus (vare_id, variant_id, lager, beholdning) VALUES ($1, 0, 2, 2)', [$this->itemId]);
+        self::rows('UPDATE varer SET beholdning = 5 WHERE id = $1', [$this->itemId]);
+        $query = str_replace('{id}', (string)$this->itemId, $query);
+
+        $other = CharacterizationEnv::connect(CharacterizationEnv::testDb());
+        try {
+            CharacterizationEnv::rows($other, 'BEGIN');
+            CharacterizationEnv::rows($other, 'SELECT id FROM lagerstatus WHERE vare_id = $1 AND lager = 2 FOR UPDATE', [$this->itemId]);
+            $errFile = tmpfile();
+            $proc = proc_open(
+                [PHP_BINARY, __DIR__ . '/../support/run_lagerstatus_page.php', CharacterizationEnv::sessionId(), $query],
+                [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => $errFile],
+                $pipes
+            );
+            $this->assertIsResource($proc, 'the report starts');
+            fclose($pipes[0]);
+            $deadline = microtime(true) + 30;
+            do {
+                // asked on the test's own connection: inside the other user's transaction pg_stat_activity would stay as first read
+                $waiting = self::one('SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0');
+                if ((int)$waiting['n'] > 0) {
+                    break;
+                }
+                $this->assertTrue(proc_get_status($proc)['running'], 'the repair waits for warehouse 2\'s row');
+                usleep(20000);
+            } while (microtime(true) < $deadline);
+            $this->assertGreaterThan(0, (int)$waiting['n'], 'the repair waits within 30 s');
+            // the other user moves 2 from warehouse 1 onto a new row of warehouse 2, batches too
+            CharacterizationEnv::rows($other, 'UPDATE lagerstatus SET beholdning = beholdning - 2 WHERE vare_id = $1 AND lager = 1', [$this->itemId]);
+            CharacterizationEnv::rows($other, 'INSERT INTO lagerstatus (vare_id, variant_id, lager, beholdning) VALUES ($1, 0, 2, 2)', [$this->itemId]);
+            CharacterizationEnv::rows($other, 'UPDATE batch_kob SET rest = rest - 2 WHERE vare_id = $1 AND lager = 1', [$this->itemId]);
+            CharacterizationEnv::rows($other, "INSERT INTO batch_salg (salgsdate, fakturadate, vare_id, pris, antal, lager) VALUES ($1, $1, $2, 10, 2, 1)", [$today, $this->itemId]);
+            CharacterizationEnv::rows($other, "INSERT INTO batch_kob (kobsdate, fakturadate, vare_id, pris, antal, rest, lager) VALUES ($1, $1, $2, 10, 2, 2, 2)", [$today, $this->itemId]);
+            CharacterizationEnv::rows($other, 'COMMIT');
+            $stdout = (string)stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            proc_close($proc);
+            fclose($errFile);
+        } finally {
+            pg_close($other);
+        }
+
+        $byWarehouse = [];
+        foreach (self::rows('SELECT lager, beholdning FROM lagerstatus WHERE vare_id = $1 ORDER BY id', [$this->itemId]) as $r) {
+            $byWarehouse[(int)$r['lager']] = ($byWarehouse[(int)$r['lager']] ?? 0) + (float)$r['beholdning'];
+        }
+        self::assertSame([1 => 2.0, 2 => 4.0], $byWarehouse, 'warehouse 2 keeps the moved 2; the page said: ' . substr(strip_tags($stdout), 0, 200));
+        self::assertSame(6.0, (float)self::one('SELECT beholdning FROM varer WHERE id = $1', [$this->itemId])['beholdning'], 'the item card counts the move once');
+    }
+
+    /** @return array<string, array{string}> */
+    public static function repairLinks(): array
+    {
+        return ['the item\'s link (opdater)' => ['opdater={id}'], 'Ret skæve lagertal (ret_behold=2)' => ['ret_behold=2']];
     }
 }

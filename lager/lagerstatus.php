@@ -80,6 +80,8 @@
 // same markup.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261220 CL/MMR SST-1168 Ret skæve lagertal sets the warehouse's stock on one of its lagerstatus rows and the others to 0, as lagerreguler() does; set on every row, two rows of a warehouse were counted twice by the delivery.
+//                 The warehouse's rows are locked before the batches are read, and only the rows locked are written, so a row another user adds meanwhile keeps its stock (Codex).
+//                 The item card is set from the batches of all the warehouses in one read, so a move committed while the warehouses are repaired is not counted twice.
 function lsSearchInput($name, $value) {
 	return "<input class='inputbox' type='text' name='lss_$name' value='" . htmlspecialchars((string)$value, ENT_QUOTES) . "' style='width:95%;box-sizing:border-box;'>";
 }
@@ -696,25 +698,61 @@ for($x=1; $x<=$vareantal; $x++) {
 				if (count($lager) >= 1) {
 					$ny_beholdning[$x]=0;
 					for ($y=1;$y<count($lager);$y++) {
+						// SST-1168: for an item without variants the warehouse's rows are locked before the batches are read (stock rows
+						// before batches, the order a sale takes them in, linjeopdat()), and only the rows locked are written: a row another
+						// user commits meanwhile is read again and locked too, and one committed after that keeps its stock.
+						$lsVareId = (int) $vare_id[$x];
+						$lsLager = (int) $lager[$y];
+						$lsIds = array();
+						if (!$varianter[$x]) {
+							transaktion('begin');
+							// read until two reads give the same rows: a read that waited for another user's lock does not see the row that user added
+							for ($lsTry = 0; $lsTry < 5; $lsTry++) {
+								$lsSeen = array();
+								$q3 = db_select("select id from lagerstatus where lager='$lsLager' and vare_id='$lsVareId' order by id for update",__FILE__ . " linje " . __LINE__);
+								while ($r3 = db_fetch_array($q3)) {
+									$lsSeen[] = (int) $r3['id'];
+								}
+								if ($lsSeen === $lsIds) {
+									break;
+								}
+								$lsIds = $lsSeen;
+							}
+						}
 						$r2=db_fetch_array(db_select("select sum(antal) as antal from batch_kob where vare_id='$vare_id[$x]' and lager='$lager[$y]'",__FILE__ . " linje " . __LINE__));
 						$lagerbeh[$y]=$r2['antal'];
 						$r2=db_fetch_array(db_select("select sum(antal) as antal from batch_salg where vare_id='$vare_id[$x]' and lager='$lager[$y]'",__FILE__ . " linje " . __LINE__));
 						$lagerbeh[$y]-=$r2['antal'];
 						$ny_beholdning[$x]+=$lagerbeh[$y];
 						if (!$varianter[$x]) { #20180204
-							// SST-1168: one row of the warehouse gets its stock and the others 0, as lagerreguler() does; set on every row, two rows counted it twice
-							$lsVareId = (int) $vare_id[$x];
-							$lsLager = (int) $lager[$y];
+							// SST-1168: the oldest of the locked rows gets the warehouse's stock and the other locked rows 0, as lagerreguler() does;
+							// set on every row, two rows counted it twice
 							$lsStock = (float) $lagerbeh[$y];
-							$r3 = db_fetch_array(db_select("select min(id) as id from lagerstatus where lager='$lsLager' and vare_id='$lsVareId'",__FILE__ . " linje " . __LINE__));
-							if ($r3 && $r3['id']) {
-								$lsKeep = (int) $r3['id'];
+							if ($lsIds) {
+								$lsKeep = $lsIds[0];
 								db_modify("update lagerstatus set beholdning = '$lsStock' where id='$lsKeep'",__FILE__ . " linje " . __LINE__);
-								db_modify("update lagerstatus set beholdning = '0' where lager='$lsLager' and vare_id='$lsVareId' and id<>'$lsKeep' and beholdning<>0",__FILE__ . " linje " . __LINE__);
+								if (count($lsIds) > 1) {
+									db_modify("update lagerstatus set beholdning = '0' where id in (" . implode(',', array_slice($lsIds, 1)) . ") and beholdning<>0",__FILE__ . " linje " . __LINE__);
+								}
 							}
+							transaktion('commit');
 						}
-						db_modify("update varer set beholdning = '$ny_beholdning[$x]' where id='$vare_id[$x]'",__FILE__ . " linje " . __LINE__);
 					}	
+					// SST-1168: the item card from the batches of all the warehouses in one read, after the rows are written: added up
+					// warehouse by warehouse, a move committed between two of those reads was counted on both warehouses
+					$lsWarehouses = array();
+					for ($y=1;$y<count($lager);$y++) {
+						$lsWarehouses[] = (int) $lager[$y];
+					}
+					if ($lsWarehouses) {
+						$lsVareId = (int) $vare_id[$x];
+						$lsIn = implode(',', $lsWarehouses);
+						$qtxt = "select (select coalesce(sum(antal),0) from batch_kob where vare_id='$lsVareId' and lager in ($lsIn))";
+						$qtxt.= " - (select coalesce(sum(antal),0) from batch_salg where vare_id='$lsVareId' and lager in ($lsIn)) as antal";
+						$r2 = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
+						$ny_beholdning[$x] = (float) $r2['antal'];
+						db_modify("update varer set beholdning = '$ny_beholdning[$x]' where id='$lsVareId'",__FILE__ . " linje " . __LINE__);
+					}
 				}  
 /* else { #overflødig ->
 				$r2=db_fetch_array(db_select("select sum(antal) as antal from batch_kob where vare_id='$vare_id[$x]'",__FILE__ . " linje " . __LINE__));
