@@ -157,6 +157,11 @@ final class PosUserSwitchDialogTest extends TestCase
         self::assertSame('&sidemenu=6&bundmenu=9', $query(['sidemenu' => '4', 'bundmenu' => '9', 'menu' => 'sidemenu', 'menuId' => '6']));
         self::assertSame('', $query([]), 'no menu chosen: the till chooses as before');
         self::assertSame('&bundmenu=9', $query(['sidemenu' => '4 or 1=1', 'bundmenu' => '9']), 'only whole numbers');
+        // Codex r3: no menu in the address (the till chose the default): the menu the link is drawn in is still passed on
+        self::assertSame('&sidemenu=4&bundmenu=9', $query(['sidemenu' => '4', 'menu' => 'bundmenu', 'menuId' => '9']), 'bottom menu chosen by the till');
+        self::assertSame('&sidemenu=6', $query(['menu' => 'sidemenu', 'menuId' => '6']), 'side menu chosen by the till, no bottom menu');
+        self::assertSame('&bundmenu=2', $query(['menu' => 'bundmenu', 'menuId' => 2]), 'a number from the database');
+        self::assertSame('', $query(['menu' => 'other', 'menuId' => '9']), 'only the two menu slots');
 
         // every link that opens the dialog from a button carries both menus; the timeout links (id=0) stay as they were
         $source = (string)file_get_contents(__DIR__ . '/../../../includes/posmenufunc.php');

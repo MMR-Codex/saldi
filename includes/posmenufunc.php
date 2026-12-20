@@ -60,35 +60,36 @@
 //                 so the count($bord) for the table buttons no longer stops the POS keypad with a TypeError on PHP 8.
 // 20261201 CDX/NTR Pass the sale, register and window context from both POS delivery-note buttons.
 // 20261220 CL/MMR SST-1128 The user-switch links (the Bruger button, the system button, the till's user button and the Ekspedient button) carry the side and bottom menus shown, so the till goes back to them after the switch (posUserSwitchMenuQuery()).
+//                 The menu a link is drawn in is passed on also when the till chose it itself (no menu in the address) (Codex).
 
 include(__DIR__ . "/posmenufunc_includes/buttonFunc.php");
 require_once __DIR__ . '/stdFunc/navStack.php';
 
-/**
- * SST-1128: the side and bottom menus the till shows, for a user-switch link, so the till goes back to them after the switch
- * (debitor/pos_ordre.php posUserSwitchReturn()). $menu and $menuId are the menu the link is drawn in, which takes its slot.
- * Only whole numbers are passed on.
- *
- * @param string          $menu   'sidemenu' or 'bundmenu' of the menu drawn, '' outside a menu
- * @param int|string|null $menuId that menu's number
- * @return string '&sidemenu=..&bundmenu=..' for the menus known, '' for none
- */
 if (!function_exists('posUserSwitchMenuQuery')) {
-function posUserSwitchMenuQuery($menu = '', $menuId = null): string
-{
-	global $sidemenu, $bundmenu;
-	$menus = array('sidemenu' => $sidemenu, 'bundmenu' => $bundmenu);
-	if (isset($menus[$menu]) && $menuId !== null && $menuId !== '') {
-		$menus[$menu] = $menuId;
-	}
-	$query = '';
-	foreach ($menus as $key => $value) {
-		if (is_scalar($value) && ctype_digit((string) $value)) {
-			$query .= "&$key=" . (int) $value;
+	/**
+	 * SST-1128: the side and bottom menus the till shows, for a user-switch link, so the till goes back to them after the switch
+	 * (debitor/pos_ordre.php posUserSwitchReturn()). $menu and $menuId are the menu the link is drawn in, which takes its slot.
+	 * Only whole numbers are passed on.
+	 *
+	 * @param string          $menu   'sidemenu' or 'bundmenu' of the menu drawn, '' outside a menu
+	 * @param int|string|null $menuId that menu's number
+	 * @return string '&sidemenu=..&bundmenu=..' for the menus known, '' for none
+	 */
+	function posUserSwitchMenuQuery($menu = '', $menuId = null): string
+	{
+		global $sidemenu, $bundmenu;
+		$menus = array('sidemenu' => $sidemenu, 'bundmenu' => $bundmenu);
+		if (is_string($menu) && array_key_exists($menu, $menus) && $menuId !== null && $menuId !== '') {
+			$menus[$menu] = $menuId;
 		}
+		$query = '';
+		foreach ($menus as $key => $value) {
+			if (is_scalar($value) && ctype_digit((string) $value)) {
+				$query .= "&$key=" . (int) $value;
+			}
+		}
+		return $query;
 	}
-	return $query;
-}
 }
 
 /**
