@@ -17,6 +17,7 @@
 // 20261220 CL/MMR SST-1209 Created.
 //                 Codex round 1: a card opened before another card added a status keeps that status; add, select and rename are pinned.
 //                 Codex round 2: both save orders, an old form after another writer's status, exact id/name pairs.
+//                 Codex round 3: no status is saved when the status row has gone; two adds waiting on the row get one id each.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -204,5 +205,80 @@ final class DebitorkortFirstSaveTest extends CharacterizationTestCase
 		$this->createCustomer('Omdøbt status SST', null, array('rename_status' => '2', 'ny_status' => "Pas'siv"));
 
 		$this->assertSame(array('box3' => "1\t2", 'box4' => "Aktiv\tPas'siv"), self::statuses());
+	}
+
+	public function test_a_status_is_not_saved_when_the_status_row_has_gone(): void
+	{
+		self::rows("DELETE FROM grupper WHERE art = 'DebInfo'");
+		$card = $this->openEmptyCard(); // makes the DebInfo row
+		self::rows("DELETE FROM grupper WHERE art = 'DebInfo'");
+
+		$saved = $this->createCustomer('Uden statusliste SST', $card, array('ny_status' => 'Alpha'));
+
+		$this->assertSame(0, (int) self::one("SELECT count(*) AS n FROM grupper WHERE art = 'DebInfo'")['n'], 'the save makes no status row of its own');
+		$this->assertContains('Statussen er ikke gemt, fordi listen over statusser ikke kunne findes. Åbn kortet igen, og prøv igen.', $saved['alerts'], 'the user is asked to open the card again');
+		$this->assertContains(self::customerStatus($saved['name']), array('', '0'), 'the customer gets no status');
+	}
+
+	public function test_two_cards_adding_a_status_at_the_same_time_get_one_each(): void
+	{
+		self::withStatuses('', '');
+		$cardA = $this->openEmptyCard();
+		$cardB = $this->openEmptyCard();
+		$nameA = 'Samtidig A SST ' . bin2hex(random_bytes(3));
+		$nameB = 'Samtidig B SST ' . bin2hex(random_bytes(3));
+		$this->names[] = $nameA;
+		$this->names[] = $nameB;
+
+		// Another connection holds the status row while both saves start, so both wait for it
+		$lock = CharacterizationEnv::connect(CharacterizationEnv::testDb());
+		pg_query($lock, 'BEGIN');
+		pg_query($lock, "SELECT id FROM grupper WHERE art = 'DebInfo' FOR UPDATE");
+		$runs = array();
+		foreach (array(array($cardA, $nameA, 'Alpha'), array($cardB, $nameB, 'Beta')) as [$fields, $name, $status]) {
+			$fields['firmanavn'] = $name;
+			$fields['submit'] = 'Gem/opdatér';
+			$fields['ny_status'] = $status;
+			$runs[] = $this->startRequest(http_build_query($fields));
+		}
+		usleep(1500000);
+		pg_query($lock, 'COMMIT');
+		pg_close($lock);
+		foreach ($runs as $run) {
+			$this->assertSame(0, $this->finishRequest($run), 'each save finishes');
+		}
+
+		$this->assertSame(1, (int) self::one("SELECT count(*) AS n FROM grupper WHERE art = 'DebInfo'")['n'], 'still one status row');
+		$pairs = array_combine(explode("\t", (string) self::statuses()['box3']), explode("\t", (string) self::statuses()['box4']));
+		ksort($pairs);
+		$this->assertSame(array(1, 2), array_keys($pairs), 'two different ids');
+		$this->assertEqualsCanonicalizing(array('Alpha', 'Beta'), array_values($pairs), 'both names kept');
+		$this->assertSame('Alpha', $pairs[(int) self::customerStatus($nameA)], "A's status is Alpha");
+		$this->assertSame('Beta', $pairs[(int) self::customerStatus($nameB)], "B's status is Beta");
+	}
+
+	/** @return array{proc: resource, pipes: array<int, resource>} a POST of the card started in its own process */
+	private function startRequest(string $body): array
+	{
+		$runner = CharacterizationEnv::repoRoot() . '/tests/characterization/support/run_account_card_page.php';
+		$proc = proc_open(
+			array(PHP_BINARY, $runner, self::PAGE, '', $body, CharacterizationEnv::sessionId()),
+			array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')),
+			$pipes
+		);
+		$this->assertIsResource($proc);
+		return array('proc' => $proc, 'pipes' => $pipes);
+	}
+
+	/** @param array{proc: resource, pipes: array<int, resource>} $run @return int the exit code */
+	private function finishRequest(array $run): int
+	{
+		$stdout = stream_get_contents($run['pipes'][1]);
+		$stderr = stream_get_contents($run['pipes'][2]);
+		fclose($run['pipes'][1]);
+		fclose($run['pipes'][2]);
+		$exit = proc_close($run['proc']);
+		$this->assertDoesNotMatchRegularExpression('/Fatal error|TypeError/', $stdout . $stderr);
+		return $exit;
 	}
 }

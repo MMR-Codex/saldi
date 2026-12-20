@@ -550,10 +550,13 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 		// an ordinary Gem leaves them alone, so a card opened before another card changed them cannot write over that.
 		if ($ny_status !== '') {
 			$savedStatus = debitorkortSaveStatusName($ny_status, $rename_status);
-			if ($savedStatus === null) {
+			if ($savedStatus['result'] === 'added') {
+				$status = $savedStatus['id'];
+			} elseif ($savedStatus['result'] === 'duplicate') {
 				$alerttekst = findtekst('344|Kategorien $ny_kategori eksisterer allerede', $sprog_id);
-			} elseif ($rename_status === null || trim((string) $rename_status) === '') {
-				$status = $savedStatus;
+			} elseif ($savedStatus['result'] === 'missing') {
+				$alerttekst = findtekst('debtor.card.status_not_saved|Statussen er ikke gemt, fordi listen over statusser ikke kunne findes. Åbn kortet igen, og prøv igen.', $sprog_id);
+				print "<BODY onLoad=\"javascript:alert('" . htmlspecialchars(addslashes($alerttekst), ENT_QUOTES) . "')\">";
 			}
 		}
 		$rename_status = 0;

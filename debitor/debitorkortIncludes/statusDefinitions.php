@@ -24,14 +24,17 @@
 // ----------------------------------------------------------------------
 // 20261220 CL/MMR SST-1209 Created. The customer card adds or renames a customer status on the statuses as they are stored now.
 //                 grupper art 'DebInfo' keeps the status ids in box3 and their names in box4, tab-separated and in the same order.
+//                 Without that row nothing is created or written, and only the row that was read is updated (Codex round 3).
 
 if (!function_exists('debitorkortStatusPairs')) {
 	/**
 	 * The stored customer statuses as id => name, in their stored order, without blank placeholder ids.
 	 *
+	 * PHP stores a decimal id such as "1" as the integer key 1, and any other id (such as "01") as a string key.
+	 *
 	 * @param string|null $ids grupper.box3 (tab-separated ids)
 	 * @param string|null $names grupper.box4 (tab-separated names, same order)
-	 * @return array<string, string>
+	 * @return array<int|string, string>
 	 */
 	function debitorkortStatusPairs($ids, $names): array
 	{
@@ -52,50 +55,57 @@ if (!function_exists('debitorkortSaveStatusName')) {
 	/**
 	 * Adds a customer status, or renames one, on the statuses as they are stored when the card is saved.
 	 *
-	 * The stored row is read FOR UPDATE inside its own transaction, so two cards saved at the same time cannot write
-	 * over each other's change. An ordinary save never calls this, so a card opened before another card changed the
-	 * statuses leaves them alone. The names are escaped once, where they are written.
+	 * The company's DebInfo row (made when a customer card is opened) is read FOR UPDATE inside its own transaction,
+	 * so two cards adding at the same time queue on that row and get different ids. When the row is missing nothing
+	 * is created or written here: the card asks the user to open it again, and opening it makes the row. Only the
+	 * row that was read is updated. An ordinary save never calls this, so a card opened before another card changed
+	 * the statuses leaves them alone. The names are escaped once, where they are written.
+	 *
+	 * Adding a name that already exists is refused. A rename keeps the existing policy and is not checked for a
+	 * duplicate name.
 	 *
 	 * @param string $name The new status's name, or the new name of the renamed status
 	 * @param mixed $renameId The id of the status to rename; NULL or '' adds a status
-	 * @return string|null The added or renamed status's id; NULL when a status with that name already exists, or the status to rename does not
+	 * @return array{result: string, id: string|null} result 'added' or 'renamed' with the status id; 'duplicate'
+	 *         (an added name exists), 'unknown' (the status to rename does not exist), 'missing' (no DebInfo row) or
+	 *         'empty' (no name), each with id NULL
 	 */
-	function debitorkortSaveStatusName(string $name, $renameId): ?string
+	function debitorkortSaveStatusName(string $name, $renameId): array
 	{
 		$name = trim(str_replace(array(chr(9), "\r", "\n"), ' ', $name));
 		if ($name === '') {
-			return null;
+			return array('result' => 'empty', 'id' => null);
 		}
 		$rename = ($renameId === null || trim((string) $renameId) === '') ? null : trim((string) $renameId);
 		transaktion('begin');
-		$row = db_fetch_array(db_select("select box3, box4 from grupper where art = 'DebInfo' order by id limit 1 for update", __FILE__ . " linje " . __LINE__));
+		$row = db_fetch_array(db_select("select id, box3, box4 from grupper where art = 'DebInfo' order by id limit 1 for update", __FILE__ . " linje " . __LINE__));
 		if (!$row) {
-			db_modify("insert into grupper (beskrivelse, art) values ('Div DebitorInfo', 'DebInfo')", __FILE__ . " linje " . __LINE__);
-			$row = array('box3' => '', 'box4' => '');
+			transaktion('rollback');
+			return array('result' => 'missing', 'id' => null);
 		}
 		$pairs = debitorkortStatusPairs($row['box3'], $row['box4']);
 		if ($rename !== null) {
 			if (!array_key_exists($rename, $pairs)) {
 				transaktion('rollback');
-				return null;
+				return array('result' => 'unknown', 'id' => null);
 			}
 			$pairs[$rename] = $name;
-			$result = $rename;
+			$result = array('result' => 'renamed', 'id' => $rename);
 		} else {
 			if (in_array($name, $pairs, true)) {
 				transaktion('rollback');
-				return null;
+				return array('result' => 'duplicate', 'id' => null);
 			}
 			$x = 1;
 			while (array_key_exists((string) $x, $pairs)) {
 				$x++;
 			}
 			$pairs[(string) $x] = $name;
-			$result = (string) $x;
+			$result = array('result' => 'added', 'id' => (string) $x);
 		}
 		$box3 = implode(chr(9), array_map('strval', array_keys($pairs)));
 		$box4 = implode(chr(9), array_values($pairs));
-		$qtxt = "update grupper set box3 = '" . db_escape_string($box3) . "', box4 = '" . db_escape_string($box4) . "' where art = 'DebInfo'";
+		$qtxt = "update grupper set box3 = '" . db_escape_string($box3) . "', box4 = '" . db_escape_string($box4) . "' where id = " . (int) $row['id'];
 		db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 		transaktion('commit');
 		return $result;
