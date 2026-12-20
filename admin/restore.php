@@ -105,6 +105,7 @@
 // 20261218 CL/MMR ?db[]= (a db value that is not a string) is refused with 403 before it is used, without the PHP warning "Array to string conversion" (SST-1061).
 // 20261220 CL/MMR SST-1113 Review (Saul 19/12): the kept rows go to temp/restore_log/<db>, a folder only the restore writes to, in UTF-8 also from a LATIN9 connection, and under a .tmp name renamed .json when complete (restore_log_keep_file(), includes/restoreLogKept.php).
 // 20261220 CL/MMR SST-1098 Post/Redirect/Get: every POST is handled before anything of the page is sent and answered with 303 (restore_handle_post()). A message goes to the GET of the page once (restore_flash_take()), the confirmation after an upload to its GET with pending=1, which a reload shows again; a clean restore goes straight to the login page (restore_done_url()), and any other restore that ran (its error page, its failure, a popup window's script, the MySQL migration) is kept in the session for 30 minutes, without psql's output hidden in its HTML comment, and shown on restore.php?restore_result=<key> without the ledger's login (restore_show_result()). The reason typed in the admin panel comes back after a refusal from the session, not from the POST.
+//                 The MySQL migration no longer ends the request with die(): without the ledger's own backup it is refused before anything is done (restore_migration_backup(), text restore.migration_no_backup), and any later failure is thrown; restore_handle_migration() writes the database's message to the server log only and says on the page whether the ledger was changed (restore.migration_failed, or restore.migration_failed_replaced once its database was dropped). pending=1 is compared as the string '1'.
 @session_start();
 $s_id=session_id();
 ini_set('display_errors',0);
@@ -290,7 +291,7 @@ $restoreMsg = $restoreFlash['msg'];
 $restoreMsgOk = $restoreFlash['ok'];
 $restoreRan = false; // a restore that ran answered its POST with 303 (restore_handle_post())
 $restoreConfirm = NULL; // the pending upload whose confirmation is shown
-if (!$restoreLocked && !empty($_GET['pending'])) {
+if (!$restoreLocked && ifset($_GET, 'pending', '') === '1') {
 	// the GET after an upload (restore_handle_post()): the confirmation, also when the page is reloaded
 	$restoreConfirm = restore_pending_get($db);
 	if ($restoreConfirm) $restoreConfirm['reason_draft'] = $restoreFlash['reason'];
@@ -1168,14 +1169,38 @@ function restore_handle_migration() {
 	if (!preg_match('/^[A-Za-z0-9_]+$/', $mysqlDb) || $mysqlUser === '') {
 		return array(false, findtekst('6941|Udfyld MySQL-database (kun bogstaver, tal og _) og MySQL-bruger.', $sprog_id));
 	}
+	if (restore_migration_backup($db) === NULL) {
+		return array(false, findtekst('restore.migration_no_backup|Tag først en sikkerhedskopi af regnskabet. Intet er ændret.', $sprog_id));
+	}
 	$up = restore_prepare_upload($db);
 	if ($up['error'] !== '') return array(false, $up['error']);
 	if ($up['kind'] != 'mysql') return array(false, findtekst('6942|Filen er ikke en MySQL-sikkerhedskopi.', $sprog_id));
 	$detail = json_encode(array('mysql_db' => $mysqlDb, 'mysql_user' => $mysqlUser, 'file' => basename((string) $_FILES['uploadedfile']['name'])), JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
 	audit_log('setting.action', $detail, 'indstilling', $audit);
 	error_log("restore.php $audit $db $detail");
-	migrateMySQLToPostgreSQL($sqhost, $squser, $sqpass, $db, $sqhost, $mysqlUser, $mysqlPass, $mysqlDb, $up['file']);
+	$replaced = false; // set by the migration once the ledger's database has been dropped
+	try {
+		migrateMySQLToPostgreSQL($sqhost, $squser, $sqpass, $db, $sqhost, $mysqlUser, $mysqlPass, $mysqlDb, $up['file'], $replaced);
+	} catch (Throwable $e) {
+		// the database's own message goes to the server log only; the page says whether the ledger was changed (SST-1098)
+		error_log("restore.php $audit $db failed" . ($replaced ? " after the ledger's database was dropped" : ", nothing changed") . ": " . $e->getMessage());
+		if (!$replaced) {
+			return array(false, findtekst('restore.migration_failed|Flytningen fra MySQL mislykkedes. Intet er ændret.', $sprog_id));
+		}
+		print "<tr><td align='center' style='color:red; font-weight:bold; padding:8px'>" . restore_h(findtekst('restore.migration_failed_replaced|Flytningen fra MySQL mislykkedes, efter at regnskabet var slettet. Regnskabet er nu tomt. Kontakt Saldi.', $sprog_id)) . "</td></tr>";
+	}
 	return array(true, '');
+}
+
+/**
+ * The ledger's own backup the MySQL migration requires before it replaces the ledger (temp/backup/<db>/<db>*.sdat).
+ *
+ * @param string $db the ledger's database
+ * @return string|null the first backup file, or NULL when there is none
+ */
+function restore_migration_backup($db) {
+	$files = glob("../temp/backup/$db/$db" . '*.sdat');
+	return $files ? $files[0] : NULL;
 }
 
 /**
@@ -1581,19 +1606,17 @@ function findDumpInFirstThreeLines($handle) {
 function migrateMySQLToPostgreSQL(
     $pgHost, $pgUser, $pgPass, $pgDb,
     $mysqlHost, $mysqlUser, $mysqlPass, $mysqlDb,
-    $backupfil
+    $backupfil, &$replaced = false
 ) {
+    $replaced = false; // true once the ledger's database is dropped (restore_handle_migration() tells the user)
     /* Check backup file */
-    $backUpDir = "../temp/backup/$pgDb/";
-    foreach (glob($backUpDir . $pgDb . '*.sdat') as $file) break;
-
-    if (!isset($file)) {
-        die("DEBUG: No backup found for database $pgDb");
+    if (restore_migration_backup($pgDb) === NULL) {
+        throw new RuntimeException("No backup found for database $pgDb");
     }
 
     /* Ensure MySQL database exists */
     $conn = mysqli_connect($mysqlHost, $mysqlUser, $mysqlPass);
-    if (!$conn) die("MySQL connect failed: " . mysqli_connect_error());
+    if (!$conn) throw new RuntimeException("MySQL connect failed: " . mysqli_connect_error());
 
     $res = mysqli_query($conn, "SHOW DATABASES LIKE '$mysqlDb'");
     if (mysqli_num_rows($res) == 0) {
@@ -1613,30 +1636,31 @@ function migrateMySQLToPostgreSQL(
         $ret
     );
     putenv("MYSQL_PWD");
-    if ($ret !== 0) die("DEBUG: MySQL import failed");
+    if ($ret !== 0) throw new RuntimeException("MySQL import failed");
 
     /* Recreate PostgreSQL database */
     $pgConn1 = pg_connect("host=$pgHost user=$pgUser password=$pgPass");
-    if (!$pgConn1) die(pg_last_error());
+    if (!$pgConn1) throw new RuntimeException("PostgreSQL connect failed");
 
     pg_query($pgConn1, "
         SELECT pg_terminate_backend(pid)
         FROM pg_stat_activity
         WHERE datname = '$pgDb' AND pid <> pg_backend_pid()
     ");
+    $replaced = true; // from here on the ledger's data may be gone
     pg_query($pgConn1, "DROP DATABASE IF EXISTS \"$pgDb\"");
     pg_query($pgConn1, "CREATE DATABASE \"$pgDb\"");
     pg_close($pgConn1);
 
     /* Connect to PostgreSQL and MySQL */
     $pgConn = pg_connect("host=$pgHost dbname=$pgDb user=$pgUser password=$pgPass");
-    if (!$pgConn) die(pg_last_error());
+    if (!$pgConn) throw new RuntimeException("PostgreSQL connect to $pgDb failed");
 
     $mysqlConn = new mysqli($mysqlHost, $mysqlUser, $mysqlPass, $mysqlDb);
-    if ($mysqlConn->connect_error) die($mysqlConn->connect_error);
+    if ($mysqlConn->connect_error) throw new RuntimeException($mysqlConn->connect_error);
 
     $tablesResult = $mysqlConn->query("SHOW TABLES");
-    if (!$tablesResult) die($mysqlConn->error);
+    if (!$tablesResult) throw new RuntimeException($mysqlConn->error);
 
     pg_query($pgConn, "BEGIN");
 
@@ -1732,8 +1756,7 @@ function migrateMySQLToPostgreSQL(
 						$ct = str_replace('COLLATE=latin1_swedish_ci','',$ct);
 
             if (!pg_query($pgConn, $ct)) {
-                pg_query($pgConn, "ROLLBACK");
-                die("PG ERROR:\n" . pg_last_error($pgConn) . "\n\n$ct");
+                throw new RuntimeException("PG ERROR:\n" . pg_last_error($pgConn) . "\n\n$ct"); // rolled back below
             }
 
             $createdTables[$tableName] = true;
@@ -1752,8 +1775,7 @@ function migrateMySQLToPostgreSQL(
                        implode(',', $ph) . ')';
 
                 if (!pg_query_params($pgConn, $sql, $vals)) {
-                    pg_query($pgConn, "ROLLBACK");
-                    die("INSERT ERROR: " . pg_last_error($pgConn));
+                    throw new RuntimeException("INSERT ERROR: " . pg_last_error($pgConn)); // rolled back below
                 }
             }
         }
@@ -1778,7 +1800,9 @@ function migrateMySQLToPostgreSQL(
 
     } catch (Throwable $e) {
         pg_query($pgConn, "ROLLBACK");
-        die("EXCEPTION: " . $e->getMessage());
+        $mysqlConn->close();
+        pg_close($pgConn);
+        throw $e; // restore_handle_migration() logs it and tells the user (SST-1098)
     }
 
     /* Cleanup */

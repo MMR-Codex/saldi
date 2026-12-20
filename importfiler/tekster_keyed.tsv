@@ -10014,6 +10014,9 @@ restore.locked_text	Regnskabet indeholder bogføring (posteringer, ordrer eller 
 restore.locked_title	Regnskabet kan ikke overskrives	The ledger cannot be overwritten	Regnskapet kan ikke overskrives
 restore.log_kept	Regnskabets aktivitetslog bevares: linjer skrevet efter sikkerhedskopien lægges tilbage efter gendannelsen.	The ledger's activity log is kept: entries written after the backup are put back after the restore.	Regnskapets aktivitetslogg bevares: linjer skrevet etter sikkerhetskopien legges tilbake etter gjenopprettingen.
 restore.login_again	Log ind igen	Log in again	Logg inn igjen
+restore.migration_failed	Flytningen fra MySQL mislykkedes. Intet er ændret.	The move from MySQL failed. Nothing has been changed.	Flyttingen fra MySQL mislyktes. Ingenting er endret.
+restore.migration_failed_replaced	Flytningen fra MySQL mislykkedes, efter at regnskabet var slettet. Regnskabet er nu tomt. Kontakt Saldi.	The move from MySQL failed after the ledger had been deleted. The ledger is now empty. Contact Saldi.	Flyttingen fra MySQL mislyktes etter at regnskapet var slettet. Regnskapet er nå tomt. Kontakt Saldi.
+restore.migration_no_backup	Tag først en sikkerhedskopi af regnskabet. Intet er ændret.	Take a backup of the ledger first. Nothing has been changed.	Ta først en sikkerhetskopi av regnskapet. Ingenting er endret.
 restore.reason_label	Begrundelse (skrives i regnskabets aktivitetslog)	Reason (written in the ledger's activity log)	Begrunnelse (skrives i regnskapets aktivitetslogg)
 restore.reason_required	Skriv en begrundelse for gendannelsen (mindst 10 tegn).	Write a reason for the restore (at least 10 characters).	Skriv en begrunnelse for gjenopprettingen (minst 10 tegn).
 restore.restored_unchecked	Regnskabet er gendannet, men indlæsningen kunne ikke kontrolleres helt	The ledger has been restored, but the load could not be checked completely	Regnskapet er gjenopprettet, men innlesingen kunne ikke kontrolleres helt

@@ -20,7 +20,7 @@ use PHPUnit\Framework\TestCase;
  *
  * History:
  * 20261105 CL/LH Created.
- * 20261220 CL/MMR SST-1098 restore_done_redirect() takes its address from restore_done_url(), lifted with it; restore_result_strip_hidden().
+ * 20261220 CL/MMR SST-1098 restore_done_redirect() takes its address from restore_done_url(), lifted with it; restore_result_strip_hidden(); migrateMySQLToPostgreSQL() throws instead of die().
  */
 final class RestoreDoneRedirectTest extends TestCase
 {
@@ -182,5 +182,52 @@ final class RestoreDoneRedirectTest extends TestCase
         $this->assertSame(" \n" . $shown, restore_result_strip_hidden($hidden . "--> \n" . $shown), 'the comment and what is in it are left out');
         $this->assertSame($hidden, restore_result_strip_hidden($hidden), 'a comment that is not closed is kept as it is');
         $this->assertSame($shown, restore_result_strip_hidden($shown), 'a page without the comment is unchanged');
+    }
+    /**
+     * SST-1098: the MySQL migration no longer ends the request with die(); a failure is thrown, and $replaced says whether
+     * the ledger's database had been dropped, so restore_handle_migration() can answer with 303 and the right message.
+     */
+    public function test_a_migration_that_fails_before_the_ledger_is_dropped_throws_and_leaves_it_untouched(): void
+    {
+        foreach (['restore_migration_backup', 'migrateMySQLToPostgreSQL'] as $name) {
+            if (!function_exists($name)) {
+                eval(self::functionSource($name));
+            }
+        }
+        $root = sys_get_temp_dir() . '/sst1098_' . bin2hex(random_bytes(8));
+        $db = 'sst1098_nodb_' . bin2hex(random_bytes(4));
+        mkdir("$root/admin", 0700, true);
+        $cwd = getcwd();
+        chdir("$root/admin"); // the function looks for ../temp/backup/<db>/<db>*.sdat, as from admin/
+        try {
+            $replaced = null;
+            try {
+                migrateMySQLToPostgreSQL('/nonexistent', 'nobody', '', $db, '127.0.0.1', 'sst1098_nobody', bin2hex(random_bytes(8)), 'sst1098', '/nonexistent.sql', $replaced);
+                $this->fail('no backup: the migration must not go on');
+            } catch (RuntimeException $e) {
+                $this->assertStringContainsString('No backup found', $e->getMessage());
+            }
+            $this->assertFalse($replaced, 'nothing was dropped without a backup');
+
+            mkdir("../temp/backup/$db", 0700, true);
+            touch("../temp/backup/$db/{$db}_20261220.sdat");
+            $replaced = null;
+            try {
+                // no MySQL server or no mysqli: the first MySQL step fails, before PostgreSQL is touched
+                migrateMySQLToPostgreSQL('/nonexistent', 'nobody', '', $db, '127.0.0.1', 'sst1098_nobody', bin2hex(random_bytes(8)), 'sst1098', '/nonexistent.sql', $replaced);
+                $this->fail('the migration must fail without a MySQL server');
+            } catch (Throwable $e) {
+                $this->assertNotInstanceOf(PHPUnit\Framework\AssertionFailedError::class, $e, $e->getMessage());
+            }
+            $this->assertFalse($replaced, 'a failure before DROP DATABASE leaves $replaced false');
+        } finally {
+            chdir($cwd);
+            @unlink("$root/temp/backup/$db/{$db}_20261220.sdat");
+            @rmdir("$root/temp/backup/$db");
+            @rmdir("$root/temp/backup");
+            @rmdir("$root/temp");
+            @rmdir("$root/admin");
+            @rmdir($root);
+        }
     }
 }

@@ -14,7 +14,9 @@
 //    also after a reload; a confirmation refused for the missing checkbox comes
 //    back there with its message and the reason typed in the admin panel. The
 //    GET without pending=1 shows the upload form, as before.
-// 3. The result a restore that ran left in the session is shown on
+// 3. The MySQL migration answers with 303 too: without the ledger's own backup it is
+//    refused with a message on the GET (it ended in die() before), as is a wrong password.
+// 4. The result a restore that ran left in the session is shown on
 //    restore.php?restore_result=<key> without a login (the restore logged the
 //    ledger out), again on a reload; an unknown or expired key gets 303.
 //
@@ -195,6 +197,10 @@ final class RestorePostRedirectGetTest extends CharacterizationTestCase
         $this->assertStringNotContainsString('restore-confirm', $plain['html'], 'the page without pending=1 shows the upload form, as before');
         $this->assertStringContainsString('NAME="uploadedfile"', $plain['html']);
 
+        foreach (['0', '2', 'no'] as $other) {
+            $this->assertStringNotContainsString('restore-confirm', $this->page($this->dbQuery('&pending=' . $other))['html'], "pending=$other is not the GET after an upload");
+        }
+
         $confirm = $this->page($this->dbQuery('&pending=1'));
         $this->assertSame(200, $confirm['status']);
         $this->assertStringContainsString('restore-confirm', $confirm['html'], 'the GET after an upload shows the confirmation');
@@ -252,5 +258,33 @@ final class RestorePostRedirectGetTest extends CharacterizationTestCase
         $this->assertSame(303, $unknown['status'], 'an unknown key goes back to the page');
         $bad = $this->page('restore_result[]=x');
         $this->assertSame(303, $bad['status'], 'a key that is not a string too, without a warning');
+    }
+    public function test_a_migration_without_the_ledgers_backup_is_refused_with_303_and_nothing_changes(): void
+    {
+        $csrf = $this->csrf();
+        $this->assertDirectoryDoesNotExist(dirname(__DIR__, 3) . '/temp/backup/' . CharacterizationEnv::testDb(), 'the class tenant has no backup');
+        $body = http_build_query([
+            'migrate' => '1', 'csrf_token' => $csrf, 'confirm_restore' => '1', 'password' => TestCredentials::password('restore_prg'),
+            'mysql_db' => 'sst1098', 'mysql_user' => 'sst1098', 'mysql_pass' => 'x',
+        ]);
+        $post = $this->page($this->dbQuery(), $body);
+        $this->assertSame(303, $post['status'], 'the migration POST is answered with a redirect, not a page that ends in die()');
+        $this->assertStringNotContainsString('DEBUG', $post['html']);
+
+        $get = $this->page($this->dbQuery());
+        $this->assertStringContainsString('Tag først en sikkerhedskopi af regnskabet. Intet er ændret.', $get['html']);
+        $reload = $this->page($this->dbQuery());
+        $this->assertStringNotContainsString('Tag først en sikkerhedskopi af regnskabet. Intet er ændret.', $reload['html'], 'a reload does nothing again');
+
+        $master = CharacterizationEnv::connect(CharacterizationEnv::masterDb());
+        try {
+            $this->assertNotNull(CharacterizationEnv::one($master, 'SELECT 1 AS x FROM pg_database WHERE datname = $1', [CharacterizationEnv::testDb()]), 'the ledger is untouched');
+        } finally {
+            pg_close($master);
+        }
+
+        $wrong = $this->page($this->dbQuery(), http_build_query(['migrate' => '1', 'csrf_token' => $csrf, 'confirm_restore' => '1', 'password' => 'wrong', 'mysql_db' => 'sst1098', 'mysql_user' => 'sst1098']));
+        $this->assertSame(303, $wrong['status']);
+        $this->assertStringContainsString('Forkert adgangskode - intet er ændret.', $this->page($this->dbQuery())['html']);
     }
 }
