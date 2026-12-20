@@ -11,6 +11,7 @@
 // History:
 // 20261220 CL/MMR SST-1168 Created.
 // 20261220 CL/MMR SST-1168 Codex r3: a move that adds a row to the warehouse while the repair waits for its lock keeps its stock, and the item card counts the move once.
+// 20261220 CL/MMR SST-1168 Codex r4: also when the move commits after the repair has read the rows and before it reads the batches.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -77,8 +78,8 @@ final class LagerstatusRepairOneRowTest extends CharacterizationTestCase
      * for that user's lock on warehouse 2's row; the move commits a new row the waiting statement did not see. Before, the
      * repair then set 0 on every other row of the warehouse, the new one too: warehouse 2 held 2 where the batches had 4.
      */
-    #[\PHPUnit\Framework\Attributes\DataProvider('repairLinks')]
-    public function test_a_row_a_move_adds_while_the_repair_waits_keeps_its_stock(string $query): void
+    #[\PHPUnit\Framework\Attributes\DataProvider('repairTimings')]
+    public function test_a_row_a_move_adds_while_the_repair_waits_keeps_its_stock(string $query, bool $late): void
     {
         foreach ([1, 2] as $kodenr) {
             if (self::one("SELECT id FROM grupper WHERE art = 'LG' AND kodenr = $1", [$kodenr]) === null) {
@@ -124,6 +125,27 @@ final class LagerstatusRepairOneRowTest extends CharacterizationTestCase
                 usleep(20000);
             } while (microtime(true) < $deadline);
             $this->assertGreaterThan(0, (int)$waiting['n'], 'the repair waits within 30 s');
+            if ($late) {
+                // Codex r4: the move commits after the repair has read warehouse 2's rows and before its batch balance.
+                // A third connection holds batch_kob, the other user lets the repair read the rows, and the move is made
+                // while the repair waits for batch_kob.
+                $barrier = CharacterizationEnv::connect(CharacterizationEnv::testDb());
+                CharacterizationEnv::rows($barrier, 'BEGIN');
+                CharacterizationEnv::rows($barrier, 'LOCK TABLE batch_kob IN ACCESS EXCLUSIVE MODE');
+                CharacterizationEnv::rows($other, 'COMMIT');
+                $deadline = microtime(true) + 30;
+                do {
+                    $waiting = self::one("SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0 AND query ILIKE '%batch_kob%'");
+                    if ((int)$waiting['n'] > 0) {
+                        break;
+                    }
+                    $this->assertTrue(proc_get_status($proc)['running'], 'the repair waits for the batches');
+                    usleep(20000);
+                } while (microtime(true) < $deadline);
+                $this->assertGreaterThan(0, (int)$waiting['n'], 'the repair reads the batches after the rows');
+                pg_close($other);
+                $other = $barrier;
+            }
             // the other user moves 2 from warehouse 1 onto a new row of warehouse 2, batches too
             CharacterizationEnv::rows($other, 'UPDATE lagerstatus SET beholdning = beholdning - 2 WHERE vare_id = $1 AND lager = 1', [$this->itemId]);
             CharacterizationEnv::rows($other, 'INSERT INTO lagerstatus (vare_id, variant_id, lager, beholdning) VALUES ($1, 0, 2, 2)', [$this->itemId]);
@@ -147,9 +169,14 @@ final class LagerstatusRepairOneRowTest extends CharacterizationTestCase
         self::assertSame(6.0, (float)self::one('SELECT beholdning FROM varer WHERE id = $1', [$this->itemId])['beholdning'], 'the item card counts the move once');
     }
 
-    /** @return array<string, array{string}> */
-    public static function repairLinks(): array
+    /** @return array<string, array{string, bool}> the repair link, and whether the move commits after the rows are read */
+    public static function repairTimings(): array
     {
-        return ['the item\'s link (opdater)' => ['opdater={id}'], 'Ret skæve lagertal (ret_behold=2)' => ['ret_behold=2']];
+        return [
+            'the item\'s link (opdater), move while it waits for the rows' => ['opdater={id}', false],
+            'Ret skæve lagertal (ret_behold=2), move while it waits for the rows' => ['ret_behold=2', false],
+            'the item\'s link (opdater), move between the rows and the batches' => ['opdater={id}', true],
+            'Ret skæve lagertal (ret_behold=2), move between the rows and the batches' => ['ret_behold=2', true],
+        ];
     }
 }
