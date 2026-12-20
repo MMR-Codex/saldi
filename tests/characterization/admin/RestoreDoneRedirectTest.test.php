@@ -20,6 +20,7 @@ use PHPUnit\Framework\TestCase;
  *
  * History:
  * 20261105 CL/LH Created.
+ * 20261220 CL/MMR SST-1098 restore_done_redirect() takes its address from restore_done_url(), lifted with it.
  */
 final class RestoreDoneRedirectTest extends TestCase
 {
@@ -32,6 +33,9 @@ final class RestoreDoneRedirectTest extends TestCase
     private static function redirect(string $regnskab, string $backupdate, bool $popup): string
     {
         require_once __DIR__ . '/../../../includes/stdFunc/jsString.php';
+        if (!function_exists('restore_done_url')) {
+            eval(self::functionSource('restore_done_url')); // restore_done_redirect() builds its address with it (SST-1098)
+        }
         if (!function_exists('restore_done_redirect')) {
             eval(self::functionSource('restore_done_redirect'));
         }
