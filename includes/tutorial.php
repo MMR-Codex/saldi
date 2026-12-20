@@ -5,14 +5,23 @@
 // 20261002 CL/LOE SST-852 Scroll each step's target into view and keep the tooltip inside the viewport
 // 20261107 CL/ASR "Ro på": no auto-start and no seen rows; a ring instead of the dark overlay; Esc, ×, Færdig or a press outside the card ends the tour; window.SaldiTour for the help panel; one delegated click listener for the Hjælp cell, which opens the help panel in the shell and starts the tour in place elsewhere (never a reload).
 // 20261107 CL/ASR Review: the ring and the card sit above the page's own layers (the kassekladde's account list is fixed at z-index 99999), and a tour gives focus back to a lookup field through focusAccountQuietly(), so its account list does not open by itself.
+// 20261220 CL/MMR SST-1062 Review (PR #1417): tutorial_utf8() reads a LATIN9 installation's texts as Windows-1252, as findtekst() stores them, so – € Š show in the tour instead of control characters; it converts on the database encoding, so a text whose bytes are also valid UTF-8 (ÅŠ) is converted too.
 ob_start();
 
 if (!function_exists('tutorial_utf8')) {
-    /** A text in the database encoding (findtekst()) as UTF-8, so json_encode() never fails on a Latin-1 tenant. */
+    /**
+     * A text in the database encoding (findtekst()) as UTF-8, so json_encode() never fails on a LATIN9 tenant.
+     *
+     * A LATIN9 installation's texts are Windows-1252 (findtekst() stores them so, and the browser posts so), as
+     * findtekst_utf8() reads them. They are converted whenever the database is not UTF8, also when the bytes happen to be
+     * valid UTF-8 (ÅŠ is C5 8A). Without $db_encode the old guess stays: only text that is not valid UTF-8 is converted.
+     */
     function tutorial_utf8($s)
     {
+        global $db_encode;
         $s = (string) $s;
-        return mb_check_encoding($s, 'UTF-8') ? $s : mb_convert_encoding($s, 'UTF-8', 'ISO-8859-1');
+        $latin = isset($db_encode) ? $db_encode != 'UTF8' : !mb_check_encoding($s, 'UTF-8');
+        return $latin ? mb_convert_encoding($s, 'UTF-8', 'Windows-1252') : $s;
     }
 }
 

@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- index/mainIncludes/topbar.php --- ver 5.1.1 --- 2026.11.14 ---
+// ---- index/mainIncludes/topbar.php --- ver 5.1.1 --- 2026.12.20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -55,6 +55,7 @@
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261114 CL/ASR No "+ Ny chat": closing the chat ends its conversation and Hjælp opens a new one, and Hjælp says "Fortsæt samtalen" (9502) while one is minimised.
 // 20261114 CL/ASR The PoS shortcut says Kassesystem (5606) next to its icon, as Hjælp does, so customers can find it (support's wish).
+// 20261220 CL/MMR SST-1062 Review (PR #1417): topbar_utf8() reads a LATIN9 installation's texts as Windows-1252, as findtekst() stores them, so – € Š in the help panel are not control characters.
 /**
  * Sessions in the master `online` table that belong to the caller's company and
  * were active within the last hour. Must run BEFORE includes/online.php switches
@@ -89,14 +90,15 @@ function topbar_online_rows(string $sessionId): array
 }
 
 /**
- * Company databases may still be ISO-8859-1; the shell is a UTF-8 document.
+ * Company databases may still be LATIN9, whose texts are Windows-1252 (as findtekst() stores them and the browser posts
+ * them); the shell is a UTF-8 document.
  */
 function topbar_utf8(?string $s): string
 {
 	global $db_encode;
 	$s = (string) $s;
 	if (isset($db_encode) && $db_encode != 'UTF8' && $s !== '') {
-		$s = mb_convert_encoding($s, 'UTF-8', 'ISO-8859-1');
+		$s = mb_convert_encoding($s, 'UTF-8', 'Windows-1252');
 	}
 	return $s;
 }

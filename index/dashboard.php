@@ -5,7 +5,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- index/dashboard.php --- ver 5.1.1 --- 2026.11.13 ---
+// ---- index/dashboard.php --- ver 5.1.1 --- 2026.12.20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -80,6 +80,7 @@
 //                 Rediger oversigt lists Momsangivelse only when the VAT figure is shown (VAT registered and a usable VAT report range), not for every VAT registered company.
 //                 css v11, js v11.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261220 CL/MMR SST-1062 Review (PR #1417): the labels' UTF-8 ($u8) reads a LATIN9 installation's texts as Windows-1252, as findtekst() stores them, so «Forfalden 1–15 dage» keeps its dash.
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -250,7 +251,7 @@ $tx = function ($t) use ($sprog_id) {
 	return findtekst($t, $sprog_id);
 };
 $u8 = function ($s) use ($charset) {
-	return $charset === 'UTF-8' ? (string) $s : mb_convert_encoding((string) $s, 'UTF-8', 'ISO-8859-1');
+	return $charset === 'UTF-8' ? (string) $s : mb_convert_encoding((string) $s, 'UTF-8', 'Windows-1252');
 };
 // Numbers follow the user's language: 1.234,5 in Danish and Norwegian, 1,234.5 in English.
 $GLOBALS['dashDec'] = ((int) $sprog_id === 2) ? '.' : ',';
