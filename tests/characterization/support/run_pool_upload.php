@@ -8,12 +8,14 @@
 //       3 = the pool folder (created when missing)
 //       4 = what the extraction answers, as JSON: {"vendor": ..., "invoice_date": ...}; "off" for AI scan off
 //       5 = optional "form": the page's form upload, which documents.php sends without renaming (renameFromInvoice false)
+//       6 = optional: a file whose bytes are uploaded, instead of a fresh synthetic PDF (to upload the same content twice)
 // Prints one JSON line on stdout:
 //   result - what poolUploadIngest() returned
 //   row    - the pool_files row it registered (filename, subject), or null
 // History:
 // 20261217 CL/SS Created for PoolUploadKeepsFilenameTest (SST-854).
 // 20261217 CL/SS An optional fifth argument "form" runs the page's form upload, which does not rename.
+// 20261220 CL/MMR An optional sixth argument names the file to upload, so a test can send the same content twice.
 
 if ($argc < 5) {
     fwrite(STDERR, "usage: php run_pool_upload.php <tenant db> <file name> <pool dir> <extraction json|off>\n");
@@ -51,7 +53,11 @@ $invoiceExtractionApiDependencies = array(
 );
 
 $source = sys_get_temp_dir() . '/chartest_pool_' . bin2hex(random_bytes(8)) . '.pdf';
-file_put_contents($source, "%PDF-1.4\n% chartest " . bin2hex(random_bytes(16)) . "\n%%EOF\n");
+if (($argv[6] ?? '') !== '') {
+    copy($argv[6], $source);
+} else {
+    file_put_contents($source, "%PDF-1.4\n% chartest " . bin2hex(random_bytes(16)) . "\n%%EOF\n");
+}
 $result = poolUploadIngest($source, $chartestName, $chartestPoolDir, $chartestAnswer !== 'off', !$chartestForm);
 unlink($source);
 $row = null;
