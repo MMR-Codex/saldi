@@ -56,6 +56,7 @@
 // 20261114 CL/ASR No "+ Ny chat": closing the chat ends its conversation and Hjælp opens a new one, and Hjælp says "Fortsæt samtalen" (9502) while one is minimised.
 // 20261114 CL/ASR The PoS shortcut says Kassesystem (5606) next to its icon, as Hjælp does, so customers can find it (support's wish).
 // 20261220 CL/MMR SST-1062 Review (PR #1417): topbar_utf8() reads a LATIN9 installation's texts as Windows-1252, as findtekst() stores them, so – € Š in the help panel are not control characters.
+//                 The greeting, search and help panel texts (data-txt) are ASCII JSON (\u escapes), so they read the same whichever charset the browser picks for the page (a LATIN9 page says ISO-8859-1, read as Windows-1252).
 /**
  * Sessions in the master `online` table that belong to the caller's company and
  * were active within the last hour. Must run BEFORE includes/online.php switches
@@ -394,7 +395,7 @@ function topbar_render(array $ctx, int $sprogId): void
 		'forenoon' => topbar_utf8(findtekst('6458|God formiddag', $sprogId)), 'afternoon' => topbar_utf8(findtekst('6459|God eftermiddag', $sprogId)),
 		'evening' => topbar_utf8(findtekst('6460|God aften', $sprogId)), 'now' => topbar_utf8(findtekst('6461|opdateret for et øjeblik siden', $sprogId)),
 		'min' => topbar_utf8(findtekst('6462|opdateret for %s min. siden', $sprogId)),
-	), JSON_UNESCAPED_UNICODE)) ?>" hidden><b id="topbar-hello-greet"></b><span class="topbar-hello-line"><i class="topbar-hello-dot" aria-hidden="true"></i><span id="topbar-hello-date"></span> · <span id="topbar-hello-upd"></span></span></div>
+	))) ?>" hidden><b id="topbar-hello-greet"></b><span class="topbar-hello-line"><i class="topbar-hello-dot" aria-hidden="true"></i><span id="topbar-hello-date"></span> · <span id="topbar-hello-upd"></span></span></div>
     <nav class="topbar-crumb" id="topbar-crumb" aria-label="<?= $t('6015|Du er her') ?>" data-company="<?= topbar_h($ctx['company']) ?>" hidden></nav>
     <a class="topbar-gear" id="topbar-gear" href="#" title="<?= $t('6392|Indstillinger for denne side') ?>" aria-label="<?= $t('6392|Indstillinger for denne side') ?>" data-map="<?= topbar_h(json_encode(topbar_utf8_deep(function_exists('settings_context_links') ? settings_context_links((int) $ctx['langId']) : array()))) ?>" hidden><i class='bx bx-cog' aria-hidden="true"></i></a>
     <span class="topbar-spacer"></span>
@@ -403,7 +404,7 @@ function topbar_render(array $ctx, int $sprogId): void
     <div class="topbar-search" id="topbar-search" data-txt="<?= topbar_h(json_encode(array(
 		'recent' => topbar_utf8(findtekst('6445|Senest besøgt', $sprogId)), 'pages' => topbar_utf8(findtekst('6446|Sider', $sprogId)),
 		'settings' => topbar_utf8(findtekst('122|Indstillinger', $sprogId)), 'none' => topbar_utf8(findtekst('6451|Ingen resultater', $sprogId)),
-	), JSON_UNESCAPED_UNICODE)) ?>">
+	))) ?>">
       <button type="button" class="topbar-icbtn" id="topbar-search-btn" title="<?= $t('6443|Søg i Saldi') ?> (Ctrl+K)" aria-label="<?= $t('6443|Søg i Saldi') ?>" aria-expanded="false" aria-controls="topbar-search-res" onclick="topbarSearchToggle(event)"><i class='bx bx-search'></i></button>
       <input type="search" class="topbar-search-in" id="topbar-search-in" placeholder="<?= $t('6444|Søg efter sider, kunder, bilag, varer …') ?>" aria-label="<?= $t('6443|Søg i Saldi') ?>" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="topbar-search-res" aria-autocomplete="list" tabindex="-1">
       <div class="topbar-pop topbar-search-res" id="topbar-search-res" role="listbox" aria-label="<?= $t('6443|Søg i Saldi') ?>"></div>
@@ -655,5 +656,5 @@ function topbar_help_host(array $ctx, int $sprogId): void
 		. ' data-records="' . (!empty($ctx['helpRecords']) ? '1' : '0') . '"'
 		. ' data-signal="0"'   // the "har noget til dig" state stays off in phase 1
 		. ' data-version="1"'
-		. ' data-txt="' . topbar_h((string) json_encode($txt, JSON_UNESCAPED_UNICODE)) . '"></aside>' . "\n";
+		. ' data-txt="' . topbar_h((string) json_encode($txt)) . '"></aside>' . "\n";
 }
