@@ -1111,8 +1111,9 @@ if (perm_tables_ready() && !db_fetch_array(db_select($qtxt, __FILE__ . " linje "
 // some installations skipped steps of opdat_4.0.php, so they lack columns the application uses (the error reports of 9-20 Dec:
 // pool_files.archived, brugere.language_id, ordrer.shop_id), and pool_files' unique index on filename. tenant_column_repair() adds
 // what the company's tables lack, in the company's own database only. A failed or blocked statement is logged and left to the
-// next login instead of stopping this one.
-if (isset($db) && is_string($db) && $db !== '' && (!isset($sqdb) || $db !== $sqdb)) {
+// next login instead of stopping this one. Only in a real login, where the page's global $db names the company and not the
+// master database $sqdb (tests/includes/rentalPaymentColumnsMigration.test.php runs the end of this file without them).
+if (isset($GLOBALS['db'], $GLOBALS['sqdb']) && is_string($GLOBALS['db']) && $GLOBALS['db'] !== '' && $GLOBALS['db'] !== $GLOBALS['sqdb']) {
 	include_once(__DIR__ . '/structure/tenantColumnRepair.php');
 	tenant_column_repair();
 }
