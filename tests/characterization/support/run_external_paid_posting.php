@@ -12,8 +12,11 @@
 //       as the REST endpoint runs) or "remoteBooking" (one level down, as the normal pages run)
 //   4 = temp/<db>/ before posting: "present" (empty folder), "readonly" (hmlog.log and bfweb.log exist,
 //       read-only), "hmlog-readonly" or "bfweb-readonly" (only that log read-only, the other writable),
-//       "dir-readonly" (both logs exist and are writable, the folder itself is read-only).
-//       Every log the runner puts there starts with the line "seed".
+//       "dir-readonly" (both logs exist and are writable, the folder itself is read-only),
+//       "log-folders" (a folder stands where hmlog.log and bfweb.log should be, so neither can be opened).
+//       Every log file the runner puts there starts with the line "seed".
+//       Root ignores file modes (CI runs PHPUnit as root), so for root a read-only log is replaced by a
+//       folder in its place: fopen() fails on a folder for every user, as a read-only file does for others.
 //
 // The runner owns temp/<db>/: it refuses to run (exit 3, nothing changed) when the folder already exists,
 // creates it, and removes it with everything in it afterwards, also when the posting stops on a fatal error.
@@ -25,9 +28,10 @@
 // History:
 // 20261217 CL/MMR SST-1091 Created.
 // 20261218 CL/MMR SST-1091 Owns temp/<db>/ (refuses an existing one); one log read-only, and a read-only folder.
+// 20261220 CL/MMR SST-1091 A folder in the log's place ("log-folders", and for root instead of a read-only file).
 
 if ($argc < 5) {
-    fwrite(STDERR, "usage: php run_external_paid_posting.php <ordre_id> <tenant_db> <rest|remoteBooking> <present|readonly|hmlog-readonly|bfweb-readonly|dir-readonly>\n");
+    fwrite(STDERR, "usage: php run_external_paid_posting.php <ordre_id> <tenant_db> <rest|remoteBooking> <present|readonly|hmlog-readonly|bfweb-readonly|dir-readonly|log-folders>\n");
     exit(2);
 }
 $ordreId = (int)$argv[1];
@@ -52,6 +56,7 @@ $logModes = [
     'hmlog-readonly' => ['hmlog.log' => 0400, 'bfweb.log' => 0600],
     'bfweb-readonly' => ['hmlog.log' => 0600, 'bfweb.log' => 0400],
     'dir-readonly' => ['hmlog.log' => 0600, 'bfweb.log' => 0600],
+    'log-folders' => ['hmlog.log' => 'folder', 'bfweb.log' => 'folder'],
 ];
 if (!isset($logModes[$tempMode])) {
     fwrite(STDERR, "run_external_paid_posting.php: unknown temp mode $tempMode\n");
@@ -81,7 +86,14 @@ $removeTempDir = static function () use ($tempDir): void {
 };
 // Also after a fatal error in the posting, so the next run starts without the folder.
 register_shutdown_function($removeTempDir);
+// Root may write a read-only file, so for root an unopenable log is a folder in its place.
+$asRoot = function_exists('posix_geteuid') && posix_geteuid() === 0;
 foreach ($logModes[$tempMode] as $logName => $mode) {
+    if ($mode === 'folder' || ($asRoot && $mode === 0400)) {
+        $logModes[$tempMode][$logName] = 'folder';
+        mkdir("$tempDir/$logName", 0700); // writable, so the posting gets as far as fopen(), as root does
+        continue;
+    }
     file_put_contents("$tempDir/$logName", $seed);
     chmod("$tempDir/$logName", $mode);
 }
@@ -111,9 +123,16 @@ $out['ledgerRows'] = (int)$row['n'];
 foreach (['hmlog' => 'hmlog.log', 'bfweb' => 'bfweb.log'] as $key => $logName) {
     $content = is_file("$tempDir/$logName") ? (string)file_get_contents("$tempDir/$logName") : '';
     $seeded = isset($logModes[$tempMode][$logName]);
+    if ($seeded && $logModes[$tempMode][$logName] === 'folder') {
+        // Nothing can be appended to a folder; it must still be an empty folder afterwards.
+        $out[$key] = false;
+        $out[$key . 'SeedKept'] = is_dir("$tempDir/$logName") && count(scandir("$tempDir/$logName")) === 2;
+        continue;
+    }
     $out[$key] = strlen($content) > ($seeded ? strlen($seed) : 0);
     $out[$key . 'SeedKept'] = !$seeded || str_starts_with($content, $seed);
 }
+$out['asRoot'] = $asRoot;
 $out['strayTemp'] = !$hadStrayTemp && is_dir($strayTemp);
 $removeTempDir();
 

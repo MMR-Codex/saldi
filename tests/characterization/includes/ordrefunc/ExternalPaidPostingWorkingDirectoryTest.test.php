@@ -10,6 +10,8 @@
 // 20261217 CL/MMR SST-1091 Created.
 // 20261218 CL/MMR SST-1091 One log read-only at a time, and a read-only folder with writable logs.
 //                 The runner leaves a temp/<db>/ it did not create alone.
+// 20261220 CL/MMR SST-1091 A folder in the logs' place, which also stops root (CI runs PHPUnit as root).
+//                 Root may write a read-only file, so the runner then uses a folder instead.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -72,6 +74,7 @@ final class ExternalPaidPostingWorkingDirectoryTest extends CharacterizationTest
             'both logs read-only, endpoint folder' => ['rest', 'readonly', false, false],
             'hmlog.log read-only, page folder' => ['remoteBooking', 'hmlog-readonly', false, true],
             'bfweb.log read-only, page folder' => ['remoteBooking', 'bfweb-readonly', true, false],
+            'a folder in both logs\' place, endpoint folder' => ['rest', 'log-folders', false, false],
         ];
     }
 
