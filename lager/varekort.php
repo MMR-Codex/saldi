@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-07 ---
+// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -148,6 +148,7 @@
 // 20261116 CL/ASR Annuller on the Salgspris, Kostpris and Beskrivelse questions only puts the old value back (Kostpris also saved the card, before the answer with Saldi's message box), and the submit an Enter in the field or Gem's accesskey starts waits for the answer, also while Saldi's question is open.
 // 20261116 CL/ASR OK on the Salgspris, Kostpris and Beskrivelse questions clicks Gem only when it is on the card, so a user who may only read items gets no script error.
 // 20261207 CL/LH A variant's stock per warehouse is read from the rows lagerreguler() books (stock_rows_condition()), so a Gem that changes nothing books no stock out of a row saved with warehouse 0 or NULL (review #1199, Loe4g).
+// 20261220 CL/MMR A stock field left empty or holding text keeps that warehouse's stock when the card is saved; it stopped the card with «Unsupported operand types» on PHP 8.
 ob_start(); //Starts output buffering
 
 @session_start();
@@ -204,6 +205,7 @@ include("../includes/stykliste.php");
 include("../includes/fuld_stykliste.php");
 include("productCardIncludes/itemVat.php");
 include("productCardIncludes/percentageField.php");
+include_once __DIR__ . '/productCardIncludes/stockFieldInput.php';
 include_once("../includes/emballage_schema.php");
 $packagingModuleEnabled = (get_settings_value("packagingModuleEnabled", "items", "off") === "on");
 if ($packagingModuleEnabled) ensure_emballage_schema();
@@ -372,7 +374,7 @@ if ($acceptStockChange) {
     $qtxt .= "'" . $stockchange . "','" . date("U") . "')";
     db_modify($qtxt, __FILE__ . " linje " . __LINE__);
     $lagerbeh = if_isset($_POST, array(), 'lagerbeh');
-    $ny_lagerbeh = if_isset($_POST, array(), 'ny_lagerbeh');
+    $ny_lagerbeh = productCardStockInputs(ifset($_POST, 'ny_lagerbeh'));
     foreach ($warehouseNames as $x => $warehouseName) {
         if (!isset($ny_lagerbeh[$x])) {
             continue;
@@ -519,7 +521,7 @@ if ($saveItem || $submit = trim($submit)) {
     $variant_vare_stregkode = if_isset($_POST, NULL, 'variant_vare_stregkode');
     $variantVarerQty = if_isset($_POST, array(), 'variant_varer_beholdning');
     $lagerbeh = if_isset($_POST, NULL, 'lagerbeh');
-    $ny_lagerbeh = if_isset($_POST, array(), 'ny_lagerbeh');
+    $ny_lagerbeh = productCardStockInputs(ifset($_POST, 'ny_lagerbeh'));
     #20221004
     $on_price_list = if_isset($_POST, NULL, 'on_price_list');
     $tier_price_multiplier = usdecimal(if_isset($_POST, NULL, 'tier_price_multiplier'), 2);
