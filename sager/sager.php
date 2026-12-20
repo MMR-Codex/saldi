@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/sager.php --- ver 5.1.1 --- 2026-12-14 ---
+// --- sager/sager.php --- ver 5.1.1 --- 2026-12-20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -61,6 +61,7 @@
 // 20261125 CL/MMR MB-158 «kontrolskema» is not a view: its function is commented out, so the value shows the case list instead of a fatal error.
 // 20261214 CL/MMR SST-1077 Removed ret_kunde(), which included five debitor files that do not exist.
 //                 funktion=ret_kunde now redirects to the customer card in kunder.php.
+// 20261220 CL/MMR SST-1077 Merge of master (MB-158): the old address funktion=ret_kunde redirects before the list of allowed views, and ret_kunde is no longer in that list, as the page no longer declares it.
 
 @session_start();	# Skal angives oeverst i filen??!!
 $s_id=session_id();
@@ -88,14 +89,15 @@ $s_id=session_id();
 	$ordre_id = if_isset($_GET['ordre_id'],0);
 	#cho "returside: $returside";
 		
-	if (!in_array($funktion, ['sagsliste', 'opret_sag', 'ret_kunde', 'vis_sag', 'ret_opgave', 'ret_sag', 'kopi_ordre', 'sag_kontakt', 'akkordliste', 'ny_kunde'], true)) {
+	// SST-1077: the old address funktion=ret_kunde is not a view any more; it goes to the customer card before the views are checked.
+	if ($funktion == 'ret_kunde') {
+		redirect_to_customer_card((int)$konto_id, (int)$sag_id);
+	}
+	if (!in_array($funktion, ['sagsliste', 'opret_sag', 'vis_sag', 'ret_opgave', 'ret_sag', 'kopi_ordre', 'sag_kontakt', 'akkordliste', 'ny_kunde'], true)) {
 		$funktion = 'sagsliste';
 	}
 	if (is_string($funktion) && strcasecmp(ltrim($funktion, '\\'), 'redirect_to_customer_card') === 0) {
 		$funktion = 'sagsliste'; // an internal handler, not a view; PHP would also call it with a leading backslash or in another letter case
-	}
-	if ($funktion == 'ret_kunde') {
-		redirect_to_customer_card((int)$konto_id, (int)$sag_id);
 	}
 	
 ini_set("display_errors", "0");
