@@ -8,7 +8,8 @@
 //       3 = the pool folder (created when missing)
 //       4 = what the extraction answers, as JSON: {"vendor": ..., "invoice_date": ...}; "off" for AI scan off
 //       5 = optional "form": the page's form upload, which documents.php sends without renaming (renameFromInvoice false)
-//       6 = optional: a file whose bytes are uploaded, instead of a fresh synthetic PDF (to upload the same content twice)
+//       6 = optional: a file whose bytes are uploaded, instead of a fresh synthetic PDF (to upload the same content twice);
+//           a file that cannot be read ends the runner with exit 3 and a message on stderr
 // Prints one JSON line on stdout:
 //   result - what poolUploadIngest() returned
 //   row    - the pool_files row it registered (filename, subject), or null
@@ -54,13 +55,24 @@ $invoiceExtractionApiDependencies = array(
 );
 
 $source = sys_get_temp_dir() . '/chartest_pool_' . bin2hex(random_bytes(8)) . '.pdf';
-if (($argv[6] ?? '') !== '') {
-    copy($argv[6], $source);
+$chartestInput = (string) ifset($argv, 6, '');
+if ($chartestInput !== '') {
+    $staged = is_file($chartestInput) && copy($chartestInput, $source);
 } else {
-    file_put_contents($source, "%PDF-1.4\n% chartest " . bin2hex(random_bytes(16)) . "\n%%EOF\n");
+    $staged = file_put_contents($source, "%PDF-1.4\n% chartest " . bin2hex(random_bytes(16)) . "\n%%EOF\n") !== false;
+}
+if (!$staged) {
+    ob_end_clean();
+    fwrite(STDERR, "run_pool_upload.php: could not stage the file to upload" . ($chartestInput !== '' ? " from $chartestInput" : '') . "\n");
+    if (is_file($source)) {
+        unlink($source);
+    }
+    exit(3);
 }
 $result = poolUploadIngest($source, $chartestName, $chartestPoolDir, $chartestAnswer !== 'off', !$chartestForm);
-unlink($source);
+if (is_file($source)) {
+    unlink($source);
+}
 $row = null;
 if (!empty($result['filename'])) {
     $row = db_fetch_array(db_select("SELECT filename, subject FROM pool_files WHERE filename = '" . db_escape_string($result['filename']) . "'", __FILE__ . ' line ' . __LINE__)) ?: null;
