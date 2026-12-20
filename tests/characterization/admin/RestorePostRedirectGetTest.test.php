@@ -84,11 +84,30 @@ final class RestorePostRedirectGetTest extends CharacterizationTestCase
             pg_close($master);
         }
         foreach ($this->dirs as $dir) {
-            @unlink("$dir/temp/upload.sql");
-            @rmdir("$dir/temp");
-            @rmdir($dir);
+            self::removeIfThere(["$dir/temp/upload.sql"], ["$dir/temp", $dir]); // Afbryd may have removed the folder already
         }
-        @unlink(sys_get_temp_dir() . '/sess_' . $this->sessionId);
+        self::removeIfThere([sys_get_temp_dir() . '/sess_' . $this->sessionId], []);
+    }
+
+    /**
+     * Removes the test's files, then its folders, that are still there; a removal that fails is reported, not hidden.
+     *
+     * @param list<string> $files
+     * @param list<string> $dirs innermost first
+     */
+    private static function removeIfThere(array $files, array $dirs): void
+    {
+        clearstatcache();
+        foreach ($files as $f) {
+            if (is_file($f) || is_link($f)) {
+                unlink($f);
+            }
+        }
+        foreach ($dirs as $d) {
+            if (is_dir($d)) {
+                rmdir($d);
+            }
+        }
     }
 
     /**
@@ -290,15 +309,15 @@ final class RestorePostRedirectGetTest extends CharacterizationTestCase
     }
     /**
      * A DROP DATABASE that PostgreSQL refuses stops the MySQL migration with the ledger as it was and $replaced false, so the
-     * page does not say the ledger was deleted (Codex r2). Runs migrateMySQLToPostgreSQL(), lifted from admin/restore.php, in
-     * a child process with MySQL test doubles (skipped where the mysqli extension is loaded), a mysql command that only
+     * page does not say the ledger was deleted (Codex r2). Runs migrateMySQLToPostgreSQL() and its two helpers, lifted from admin/restore.php, in
+     * a child process with MySQL test doubles (the mysqli extension's functions disabled there), a mysql command that only
      * reads its input, and a maintenance connection made read-only by the doubles, against a database of its own.
      */
     public function test_a_refused_drop_stops_the_migration_with_the_ledger_as_it_was(): void
     {
         $page = (string) file_get_contents(dirname(__DIR__, 3) . '/admin/restore.php');
         $source = '';
-        foreach (['restore_migration_backup', 'migrateMySQLToPostgreSQL'] as $name) {
+        foreach (['restore_pg_command', 'restore_migration_backup', 'migrateMySQLToPostgreSQL'] as $name) {
             $start = strpos($page, "\nfunction $name(");
             $end = $start === false ? false : strpos($page, "\n}\n", $start);
             $this->assertNotFalse($end, "$name() is in admin/restore.php");
@@ -314,7 +333,6 @@ final class RestorePostRedirectGetTest extends CharacterizationTestCase
         chmod("$root/bin/mysql", 0700);
         $child = <<<'PHP'
 <?php
-if (extension_loaded('mysqli')) { echo json_encode(['skip' => 'mysqli is loaded']); exit; }
 function mysqli_connect($h, $u, $p) { return new stdClass(); }
 function mysqli_query($c, $q) { return true; }
 function mysqli_num_rows($r) { return 1; }
@@ -323,7 +341,7 @@ PHP;
         $child .= "\n" . $source . "\n" . <<<'PHP'
 $replaced = null; $error = '';
 try {
-    migrateMySQLToPostgreSQL($argv[1], $argv[2], $argv[3], $argv[4], '127.0.0.1', 'u', 'p', 'm', '/dev/null', $replaced);
+    migrateMySQLToPostgreSQL($argv[1], $argv[2], (string) getenv('SST1098_PGPASS'), $argv[3], '127.0.0.1', 'u', 'p', 'm', '/dev/null', $replaced);
 } catch (Throwable $e) { $error = $e->getMessage(); }
 echo json_encode(['replaced' => $replaced, 'error' => $error]);
 PHP;
@@ -337,7 +355,10 @@ PHP;
             pg_close($c);
             $env = getenv();
             $env['PATH'] = "$root/bin:" . (string) getenv('PATH');
-            $proc = proc_open([PHP_BINARY, "$root/child.php", CharacterizationEnv::pgHost(), CharacterizationEnv::pgUser(), CharacterizationEnv::pgPass(), $db],
+            $env['SST1098_PGPASS'] = CharacterizationEnv::pgPass(); // not on the command line
+            // where the mysqli extension is loaded, its four functions are disabled in the child only, so the doubles can
+            // be declared (PHP 8 drops disabled functions from the function table)
+            $proc = proc_open([PHP_BINARY, '-d', 'disable_functions=mysqli_connect,mysqli_query,mysqli_num_rows,mysqli_close', "$root/child.php", CharacterizationEnv::pgHost(), CharacterizationEnv::pgUser(), $db],
                 [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, "$root/admin", $env);
             $this->assertIsResource($proc);
             $out = stream_get_contents($pipes[1]);
@@ -347,9 +368,6 @@ PHP;
             proc_close($proc);
             $res = json_decode((string) $out, true);
             $this->assertIsArray($res, "child output: $out $err");
-            if (isset($res['skip'])) {
-                $this->markTestSkipped($res['skip']);
-            }
             $this->assertStringContainsString('DROP DATABASE refused', $res['error']);
             $this->assertFalse($res['replaced'], 'the ledger was not replaced');
             $c = CharacterizationEnv::connect($db);
@@ -358,12 +376,10 @@ PHP;
         } finally {
             pg_query($master, 'DROP DATABASE IF EXISTS ' . pg_escape_identifier($master, $db) . ' WITH (FORCE)');
             pg_close($master);
-            foreach (["$root/temp/backup/$db/{$db}_20261220.sdat", "$root/bin/mysql", "$root/child.php"] as $f) {
-                @unlink($f);
-            }
-            foreach (["$root/temp/backup/$db", "$root/temp/backup", "$root/temp", "$root/bin", "$root/admin", $root] as $d) {
-                @rmdir($d);
-            }
+            self::removeIfThere(
+                ["$root/temp/backup/$db/{$db}_20261220.sdat", "$root/bin/mysql", "$root/child.php"],
+                ["$root/temp/backup/$db", "$root/temp/backup", "$root/temp", "$root/bin", "$root/admin", $root]
+            );
         }
     }
 }

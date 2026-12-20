@@ -222,12 +222,15 @@ final class RestoreDoneRedirectTest extends TestCase
             $this->assertFalse($replaced, 'a failure before DROP DATABASE leaves $replaced false');
         } finally {
             chdir($cwd);
-            @unlink("$root/temp/backup/$db/{$db}_20261220.sdat");
-            @rmdir("$root/temp/backup/$db");
-            @rmdir("$root/temp/backup");
-            @rmdir("$root/temp");
-            @rmdir("$root/admin");
-            @rmdir($root);
+            clearstatcache();
+            if (is_file("$root/temp/backup/$db/{$db}_20261220.sdat")) {
+                unlink("$root/temp/backup/$db/{$db}_20261220.sdat");
+            }
+            foreach (["$root/temp/backup/$db", "$root/temp/backup", "$root/temp", "$root/admin", $root] as $dir) {
+                if (is_dir($dir)) {
+                    rmdir($dir);
+                }
+            }
         }
     }
 }

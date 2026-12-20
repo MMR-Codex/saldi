@@ -105,7 +105,7 @@
 // 20261218 CL/MMR ?db[]= (a db value that is not a string) is refused with 403 before it is used, without the PHP warning "Array to string conversion" (SST-1061).
 // 20261220 CL/MMR SST-1113 Review (Saul 19/12): the kept rows go to temp/restore_log/<db>, a folder only the restore writes to, in UTF-8 also from a LATIN9 connection, and under a .tmp name renamed .json when complete (restore_log_keep_file(), includes/restoreLogKept.php).
 // 20261220 CL/MMR SST-1098 Post/Redirect/Get: every POST is handled before anything of the page is sent and answered with 303 (restore_handle_post()). A message goes to the GET of the page once (restore_flash_take()), the confirmation after an upload to its GET with pending=1, which a reload shows again; a clean restore goes straight to the login page (restore_done_url()), and any other restore that ran (its error page, its failure, a popup window's script, the MySQL migration) is kept in the session for 30 minutes, without psql's output hidden in its HTML comment, and shown on restore.php?restore_result=<key> without the ledger's login (restore_show_result()). The reason typed in the admin panel comes back after a refusal from the session, not from the POST.
-//                 The MySQL migration no longer ends the request with die(): without the ledger's own backup it is refused before anything is done (restore_migration_backup(), text restore.migration_no_backup), and any later failure is thrown; restore_handle_migration() writes the database's message to the server log only and says on the page whether the ledger was changed (restore.migration_failed, or restore.migration_failed_replaced once its database was dropped; a refused DROP DATABASE stops with the ledger as it was, the texts are looked up before the migration ends the ledger's sessions, and its progress lines are left out after a failure). pending=1 is compared as the string '1'.
+//                 The MySQL migration no longer ends the request with die(): without the ledger's own backup it is refused before anything is done (restore_migration_backup(), text restore.migration_no_backup), and any later failure is thrown; restore_handle_migration() writes the database's message to the server log only and says on the page whether the ledger was changed (restore.migration_failed, or restore.migration_failed_replaced once its database was dropped; a refused DROP DATABASE stops with the ledger as it was (restore_pg_command() reads the result status, no @), the texts are looked up before the migration ends the ledger's sessions, and its progress lines are left out after a failure). pending=1 is compared as the string '1'.
 @session_start();
 $s_id=session_id();
 ini_set('display_errors',0);
@@ -1200,6 +1200,24 @@ function restore_handle_migration() {
 }
 
 /**
+ * Runs one SQL command whose refusal by the server is an expected outcome, without a PHP warning: the result's status
+ * is read (pg_send_query(), pg_get_result()) and every result is drained before the connection is used again.
+ *
+ * @param \PgSql\Connection $conn
+ * @param string $sql
+ * @return string '' when the command succeeded, otherwise the server's message
+ */
+function restore_pg_command($conn, $sql) {
+	if (!pg_send_query($conn, $sql)) return pg_last_error($conn) ?: 'the command could not be sent';
+	$error = '';
+	while (($res = pg_get_result($conn)) !== false) {
+		if (pg_result_status($res) === PGSQL_FATAL_ERROR && $error === '') $error = (string) pg_result_error($res);
+		pg_free_result($res);
+	}
+	return $error !== '' ? trim($error) : '';
+}
+
+/**
  * The ledger's own backup the MySQL migration requires before it replaces the ledger (temp/backup/<db>/<db>*.sdat).
  *
  * @param string $db the ledger's database
@@ -1655,14 +1673,14 @@ function migrateMySQLToPostgreSQL(
         WHERE datname = '$pgDb' AND pid <> pg_backend_pid()
     ");
     // a refused DROP stops here with the ledger as it was; $replaced only once it is really gone (SST-1098)
-    if (!@pg_query($pgConn1, "DROP DATABASE IF EXISTS \"$pgDb\"")) {
-        $error = pg_last_error($pgConn1);
+    $error = restore_pg_command($pgConn1, "DROP DATABASE IF EXISTS \"$pgDb\"");
+    if ($error !== '') {
         pg_close($pgConn1);
         throw new RuntimeException("DROP DATABASE refused: $error");
     }
     $replaced = true; // from here on the ledger's data is gone
-    if (!@pg_query($pgConn1, "CREATE DATABASE \"$pgDb\"")) {
-        $error = pg_last_error($pgConn1);
+    $error = restore_pg_command($pgConn1, "CREATE DATABASE \"$pgDb\"");
+    if ($error !== '') {
         pg_close($pgConn1);
         throw new RuntimeException("CREATE DATABASE failed after the drop: $error");
     }
