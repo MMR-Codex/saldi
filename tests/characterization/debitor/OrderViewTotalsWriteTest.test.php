@@ -17,6 +17,9 @@
 // History:
 // 20261220 CL/MMR SST-1081 Created.
 //                 Codex round 1: the test user's password comes from TestCredentials.
+//                 Codex round 2: the role tests use their own user (the installer's chartest user stays), and each checks the session finds exactly that user with that role.
+//                 Each test removes only the rows it made.
+//                 A read-only role is refused the updateOrderCost link, and a writer's second view writes nothing.
 
 declare(strict_types=1);
 
@@ -25,6 +28,12 @@ require_once __DIR__ . '/../../TestCredentials.php';
 
 final class OrderViewTotalsWriteTest extends CharacterizationTestCase
 {
+    /** The role tests' own user, apart from the installer's chartest user. */
+    private const ROLE_USER = 'sst1081_role';
+
+    /** @var list<int> roles rows this class made, removed (with their permissions) after each test. */
+    private static array $ownedRoles = array();
+
     public static function setUpBeforeClass(): void
     {
         parent::setUpBeforeClass();
@@ -47,15 +56,20 @@ final class OrderViewTotalsWriteTest extends CharacterizationTestCase
 
     protected function tearDown(): void
     {
-        // Back to the session's legacy rights (no brugere row) and the default enforcement mode.
+        // Removes only what the test made: the role user's session, brugere row and roles, and the enforcement setting.
         $master = CharacterizationEnv::connect(CharacterizationEnv::masterDb());
         try {
             CharacterizationEnv::rows($master, 'DELETE FROM online WHERE session_id = $1', [self::userSession()]);
         } finally {
             pg_close($master);
         }
-        self::rows("DELETE FROM brugere WHERE brugernavn = 'chartest'");
-        self::rows("DELETE FROM settings WHERE var_grp = 'permissions' AND var_name = 'enforce'");
+        self::rows('DELETE FROM brugere WHERE brugernavn = $1', [self::ROLE_USER]);
+        foreach (self::$ownedRoles as $role) {
+            self::rows('DELETE FROM role_permissions WHERE role_id = $1', [$role]);
+            self::rows('DELETE FROM roles WHERE id = $1', [$role]);
+        }
+        self::$ownedRoles = array();
+        self::rows("DELETE FROM settings WHERE var_grp = 'permissions' AND var_name = 'enforce' AND var_description = 'SST-1081 test'");
         self::rows('DELETE FROM chartest_total_writes');
     }
 
@@ -107,30 +121,41 @@ final class OrderViewTotalsWriteTest extends CharacterizationTestCase
     }
 
     /**
-     * A user's session, with enforcement 'deny': the session's user as a brugere row with a role that has $level on
-     * sales orders. The seeded session's online row has revisor = false, which pgsql returns as 'f', so online.php
-     * takes it for an auditor (bruger_id -1, the Revisor role under 'deny'); this session has revisor NULL, as a
-     * user's own login, so the role decides.
+     * A user's session, with enforcement 'deny': the test's own user (ROLE_USER) as a brugere row with a role that has
+     * $level on sales orders. The seeded session's online row has revisor = false, which pgsql returns as 'f', so
+     * online.php takes it for an auditor (bruger_id -1, the Revisor role under 'deny'); this session has revisor NULL,
+     * as a user's own login, so the role decides. online.php finds the user by name, so the test checks there is
+     * exactly one brugere row with that name and the role.
      *
      * @return string The session id.
      */
     private static function roleUser(string $level): string
     {
         $role = (int) self::one('INSERT INTO roles (role_key, navn) VALUES (NULL, $1) RETURNING id', ["SST-1081 $level"])['id'];
+        self::$ownedRoles[] = $role;
         self::rows('INSERT INTO role_permissions (role_id, permission_key, level) VALUES ($1, $2, $3)', [$role, 'debitor.ordre', $level]);
-        self::rows("INSERT INTO brugere (brugernavn, kode, rettigheder, role_id) VALUES ('chartest', $1, $2, $3)",
-            [md5(TestCredentials::password('order_view_totals')), str_repeat('1', 16), $role]);
-        self::rows("INSERT INTO settings (var_grp, var_name, var_value, var_description) VALUES ('permissions', 'enforce', 'deny', 'SST-1081 test')");
+        self::rows('INSERT INTO brugere (brugernavn, kode, rettigheder, role_id) VALUES ($1, $2, $3, $4)',
+            [self::ROLE_USER, md5(TestCredentials::password('order_view_totals')), str_repeat('1', 16), $role]);
+        self::denyMode();
         $master = CharacterizationEnv::connect(CharacterizationEnv::masterDb());
         try {
             CharacterizationEnv::rows($master,
                 'INSERT INTO online (session_id, brugernavn, db, dbuser, rettigheder, regnskabsaar, logtime, revisor, language_id)
-                 SELECT $1, brugernavn, db, dbuser, rettigheder, regnskabsaar, $2, NULL, language_id FROM online WHERE session_id = $3',
-                [self::userSession(), (string) time(), CharacterizationEnv::sessionId()]);
+                 SELECT $1, $2, db, dbuser, rettigheder, regnskabsaar, $3, NULL, language_id FROM online WHERE session_id = $4',
+                [self::userSession(), self::ROLE_USER, (string) time(), CharacterizationEnv::sessionId()]);
         } finally {
             pg_close($master);
         }
+        $users = self::rows('SELECT role_id FROM brugere WHERE brugernavn = $1', [self::ROLE_USER]);
+        self::assertSame([['role_id' => (string) $role]], $users, 'the session finds exactly one user, with the test role');
         return self::userSession();
+    }
+
+    /** Role enforcement 'deny' for this test (the tenant has no enforce setting of its own). */
+    private static function denyMode(): void
+    {
+        self::assertNull(self::one("SELECT id FROM settings WHERE var_grp = 'permissions' AND var_name = 'enforce'"), 'no enforce setting left over');
+        self::rows("INSERT INTO settings (var_grp, var_name, var_value, var_description) VALUES ('permissions', 'enforce', 'deny', 'SST-1081 test')");
     }
 
     /** @return string The user session's id: 32 hex characters derived from the class's own session. */
@@ -220,6 +245,27 @@ final class OrderViewTotalsWriteTest extends CharacterizationTestCase
         $this->view("id={$order['id']}", $session);
 
         $this->assertEqualsWithDelta(['sum' => 100.0, 'kostpris' => 40.0, 'moms' => 25.0], self::totals($order['id']), 0.0001);
+        $this->assertSame(1, self::writes($order['id']));
+
+        $this->view("id={$order['id']}", $session);
+
+        $this->assertSame(1, self::writes($order['id']), "the writer's second view wrote the same totals again");
+    }
+
+    /** With enforcement 'deny', a user whose role only reads sales orders is refused the updateOrderCost link, and nothing changes. */
+    public function test_the_update_order_cost_link_is_refused_to_a_read_only_user(): void
+    {
+        $order = $this->order(10.00);
+        self::spoilTotals($order['id']);
+        $session = self::roleUser('read');
+
+        $res = $this->runChildJson('run_debitor_order_page.php', ["id={$order['id']}&updateOrderCost=1", $session]);
+
+        $this->assertSame(403, $res['status'], 'the link changes the order, so it needs write (MB-178)');
+        $line = self::one('SELECT kostpris FROM ordrelinjer WHERE id = $1', [$order['line']]);
+        $this->assertEqualsWithDelta(10.0, (float) $line['kostpris'], 0.0001, "the line's cost is unchanged");
+        $this->assertSame(0, self::writes($order['id']));
+        $this->assertEqualsWithDelta(['sum' => 1.0, 'kostpris' => 1.0, 'moms' => 1.0], self::totals($order['id']), 0.0001);
     }
 
     /** With enforcement 'deny', an auditor session (the read-only Revisor role) sees the order, and the view writes nothing. */
@@ -227,10 +273,13 @@ final class OrderViewTotalsWriteTest extends CharacterizationTestCase
     {
         $order = $this->order();
         self::spoilTotals($order['id']);
-        self::rows("INSERT INTO settings (var_grp, var_name, var_value, var_description) VALUES ('permissions', 'enforce', 'deny', 'SST-1081 test')");
-        self::rows("INSERT INTO roles (role_key, navn) VALUES ('revisor', 'SST-1081 Revisor') RETURNING id");
-        $revisor = (int) self::one("SELECT id FROM roles WHERE role_key = 'revisor' ORDER BY id LIMIT 1")['id'];
-        self::rows("INSERT INTO role_permissions (role_id, permission_key, level) VALUES ($1, 'debitor.ordre', 'read') ON CONFLICT DO NOTHING", [$revisor]);
+        self::denyMode();
+        // The installer may not have made the built-in Revisor role; make one that reads sales orders if so.
+        if (self::one("SELECT id FROM roles WHERE role_key = 'revisor'") === null) {
+            $revisor = (int) self::one("INSERT INTO roles (role_key, navn) VALUES ('revisor', 'SST-1081 Revisor') RETURNING id")['id'];
+            self::$ownedRoles[] = $revisor;
+            self::rows("INSERT INTO role_permissions (role_id, permission_key, level) VALUES ($1, 'debitor.ordre', 'read')", [$revisor]);
+        }
 
         $res = $this->view("id={$order['id']}");
 
