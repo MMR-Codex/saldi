@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/purchaseInvoicePosting.php --- ver 5.1.1 --- 2026-11-13 ---
+// --- includes/purchaseInvoicePosting.php --- ver 5.1.1 --- 2026-12-20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -25,6 +25,7 @@
 // -------------------------------------------------------------------------
 // 20261113 CDX/NTR Extract supplier invoice posting from kreditor/bogfor.php (SD-599).
 // 20261113 CDX/NTR Select supplier invoice and credit-note descriptions through posting adapters.
+// 20261220 CL/MMR SST-1208 A posnr < 0 line with an amount but no account stops the posting with a message instead of being deleted unposted.
 
 require_once __DIR__ . '/invoicePosting.php';
 
@@ -266,6 +267,17 @@ function post_purchase_invoice($id) {
 			db_modify("insert into transaktioner (bilag,transdate,beskrivelse,kontonr,faktura,debet,kredit,kladde_id,afd,logdate,logtime,projekt,ansat,ordre_id) values ('$bilag','$transdate','$beskrivelse','$kmomskto','$fakturanr','$debet','$kredit','0','$afd','$logdate','$logtime','$projekt[0]','$ansat','$id')",__FILE__ . " linje " . __LINE__);
 		}
 
+		# 20261220 A posnr < 0 line without an account is skipped above and never reaches the debit/credit check below,
+		# so the delete would drop it unposted. Stop with a message instead (SST-1208)
+		$q = db_select("select pris,antal,rabat from ordrelinjer where ordre_id=" . (int)$id . " and posnr<0 and (bogf_konto is null or bogf_konto=0)",__FILE__ . " linje " . __LINE__);
+		while ($r = db_fetch_array($q)) {
+			if (afrund($r['pris']*$r['antal']-$r['pris']*$r['antal']*$r['rabat']/100,2)) {
+				print "<BODY onLoad=\"javascript:alert('Fakturaen er ikke bogf&oslash;rt: en lagerlinje p&aring; ordren mangler en bogf&oslash;ringskonto. Tjek lagerkontiene p&aring; varegruppen, eller kontakt DANOSOFT p&aring; telefon 4690 2208')\">";
+				print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
+				transaktion("rollback");
+				exit;
+			}
+		}
 		db_modify("update ordrer set status=4,valutakurs=$valutakurs where id=$id",__FILE__ . " linje " . __LINE__);
 		db_modify("delete from ordrelinjer where ordre_id=$id and posnr < 0",__FILE__ . " linje " . __LINE__);
 	}
