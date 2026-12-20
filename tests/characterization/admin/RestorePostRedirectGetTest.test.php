@@ -15,7 +15,8 @@
 //    back there with its message and the reason typed in the admin panel. The
 //    GET without pending=1 shows the upload form, as before.
 // 3. The MySQL migration answers with 303 too: without the ledger's own backup it is
-//    refused with a message on the GET (it ended in die() before), as is a wrong password.
+//    refused with a message on the GET (it ended in die() before), as is a wrong password;
+//    a DROP DATABASE PostgreSQL refuses stops it with the ledger as it was.
 // 4. The result a restore that ran left in the session is shown on
 //    restore.php?restore_result=<key> without a login (the restore logged the
 //    ledger out), again on a reload; an unknown or expired key gets 303.
@@ -286,5 +287,83 @@ final class RestorePostRedirectGetTest extends CharacterizationTestCase
         $wrong = $this->page($this->dbQuery(), http_build_query(['migrate' => '1', 'csrf_token' => $csrf, 'confirm_restore' => '1', 'password' => 'wrong', 'mysql_db' => 'sst1098', 'mysql_user' => 'sst1098']));
         $this->assertSame(303, $wrong['status']);
         $this->assertStringContainsString('Forkert adgangskode - intet er ændret.', $this->page($this->dbQuery())['html']);
+    }
+    /**
+     * A DROP DATABASE that PostgreSQL refuses stops the MySQL migration with the ledger as it was and $replaced false, so the
+     * page does not say the ledger was deleted (Codex r2). Runs migrateMySQLToPostgreSQL(), lifted from admin/restore.php, in
+     * a child process with MySQL test doubles (skipped where the mysqli extension is loaded), a mysql command that only
+     * reads its input, and a maintenance connection made read-only by the doubles, against a database of its own.
+     */
+    public function test_a_refused_drop_stops_the_migration_with_the_ledger_as_it_was(): void
+    {
+        $page = (string) file_get_contents(dirname(__DIR__, 3) . '/admin/restore.php');
+        $source = '';
+        foreach (['restore_migration_backup', 'migrateMySQLToPostgreSQL'] as $name) {
+            $start = strpos($page, "\nfunction $name(");
+            $end = $start === false ? false : strpos($page, "\n}\n", $start);
+            $this->assertNotFalse($end, "$name() is in admin/restore.php");
+            $source .= substr($page, $start, $end + 3 - $start);
+        }
+        $db = 'sst1098_drop_' . bin2hex(random_bytes(4));
+        $root = sys_get_temp_dir() . '/sst1098_' . bin2hex(random_bytes(8));
+        mkdir("$root/admin", 0700, true);
+        mkdir("$root/bin", 0700);
+        mkdir("$root/temp/backup/$db", 0700, true);
+        touch("$root/temp/backup/$db/{$db}_20261220.sdat");
+        file_put_contents("$root/bin/mysql", "#!/bin/sh\ncat > /dev/null\nexit 0\n");
+        chmod("$root/bin/mysql", 0700);
+        $child = <<<'PHP'
+<?php
+if (extension_loaded('mysqli')) { echo json_encode(['skip' => 'mysqli is loaded']); exit; }
+function mysqli_connect($h, $u, $p) { return new stdClass(); }
+function mysqli_query($c, $q) { return true; }
+function mysqli_num_rows($r) { return 1; }
+function mysqli_close($c) { putenv('PGOPTIONS=-c default_transaction_read_only=on'); return true; } // the maintenance connection comes next
+PHP;
+        $child .= "\n" . $source . "\n" . <<<'PHP'
+$replaced = null; $error = '';
+try {
+    migrateMySQLToPostgreSQL($argv[1], $argv[2], $argv[3], $argv[4], '127.0.0.1', 'u', 'p', 'm', '/dev/null', $replaced);
+} catch (Throwable $e) { $error = $e->getMessage(); }
+echo json_encode(['replaced' => $replaced, 'error' => $error]);
+PHP;
+        file_put_contents("$root/child.php", $child);
+        $master = CharacterizationEnv::connect(CharacterizationEnv::masterDb());
+        try {
+            pg_query($master, 'CREATE DATABASE ' . pg_escape_identifier($master, $db));
+            pg_close(CharacterizationEnv::connect($db)); // reachable
+            $c = CharacterizationEnv::connect($db);
+            pg_query($c, 'CREATE TABLE sst1098_kept (x int)');
+            pg_close($c);
+            $env = getenv();
+            $env['PATH'] = "$root/bin:" . (string) getenv('PATH');
+            $proc = proc_open([PHP_BINARY, "$root/child.php", CharacterizationEnv::pgHost(), CharacterizationEnv::pgUser(), CharacterizationEnv::pgPass(), $db],
+                [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, "$root/admin", $env);
+            $this->assertIsResource($proc);
+            $out = stream_get_contents($pipes[1]);
+            $err = stream_get_contents($pipes[2]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            proc_close($proc);
+            $res = json_decode((string) $out, true);
+            $this->assertIsArray($res, "child output: $out $err");
+            if (isset($res['skip'])) {
+                $this->markTestSkipped($res['skip']);
+            }
+            $this->assertStringContainsString('DROP DATABASE refused', $res['error']);
+            $this->assertFalse($res['replaced'], 'the ledger was not replaced');
+            $c = CharacterizationEnv::connect($db);
+            $this->assertNotNull(CharacterizationEnv::one($c, "SELECT 1 AS x FROM pg_tables WHERE tablename = 'sst1098_kept'"), 'the ledger\'s data is still there');
+            pg_close($c);
+        } finally {
+            pg_query($master, 'DROP DATABASE IF EXISTS ' . pg_escape_identifier($master, $db) . ' WITH (FORCE)');
+            pg_close($master);
+            foreach (["$root/temp/backup/$db/{$db}_20261220.sdat", "$root/bin/mysql", "$root/child.php"] as $f) {
+                @unlink($f);
+            }
+            foreach (["$root/temp/backup/$db", "$root/temp/backup", "$root/temp", "$root/bin", "$root/admin", $root] as $d) {
+                @rmdir($d);
+            }
+        }
     }
 }
