@@ -57,6 +57,8 @@
 // 20261104 CL/MMR SD-799 The datepicker clear-button text is passed to the script as UTF-8.
 // 20261105 CL/LH sagsliste() and ret_sag(): the Ansvarlig and Beregner lists start empty, so a tenant without case responsibles gets an empty dropdown instead of a count() TypeError.
 //                Without a user group with the create/edit-case right, the responsible query is skipped instead of failing in implode().
+// 20261120 CL/MMR MB-158 «funktion» only selects one of the page's own views; any other value shows the case list.
+// 20261125 CL/MMR MB-158 «kontrolskema» is not a view: its function is commented out, so the value shows the case list instead of a fatal error.
 // 20261214 CL/MMR SST-1077 Removed ret_kunde(), which included five debitor files that do not exist.
 //                 funktion=ret_kunde now redirects to the customer card in kunder.php.
 
@@ -76,7 +78,7 @@ $s_id=session_id();
 	include("../includes/std_func.php");
 	include_once(__DIR__ . '/sagerIncludes/sagerTxt.php');
 
-	$funktion = if_isset($_GET['funktion']);
+	$funktion = ifset($_GET, 'funktion', null);
 	$sag_id   = if_isset($_GET['sag_id'],0);
 	$sort     = if_isset($_GET['sort']);
 	$nysort   = if_isset($_GET['nysort']);
@@ -86,8 +88,8 @@ $s_id=session_id();
 	$ordre_id = if_isset($_GET['ordre_id'],0);
 	#cho "returside: $returside";
 		
-	if (!$funktion) {
-		($sag_id)?$funktion='':$funktion='sagsliste';  
+	if (!in_array($funktion, ['sagsliste', 'opret_sag', 'ret_kunde', 'vis_sag', 'ret_opgave', 'ret_sag', 'kopi_ordre', 'sag_kontakt', 'akkordliste', 'ny_kunde'], true)) {
+		$funktion = 'sagsliste';
 	}
 	if (is_string($funktion) && strcasecmp(ltrim($funktion, '\\'), 'redirect_to_customer_card') === 0) {
 		$funktion = 'sagsliste'; // an internal handler, not a view; PHP would also call it with a leading backslash or in another letter case
