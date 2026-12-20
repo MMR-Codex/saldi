@@ -14,7 +14,8 @@
 //       3 = post string (optional), e.g. "id=12&saveItem=Gem&ny_lagerbeh%5B1%5D=4"
 //
 // History:
-// 20261220 CL/MMR Created for ProductCardStockFieldTest.
+// 20261220 CL/MMR SST-1205 Created for ProductCardStockFieldTest.
+//                 PHP diagnostics go to stderr, apart from the page's HTML on stdout.
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_product_card_page.php <session_id> <query string> [post string]\n");
@@ -23,7 +24,11 @@ if ($argc < 3) {
 $sessionId = $argv[1];
 $post = $argv[3] ?? null;
 
-error_reporting(E_ERROR | E_PARSE); // the legacy page is warning-noisy; keep child output usable
+// Every PHP diagnostic goes to stderr, not into the page's HTML, so a test can read the form and still see warnings
+error_reporting(E_ALL);
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
+ini_set('error_log', 'php://stderr');
 
 $_SERVER['REQUEST_METHOD'] = $post === null ? 'GET' : 'POST';
 $_SERVER['REQUEST_URI'] = '/saldi/lager/varekort.php' . ($argv[2] === '' ? '' : '?' . $argv[2]);
