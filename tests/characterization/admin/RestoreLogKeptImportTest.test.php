@@ -20,8 +20,13 @@ use PHPUnit\Framework\TestCase;
  * Also: a file with a row that is no activity log row (no action, or a value that is a list) is set aside whole; and a
  * stop half way between two equal entries puts the second in at the next login, not the first twice.
  *
+ * Review (Saul 19/12): a LATIN9 «Søren» is kept as «Søren» and goes in as «Søren»; the import never reads a file still
+ * being written (.tmp); a failed insert still sets the id sequence past the rows put in; the kept files have their own
+ * folder (temp/restore_log/<db>); an imported file is removed after 30 days.
+ *
  * History:
  * 20261218 CL/MMR SST-1113 Created.
+ * 20261220 CL/MMR SST-1113 Review (Saul 19/12): encoding, .tmp name, sequence after a failed insert, own folder, removal of old imported files.
  */
 #[RunTestsInSeparateProcesses]
 final class RestoreLogKeptImportTest extends TestCase
@@ -45,6 +50,7 @@ final class RestoreLogKeptImportTest extends TestCase
         $GLOBALS['__rlk_conn'] = self::$conn;
         $GLOBALS['db_type'] = 'postgresql';
         $GLOBALS['db'] = 'chartest';
+        $GLOBALS['db_encode'] = 'UTF8';   // the test database's connection; the LATIN9 test sets its own
         eval('
             function db_escape_string($s) { return pg_escape_string($GLOBALS["__rlk_conn"], (string) $s); }
             function db_select($q, $where = "") {
@@ -81,7 +87,7 @@ final class RestoreLogKeptImportTest extends TestCase
     protected function tearDown(): void
     {
         if ($this->dir !== '' && is_dir($this->dir)) {
-            foreach (glob($this->dir . '/*') ?: [] as $f) {
+            foreach (glob($this->dir . '/{,.}[!.]*', GLOB_BRACE) ?: [] as $f) {
                 unlink($f);
             }
             rmdir($this->dir);
@@ -278,5 +284,99 @@ final class RestoreLogKeptImportTest extends TestCase
         self::assertFileExists($file, 'the file stays and is read again');
         self::assertStringContainsString('it is read again at the next login', $this->serverLog());
         self::assertSame([1 => 'kept.1'], self::log(), 'the row before the failure is in; the next read does not put it in twice');
+    }
+
+    public function test_latin9_text_is_kept_in_utf8_and_goes_in_as_it_was(): void
+    {
+        // Saul 19/12: with a LATIN9 connection «Søren» was kept as «S?ren» (JSON_INVALID_UTF8_SUBSTITUTE).
+        pg_set_client_encoding(self::$conn, 'LATIN9');
+        $GLOBALS['db_encode'] = 'LATIN9';
+        $row = self::row(1, '2026-11-20 09:00:00', 'kept.1');
+        $row['brugernavn'] = "S\xF8ren";   // as a LATIN9 connection reads it
+        $row['detaljer'] = "\xA4 100";      // the euro sign in LATIN9
+
+        $file = restore_log_keep_file($this->dir, [$row]);
+        self::assertNotNull($file);
+        $kept = json_decode((string) file_get_contents($file), true);
+        self::assertSame('Søren', $kept[0]['brugernavn'], 'the file is UTF-8');
+        self::assertSame('€ 100', $kept[0]['detaljer']);
+
+        self::tableMadeByUpdate();
+        self::assertSame(1, restore_log_import_kept($this->dir));
+        pg_set_client_encoding(self::$conn, 'UTF8');
+        $r = pg_fetch_assoc(pg_query(self::$conn, "SELECT brugernavn, detaljer FROM audit_log WHERE id = 1"));
+        self::assertSame(['brugernavn' => 'Søren', 'detaljer' => '€ 100'], $r, 'the text goes in as it was');
+    }
+
+    public function test_a_utf8_connection_keeps_the_text_as_it_is(): void
+    {
+        $row = self::row(1, '2026-11-20 09:00:00', 'kept.1');
+        $row['brugernavn'] = 'Søren';
+        $file = restore_log_keep_file($this->dir, [$row]);
+        self::assertSame('Søren', json_decode((string) file_get_contents($file), true)[0]['brugernavn']);
+
+        self::tableMadeByUpdate();
+        self::assertSame(1, restore_log_import_kept($this->dir));
+        self::assertSame('Søren', pg_fetch_result(pg_query(self::$conn, "SELECT brugernavn FROM audit_log WHERE id = 1"), 0, 0));
+    }
+
+    public function test_a_kept_file_is_only_there_once_it_is_complete(): void
+    {
+        $file = restore_log_keep_file($this->dir . '/sub', [self::row(1, '2026-11-20 09:00:00', 'kept.1')]);
+        self::assertMatchesRegularExpression('~/sub/audit_log_kept_\d{8}_\d{6}_[0-9a-f]{8}\.json$~', (string) $file, 'the folder is made');
+        self::assertSame([], glob($this->dir . '/sub/*.tmp'), 'no .tmp left');
+        self::assertSame("Require all denied\n", file_get_contents($this->dir . '/sub/.htaccess'), 'no web access to the rows');
+        unlink($file);
+        unlink($this->dir . '/sub/.htaccess');
+        rmdir($this->dir . '/sub');
+
+        // Saul 19/12: a login that read a half written file renamed it .unreadable. A file still being written has a .tmp
+        // name, which the import does not read.
+        self::tableMadeByUpdate();
+        $half = $this->dir . '/audit_log_kept_20261201_100000_0a0b0c0d.tmp';
+        file_put_contents($half, '[{"id":"1","handl');
+        self::assertSame(0, restore_log_import_kept($this->dir));
+        self::assertFileExists($half, 'left alone');
+        self::assertFileDoesNotExist($half . '.unreadable');
+        self::assertFileDoesNotExist($this->dir . '/audit_log_kept_20261201_100000_0a0b0c0d.json.unreadable');
+    }
+
+    public function test_a_failed_insert_still_moves_the_id_sequence_past_the_rows_put_in(): void
+    {
+        // CodeRabbit/Saul 19/12: row 1 went in with its id, row 2 failed, and the next entry of the log got id 1: duplicate key.
+        self::tableMadeByUpdate();
+        $file = $this->keptFile([self::row(1, '2026-11-20 09:00:00', 'kept.1'), self::row(2, '2026-11-20 09:00:01', str_repeat('x', 61))]);
+
+        self::assertSame(0, restore_log_import_kept($this->dir));
+        self::assertFileExists($file, 'read again at the next login');
+        self::assertSame([1 => 'kept.1'], self::log());
+        self::exec("INSERT INTO audit_log (brugernavn, handling) VALUES ('login', 'login.ok')");
+        self::assertSame([1 => 'kept.1', 2 => 'login.ok'], self::log(), 'the next entry gets a free id');
+    }
+
+    public function test_the_kept_files_have_the_restores_own_folder(): void
+    {
+        self::assertSame(dirname(__DIR__, 3) . '/temp/restore_log/chartest', restore_log_kept_dir('chartest'));
+        self::assertSame(dirname(__DIR__, 3) . '/temp/restore_log/x', restore_log_kept_dir('../x'), 'never outside it');
+    }
+
+    public function test_a_file_imported_more_than_30_days_ago_is_removed(): void
+    {
+        self::tableMadeByUpdate();
+        $old = $this->dir . '/audit_log_kept_20261001_100000_0a0b0c0d.json.imported';
+        $new = $this->dir . '/audit_log_kept_20261201_100000_0a0b0c0d.json.imported';
+        file_put_contents($old, '[]');
+        file_put_contents($new, '[]');
+        touch($old, time() - 31 * 86400);
+        touch($new, time() - 29 * 86400);
+        $file = $this->keptFile([self::row(1, '2026-11-20 09:00:00', 'kept.1')], '20261001_090000_11111111');
+        touch($file, time() - 40 * 86400);   // written long ago, imported now
+
+        self::assertSame(1, restore_log_import_kept($this->dir));
+        self::assertFileDoesNotExist($old);
+        self::assertFileExists($new);
+        self::assertFileExists($file . '.imported', 'the time of a new .imported file is the import');
+        self::assertSame(0, restore_log_import_kept($this->dir));
+        self::assertFileExists($file . '.imported');
     }
 }

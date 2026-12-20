@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- admin/restore.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- admin/restore.php --- ver 5.1.1 --- 2026-12-20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -85,6 +85,7 @@
 //                 The file name has a random part, and a file that cannot be written is logged as such.
 //                 The audit_log columns are read through an alias (restore_log_columns()), also in restore_audit_done(): MySQL 8 names the column COLUMN_NAME, so no column was found there.
 // 20261218 CL/MMR ?db[]= (a db value that is not a string) is refused with 403 before it is used, without the PHP warning "Array to string conversion" (SST-1061).
+// 20261220 CL/MMR SST-1113 Review (Saul 19/12): the kept rows go to temp/restore_log/<db>, a folder only the restore writes to, in UTF-8 also from a LATIN9 connection, and under a .tmp name renamed .json when complete (restore_log_keep_file(), includes/restoreLogKept.php).
 @session_start();
 $s_id=session_id();
 ini_set('display_errors',0);
@@ -411,7 +412,8 @@ function restore_log_snapshot() {
  * After a restore: the activity log rows of the replaced database that the backup does not have (written after the backup
  * was taken, or another ledger's history) go back into the restored ledger, with their own time
  * (restore_log_insert_rows(), includes/restoreLogKept.php). A backup older than the table: the rows are kept in a file in
- * temp/<db>, and the next login puts them in once includes/betweenUpdates.php has made the table (restore_log_import_kept()).
+ * temp/restore_log/<db> (restore_log_keep_file()), and the next login puts them in once includes/betweenUpdates.php has made the table
+ * (restore_log_import_kept()).
  *
  * @return int the rows put back
  */
@@ -420,11 +422,11 @@ function restore_log_putback(array $rows) {
 	global $db;
 	$exists = db_fetch_array(db_select("select 1 as found from information_schema.tables where table_name = 'audit_log' " . saldi_schema_filter(), __FILE__ . " linje " . __LINE__));
 	if (!$exists) {
-		// a backup from before the table: the rows are kept in a file next to the ledger's other files (the table itself comes with the next login's update)
-		$dir = "../temp/$db";
-		$file = "$dir/audit_log_kept_" . date('Ymd_His') . "_" . bin2hex(random_bytes(4)) . ".json";   // two restores in the same second keep a file each
-		if ((!is_dir($dir) && !mkdir($dir, 0770, true)) || file_put_contents($file, json_encode($rows, JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE)) === false) {
-			error_log("restore.php: the restored $db has no audit_log, and the " . count($rows) . " rows could not be written to $file");
+		// a backup from before the table: the rows are kept in a file in the restore's own folder (the table itself comes with the next login's update)
+		$dir = restore_log_kept_dir($db);
+		$file = restore_log_keep_file($dir, $rows);
+		if ($file === null) {
+			error_log("restore.php: the restored $db has no audit_log, and the " . count($rows) . " rows could not be written to $dir");
 		} else {
 			error_log("restore.php: the restored $db has no audit_log; " . count($rows) . " rows kept in $file until the next login");
 		}
