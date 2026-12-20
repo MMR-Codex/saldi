@@ -20,7 +20,7 @@ use PHPUnit\Framework\TestCase;
  *
  * History:
  * 20261105 CL/LH Created.
- * 20261220 CL/MMR SST-1098 restore_done_redirect() takes its address from restore_done_url(), lifted with it.
+ * 20261220 CL/MMR SST-1098 restore_done_redirect() takes its address from restore_done_url(), lifted with it; restore_result_strip_hidden().
  */
 final class RestoreDoneRedirectTest extends TestCase
 {
@@ -166,5 +166,21 @@ final class RestoreDoneRedirectTest extends TestCase
         $url = json_decode($m[1]);
         self::assertSame('../index/index.php?regnskab=Hansen%20%26%20S%C3%B8n%20ApS&restored=20261105-2258', $url);
         self::assertStringNotContainsString('&', $m[1], 'the address is escaped for the script block');
+    }
+
+    /**
+     * SST-1098: the page a restore printed is kept in the session for its result page without psql's own output, which
+     * restore() prints inside an HTML comment (a line per row for a backup of INSERT statements).
+     */
+    public function test_the_kept_result_leaves_out_psqls_hidden_output(): void
+    {
+        if (!function_exists('restore_result_strip_hidden')) {
+            eval(self::functionSource('restore_result_strip_hidden'));
+        }
+        $shown = "<tr><td>Regnskabet er gendannet med fejl</td></tr></tbody></table>";
+        $hidden = "<!-- Saldi-kommentar for at skjule uddata til siden \n" . str_repeat("INSERT 0 1\n", 1000);
+        $this->assertSame(" \n" . $shown, restore_result_strip_hidden($hidden . "--> \n" . $shown), 'the comment and what is in it are left out');
+        $this->assertSame($hidden, restore_result_strip_hidden($hidden), 'a comment that is not closed is kept as it is');
+        $this->assertSame($shown, restore_result_strip_hidden($shown), 'a page without the comment is unchanged');
     }
 }

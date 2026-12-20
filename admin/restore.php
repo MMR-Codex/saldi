@@ -104,7 +104,7 @@
 //                 The audit_log columns are read through an alias (restore_log_columns()), also in restore_audit_done(): MySQL 8 names the column COLUMN_NAME, so no column was found there.
 // 20261218 CL/MMR ?db[]= (a db value that is not a string) is refused with 403 before it is used, without the PHP warning "Array to string conversion" (SST-1061).
 // 20261220 CL/MMR SST-1113 Review (Saul 19/12): the kept rows go to temp/restore_log/<db>, a folder only the restore writes to, in UTF-8 also from a LATIN9 connection, and under a .tmp name renamed .json when complete (restore_log_keep_file(), includes/restoreLogKept.php).
-// 20261220 CL/MMR SST-1098 Post/Redirect/Get: every POST is handled before anything of the page is sent and answered with 303 (restore_handle_post()). A message goes to the GET of the page once (restore_flash_take()), the confirmation after an upload to its GET with pending=1, which a reload shows again; a clean restore goes straight to the login page (restore_done_url()), and any other restore that ran (its error page, its failure, a popup window's script, the MySQL migration) is kept in the session for 30 minutes and shown on restore.php?restore_result=<key> without the ledger's login (restore_show_result()). The reason typed in the admin panel comes back after a refusal from the session, not from the POST.
+// 20261220 CL/MMR SST-1098 Post/Redirect/Get: every POST is handled before anything of the page is sent and answered with 303 (restore_handle_post()). A message goes to the GET of the page once (restore_flash_take()), the confirmation after an upload to its GET with pending=1, which a reload shows again; a clean restore goes straight to the login page (restore_done_url()), and any other restore that ran (its error page, its failure, a popup window's script, the MySQL migration) is kept in the session for 30 minutes, without psql's output hidden in its HTML comment, and shown on restore.php?restore_result=<key> without the ledger's login (restore_show_result()). The reason typed in the admin panel comes back after a refusal from the session, not from the POST.
 @session_start();
 $s_id=session_id();
 ini_set('display_errors',0);
@@ -833,8 +833,21 @@ function restore_result_keep($html) {
 	global $charset, $title;
 	restore_result_prune();
 	$key = bin2hex(random_bytes(16));
-	$_SESSION['restore_result'][$key] = array('html' => $html, 'charset' => (string) $charset, 'title' => (string) $title, 'created' => time());
+	$_SESSION['restore_result'][$key] = array('html' => restore_result_strip_hidden($html), 'charset' => (string) $charset, 'title' => (string) $title, 'created' => time());
 	return $key;
+}
+
+/**
+ * Leaves out psql's own output, which restore() prints inside the HTML comment that hides it from the page (a backup of
+ * INSERT statements prints a line per row), so the kept result is only what the page shows.
+ *
+ * @param string $html what the restore printed
+ * @return string the same without the comment, or unchanged when the comment is not closed
+ */
+function restore_result_strip_hidden($html) {
+	$start = strpos($html, '<!-- Saldi-kommentar');
+	$end = $start === false ? false : strpos($html, '-->', $start);
+	return $end === false ? $html : substr($html, 0, $start) . substr($html, $end + 3);
 }
 
 /**
