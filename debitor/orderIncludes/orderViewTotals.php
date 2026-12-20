@@ -25,6 +25,7 @@
 // ----------------------------------------------------------------------
 // 20261220 CL/MMR SST-1081 Created. debitor/ordre.php stores an open order's totals (sum, kostpris, moms) when it draws the order.
 //                 It now writes them only when they differ from the stored ones, and not for a session that may not change the order.
+//                 Codex round 1: the three amounts are read as float once, for the comparison and the UPDATE.
 
 /**
  * Whether this session may change sales orders, as the permission gate in includes/online.php decides a write: always
@@ -59,6 +60,9 @@ function orderSessionMayWrite(): bool
 function orderStoreViewTotals($orderId, $sum, $kostsum, $moms, bool $mayWrite): bool
 {
 	$orderId = (int) $orderId;
+	$sum = (float) $sum;
+	$kostsum = (float) $kostsum;
+	$moms = (float) $moms;
 	if (!$mayWrite || $orderId < 1) {
 		return false;
 	}
@@ -69,7 +73,7 @@ function orderStoreViewTotals($orderId, $sum, $kostsum, $moms, bool $mayWrite): 
 	$changed = false;
 	foreach (array('sum' => $sum, 'kostpris' => $kostsum, 'moms' => $moms) as $column => $value) {
 		$current = ifset($stored, $column);
-		if ($current === null || $current === '' || round((float) $current, 3) != round((float) $value, 3)) {
+		if ($current === null || $current === '' || round((float) $current, 3) != round($value, 3)) {
 			$changed = true;
 		}
 	}

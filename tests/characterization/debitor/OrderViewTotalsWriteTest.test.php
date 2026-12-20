@@ -16,10 +16,12 @@
 //
 // History:
 // 20261220 CL/MMR SST-1081 Created.
+//                 Codex round 1: the test user's password comes from TestCredentials.
 
 declare(strict_types=1);
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
+require_once __DIR__ . '/../../TestCredentials.php';
 
 final class OrderViewTotalsWriteTest extends CharacterizationTestCase
 {
@@ -116,7 +118,8 @@ final class OrderViewTotalsWriteTest extends CharacterizationTestCase
     {
         $role = (int) self::one('INSERT INTO roles (role_key, navn) VALUES (NULL, $1) RETURNING id', ["SST-1081 $level"])['id'];
         self::rows('INSERT INTO role_permissions (role_id, permission_key, level) VALUES ($1, $2, $3)', [$role, 'debitor.ordre', $level]);
-        self::rows("INSERT INTO brugere (brugernavn, kode, rettigheder, role_id) VALUES ('chartest', '', $1, $2)", [str_repeat('1', 16), $role]);
+        self::rows("INSERT INTO brugere (brugernavn, kode, rettigheder, role_id) VALUES ('chartest', $1, $2, $3)",
+            [md5(TestCredentials::password('order_view_totals')), str_repeat('1', 16), $role]);
         self::rows("INSERT INTO settings (var_grp, var_name, var_value, var_description) VALUES ('permissions', 'enforce', 'deny', 'SST-1081 test')");
         $master = CharacterizationEnv::connect(CharacterizationEnv::masterDb());
         try {

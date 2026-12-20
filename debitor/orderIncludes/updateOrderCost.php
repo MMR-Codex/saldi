@@ -2,8 +2,8 @@
 @session_start();
 $s_id=session_id();
 
-// 20261220 CL/MMR SST-1081 The function read an undefined $orderId, reused $id as its result and counted it (a fatal TypeError on PHP 8),
-//                 and debitor/ordre.php called it with the text '$id'. It now takes the order id and sets each line's cost.
+// 20261220 CL/MMR SST-1081 The function read an undefined $orderId, reused $id as its result and counted it (a fatal TypeError on PHP 8).
+//                 debitor/ordre.php called it with the text '$id'. It now takes the order id and sets each line's cost.
 
 /**
  * Gives every item line of an order the item's cost price (varer.kostpris) when the line's own cost price differs or is
