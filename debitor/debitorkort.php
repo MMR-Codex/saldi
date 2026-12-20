@@ -157,7 +157,8 @@
 // 20261215 CL/SS SD-910 That reload keeps returside, ordre_id and fokus, so Tilbage still goes back to the order.
 // 20261218 CL/MJ SST-1166 A printed invoice overview over several sheets no longer has the buttons on top of its last rows.
 // 20261220 CL/MMR SST-1209 Gem on a company's first customer card no longer stops with «count(): ... null given».
-//                 The card posts no status fields while the company has no statuses.
+//                 Without posted status fields the save uses the stored statuses and rewrites them only to add or rename one.
+//                 A new or renamed status is escaped once, where the statuses are written.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -399,12 +400,20 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 		$rename_category = isset($_POST['rename_category']) ? $_POST['rename_category'] : NULL;
 
 		$status = db_escape_string(trim($_POST['status']));
-		(isset($_POST['ny_status'])) ? $ny_status = db_escape_string(trim($_POST['ny_status'])) : $ny_status = '';
-		// A company's first card has no statuses yet (grupper art 'DebInfo' is made when the card opens), so none are posted
-		$status_id = if_isset($_POST['status_id'], array());
-		$status_beskrivelse = if_isset($_POST['status_beskrivelse'], array());
+		$ny_status = trim((string) ifset($_POST, 'ny_status', '')); // escaped once, where box3/box4 are written
+		// A company's first card draws no status fields: grupper art 'DebInfo' is made when that card opens.
+		// Such a save works on the stored statuses, so it neither stops nor clears statuses another card has added since.
+		$statusFieldsPosted = isset($_POST['status_id']);
+		if ($statusFieldsPosted) {
+			$status_id = if_array($_POST, 'status_id');
+			$status_beskrivelse = if_array($_POST, 'status_beskrivelse');
+		} else {
+			$debInfo = db_fetch_array(db_select("select box3, box4 from grupper where art='DebInfo'", __FILE__ . " linje " . __LINE__));
+			$status_id = ($debInfo && (string) $debInfo['box3'] !== '') ? explode(chr(9), (string) $debInfo['box3']) : array();
+			$status_beskrivelse = ($debInfo && (string) $debInfo['box4'] !== '') ? explode(chr(9), (string) $debInfo['box4']) : array();
+		}
 		$status_antal = count($status_id);
-		$rename_status = if_isset($_POST['rename_status']);
+		$rename_status = ifset($_POST, 'rename_status');
 
 		if ($gl_kontotype == 'privat') {
 			// 20261029 CL/MJ SST-892 A private card switched to Erhverv (by hand or by a CVR lookup) keeps the
@@ -575,7 +584,11 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 
 		// Reset rename status and update database
 		$rename_status = 0;
-		db_modify("UPDATE grupper SET box3 = '$box3', box4 = '$box4' WHERE art = 'DebInfo'", __FILE__ . " linje " . __LINE__);
+		// A card without status fields changes the stored statuses only when it adds or renames one
+		if ($statusFieldsPosted || $ny_status !== '') {
+			$qtxt = "UPDATE grupper SET box3 = '" . db_escape_string((string) $box3) . "', box4 = '" . db_escape_string((string) $box4) . "' WHERE art = 'DebInfo'";
+			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+		}
 
 
 		######### Tjekker om kontonr er integer

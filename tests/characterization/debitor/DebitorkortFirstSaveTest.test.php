@@ -7,13 +7,15 @@
 // is opened creates it, draws no status fields, and Gem then stopped with «count(): Argument #1 ($value) must be of
 // type Countable|array, null given» (status_id was not posted), so the customer was not created.
 //
-// Pins: with no DebInfo row a new customer is saved from the card without a PHP error, and a company that has
-// statuses still keeps them when a card is saved.
+// Pins: with no DebInfo row a new customer is saved from the card without a PHP error or a warning about the status
+// fields and gets an account number; a company that has statuses keeps them; a card opened before another card added
+// a status does not clear it; a status can be added (also with an apostrophe), selected and renamed.
 //
 // Requires the docker-compose stack - skips cleanly otherwise.
 //
 // History:
 // 20261220 CL/MMR SST-1209 Created.
+//                 Codex round 1: a card opened before another card added a status keeps that status; add, select and rename are pinned.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -54,45 +56,118 @@ final class DebitorkortFirstSaveTest extends CharacterizationTestCase
 	}
 
 	/**
-	 * Opens an empty card, fills in a new customer's name and saves it with Gem/opdatér (the card gives the account number).
+	 * The fields of an empty card, as a browser would post them.
 	 *
-	 * @return array{html:string, alerts:list<string>, warnings:list<string>, posted:list<string>}
+	 * @return array<string, string>
 	 */
-	private function createCustomer(string $name): array
+	private function openEmptyCard(): array
+	{
+		return PageForm::fields($this->request('', '')['html'], 'debitorkort');
+	}
+
+	/**
+	 * Fills in a new customer's name on a card's fields and saves it with Gem/opdatér (the card gives the account
+	 * number).
+	 *
+	 * @param array<string, string>|null $fields an opened card's fields, or NULL to open an empty card now
+	 * @param array<string, string> $extra other fields to post, e.g. ny_status
+	 * @return array{html:string, alerts:list<string>, warnings:list<string>, posted:list<string>, name:string, kontonr:string}
+	 */
+	private function createCustomer(string $name, ?array $fields = null, array $extra = array()): array
 	{
 		$name .= ' ' . bin2hex(random_bytes(3));
 		$this->names[] = $name;
-		$card = $this->request('', '');
-		$fields = PageForm::fields($card['html'], 'debitorkort');
+		$fields = $fields ?? $this->openEmptyCard();
 		$fields['firmanavn'] = $name;
 		$fields['submit'] = 'Gem/opdatér';
-		$saved = $this->request('', http_build_query($fields));
+		$saved = $this->request('', http_build_query(array_merge($fields, $extra)));
 		$this->assertDoesNotMatchRegularExpression('/Fatal error|TypeError|count\(\)/', $saved['html'] . implode("\n", $saved['warnings']), 'Gem runs without a PHP error');
-		return $saved + array('name' => $name);
+		$this->assertSame(array(), preg_grep('/status_id|status_beskrivelse|rename_status|ny_status/', $saved['warnings']), 'no warning about the status fields');
+		$row = self::one("SELECT kontonr FROM adresser WHERE firmanavn = $1 AND art = 'D'", array($name));
+		$this->assertNotNull($row, 'the customer is created');
+		$this->assertNotSame('', trim((string) $row['kontonr']), 'with an account number');
+		return $saved + array('name' => $name, 'kontonr' => (string) $row['kontonr']);
+	}
+
+	/** @return array{box3: ?string, box4: ?string} the stored status ids and names */
+	private static function statuses(): array
+	{
+		$row = self::one("SELECT box3, box4 FROM grupper WHERE art = 'DebInfo'");
+		return array('box3' => $row['box3'] ?? null, 'box4' => $row['box4'] ?? null);
+	}
+
+	private static function customerStatus(string $name): string
+	{
+		return (string) self::one("SELECT status FROM adresser WHERE firmanavn = $1 AND art = 'D'", array($name))['status'];
+	}
+
+	private static function withStatuses(string $ids, string $names): void
+	{
+		self::rows("DELETE FROM grupper WHERE art = 'DebInfo'");
+		self::rows("INSERT INTO grupper (beskrivelse, art, box3, box4) VALUES ('Div DebitorInfo', 'DebInfo', $1, $2)", array($ids, $names));
 	}
 
 	public function test_the_first_customer_in_a_company_without_statuses_is_saved(): void
 	{
 		self::rows("DELETE FROM grupper WHERE art = 'DebInfo'");
 
-		$saved = $this->createCustomer('Første kunde SST');
-
-		$this->assertNotNull(
-			self::one("SELECT id FROM adresser WHERE firmanavn = $1 AND art = 'D'", array($saved['name'])),
-			'the customer is created'
-		);
+		$this->createCustomer('Første kunde SST');
 	}
 
 	public function test_a_company_with_statuses_keeps_them(): void
 	{
+		self::withStatuses("1\t2", "Aktiv\tPassiv");
+
+		$this->createCustomer('Kunde med status SST');
+
+		$this->assertSame(array('box3' => "1\t2", 'box4' => "Aktiv\tPassiv"), self::statuses(), 'the statuses are kept');
+	}
+
+	public function test_a_card_opened_before_another_added_a_status_keeps_that_status(): void
+	{
 		self::rows("DELETE FROM grupper WHERE art = 'DebInfo'");
-		self::rows("INSERT INTO grupper (beskrivelse, art, box3, box4) VALUES ('Div DebitorInfo', 'DebInfo', $1, $2)", array("1\t2", "Aktiv\tPassiv"));
+		$cardA = $this->openEmptyCard(); // makes the DebInfo row; A draws no status fields
+		$cardB = $this->openEmptyCard(); // B draws the (empty) status list
+		$b = $this->createCustomer('Kunde B SST', $cardB, array('ny_status' => 'TestNy'));
+		$afterB = self::statuses();
+		$this->assertStringContainsString('TestNy', (string) $afterB['box4'], 'B added its status');
+		$statusB = self::customerStatus($b['name']);
+		$this->assertContains($statusB, explode("\t", (string) $afterB['box3']), 'B has that status');
 
-		$saved = $this->createCustomer('Kunde med status SST');
+		$this->createCustomer('Kunde A SST', $cardA);
 
-		$this->assertNotNull(self::one("SELECT id FROM adresser WHERE firmanavn = $1 AND art = 'D'", array($saved['name'])), 'the customer is created');
-		$row = self::one("SELECT box3, box4 FROM grupper WHERE art = 'DebInfo'");
-		$this->assertSame("1\t2", $row['box3'], 'the status ids are kept');
-		$this->assertSame("Aktiv\tPassiv", $row['box4'], 'the status names are kept');
+		$this->assertSame($afterB, self::statuses(), 'saving A leaves the statuses as B left them');
+		$this->assertContains(self::customerStatus($b['name']), explode("\t", (string) self::statuses()['box3']), "B's status still exists");
+	}
+
+	public function test_the_first_card_can_add_a_status(): void
+	{
+		self::rows("DELETE FROM grupper WHERE art = 'DebInfo'");
+
+		$saved = $this->createCustomer('Ny status SST', null, array('ny_status' => "Kunde's egen"));
+
+		$statuses = self::statuses();
+		$this->assertSame("Kunde's egen", $statuses['box4'], 'the new status is stored once, with its apostrophe');
+		$this->assertSame('1', $statuses['box3']);
+		$this->assertSame('1', self::customerStatus($saved['name']), 'and given to the customer');
+	}
+
+	public function test_a_status_can_be_selected(): void
+	{
+		self::withStatuses("1\t2", "Aktiv\tPassiv");
+
+		$saved = $this->createCustomer('Valgt status SST', null, array('status' => '2'));
+
+		$this->assertSame('2', self::customerStatus($saved['name']));
+		$this->assertSame(array('box3' => "1\t2", 'box4' => "Aktiv\tPassiv"), self::statuses());
+	}
+
+	public function test_a_status_can_be_renamed(): void
+	{
+		self::withStatuses("1\t2", "Aktiv\tPassiv");
+
+		$this->createCustomer('Omdøbt status SST', null, array('rename_status' => '2', 'ny_status' => "Pas'siv"));
+
+		$this->assertSame(array('box3' => "1\t2", 'box4' => "Aktiv\tPas'siv"), self::statuses());
 	}
 }
