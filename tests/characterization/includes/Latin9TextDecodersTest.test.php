@@ -7,17 +7,20 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 /**
- * SST-1062 review (PR #1417): the helpers that turn findtekst() output into UTF-8 for JSON or JavaScript read a LATIN9
- * installation's text as Windows-1252, as findtekst() stores it since SST-1062 (and the browser posts it). They read
- * ISO-8859-1 (or ISO-8859-15), so – € Š came out as the control characters U+0096, U+0080, U+008A (and ½ as œ in
- * jsString()). tutorial_utf8() also left a text whose Windows-1252 bytes are valid UTF-8 (ÅŠ is C5 8A) unconverted.
+ * SST-1062 review (PR #1417): the helpers that turn findtekst() output into UTF-8 for JSON read a LATIN9 installation's
+ * text as Windows-1252, as findtekst() stores it since SST-1062 (and the browser posts it). They read ISO-8859-1, so
+ * – € Š came out as the control characters U+0096, U+0080, U+008A. tutorial_utf8() also left a text whose Windows-1252
+ * bytes are valid UTF-8 (ÅŠ is C5 8A) unconverted. The help panel's texts (data-txt) are ASCII JSON, so the browser
+ * reads «hverdage 9–16» right whichever charset it picks for the page (a LATIN9 page says ISO-8859-1).
+ * jsString() is not changed here: the product lookup hands it ISO-8859-15 text (€ is A4), so it has two encodings.
  *
- * The helpers run as they stand in the page files: tutorial_utf8() and jsString() from their include files,
- * topbar_utf8() and the dashboard's $u8 closure cut out of index/mainIncludes/topbar.php and index/dashboard.php
+ * The helpers run as they stand in the page files: tutorial_utf8() from its include file, topbar_utf8(), topbar_h(),
+ * topbar_help_host() and the dashboard's $u8 closure cut out of index/mainIncludes/topbar.php and index/dashboard.php
  * (those files print the page when included). UTF8 installations are unchanged.
  *
  * History:
  * 20261220 CL/MMR Created (SST-1062 review, PR #1417).
+ *                 Codex round 3: the help panel's data-txt is ASCII JSON; jsString() stays as it is (product lookup).
  */
 #[RunTestsInSeparateProcesses]
 #[PreserveGlobalState(false)]
@@ -96,13 +99,35 @@ final class Latin9TextDecodersTest extends TestCase
 		self::assertSame(self::UTF8, $u8(self::UTF8));
 	}
 
-	public function testJsStringReadsALatin9TextAsWindows1252(): void
+	/**
+	 * The help panel's texts reach the page as JSON in an HTML attribute. With JSON_UNESCAPED_UNICODE the UTF-8 bytes of
+	 * – stood there as they are, and a page the browser reads as Windows-1252 (a LATIN9 page says ISO-8859-1) showed
+	 * «hverdage 9â€“16». ASCII JSON (\u2013) reads the same in any charset.
+	 */
+	public function testTheHelpPanelTextsAreAsciiJsonThatReadsTheSameInEveryPageCharset(): void
 	{
-		require_once self::ROOT . '/includes/stdFunc/jsString.php';
+		eval(self::cut('index/mainIncludes/topbar.php', 'function topbar_utf8(', "\n}\n"));
+		eval(self::cut('index/mainIncludes/topbar.php', 'function topbar_h(', "\n}\n"));
+		eval(self::cut('index/mainIncludes/topbar.php', 'function topbar_help_host(', "\n}\n"));
+		eval('function findtekst($id, $sprog) { $p = explode("|", (string) $id, 2); return $p[0] === "8716" ? "hverdage 9\x9616 \x80 \xE6\xF8\xE5" : mb_convert_encoding((string) ($p[1] ?? $p[0]), "Windows-1252", "UTF-8"); }');
 		$GLOBALS['db_encode'] = 'LATIN9';
-		self::assertSame(json_encode(self::UTF8, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT), jsString(array(self::STORED)));
-		self::assertSame('"\u00bd \u20ac"', jsString(array("\xBD", ' ', "\x80")), '½ and € as the browser posted them');
-		$GLOBALS['db_encode'] = 'UTF8';
-		self::assertSame(json_encode(self::UTF8, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT), jsString(array(self::UTF8)));
+		ob_start();
+		topbar_help_host(array('langId' => 1, 'helpSupportSend' => 0, 'helpRecords' => 0), 1);
+		$html = (string) ob_get_clean();
+		self::assertSame(1, preg_match('/ data-txt="([^"]*)"/', $html, $m), 'the help panel has its texts');
+		self::assertSame(1, preg_match('/^[\x20-\x7E]*$/', $m[1]), 'the attribute is ASCII');
+		foreach (array('UTF-8', 'Windows-1252') as $pageCharset) {
+			// What the browser does: decode the page bytes in its charset, then the entities, then JSON.parse().
+			$attribute = html_entity_decode(mb_convert_encoding($m[1], 'UTF-8', $pageCharset), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+			$txt = json_decode($attribute, true);
+			self::assertSame('hverdage 9–16 € æøå', $txt['8716'], "page read as $pageCharset");
+			self::assertSame('Hjælp og Saldi AI', $txt['8700'], "page read as $pageCharset");
+		}
+	}
+
+	public function testTheGreetingAndSearchTextsAreAsciiJsonToo(): void
+	{
+		$src = (string) file_get_contents(self::ROOT . '/index/mainIncludes/topbar.php');
+		self::assertStringNotContainsString('JSON_UNESCAPED_UNICODE', $src, 'every data-txt in the top bar is ASCII JSON');
 	}
 }
