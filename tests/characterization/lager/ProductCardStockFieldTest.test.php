@@ -14,6 +14,7 @@
 // History:
 // 20261220 CL/MMR SST-1205 Created.
 //                 With «Bekræft lagerændring» on, an empty field counts as that warehouse's current stock in the question and in stocklog.
+//                 OK books nothing for that warehouse, so stock that arrives before Gem or while the question is open is kept.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -82,7 +83,8 @@ final class ProductCardStockFieldTest extends CharacterizationTestCase
 	 * Opens the card, puts these values in the stock fields and saves it with Gem.
 	 *
 	 * @param array<int, string> $stockFields warehouse => what the user typed
-	 * @return string stdout and stderr of the save
+	 * @param array<string, string> $extra other form fields to change, by field name (e.g. 'notes')
+	 * @return array{exit: int, stdout: string, stderr: string} the save request, as runChild() returns it
 	 */
 	private function saveCard(array $stockFields, array $extra = array()): array
 	{
@@ -117,7 +119,7 @@ final class ProductCardStockFieldTest extends CharacterizationTestCase
 	/**
 	 * Answers the «Du er ved at ændre lagerbeholdningen» question the save drew, with OK (and a reason and initials) or Afbryd.
 	 *
-	 * @return array{stdout: string, stderr: string}
+	 * @return array{exit: int, stdout: string, stderr: string} the answer request, as runChild() returns it
 	 */
 	private function answer(string $dialog, bool $ok): array
 	{
@@ -132,6 +134,26 @@ final class ProductCardStockFieldTest extends CharacterizationTestCase
 		$res = self::runChild('run_product_card_page.php', array(CharacterizationEnv::sessionId(), 'id=' . $this->itemId, http_build_query($fields)));
 		$this->assertNoNewDiagnostics($res['stderr']);
 		return $res;
+	}
+
+	/** Stock arriving in a warehouse (a purchase receipt): a batch and the stock rows, as a receipt books them. */
+	private function receive(int $warehouse, float $qty): void
+	{
+		self::rows(
+			"INSERT INTO batch_kob (kobsdate, fakturadate, vare_id, variant_id, linje_id, ordre_id, pris, antal, rest, lager)
+			 VALUES (CURRENT_DATE, CURRENT_DATE, $1, 0, 0, 0, 75, $2, $2, $3)",
+			array($this->itemId, $qty, $warehouse)
+		);
+		self::rows('UPDATE lagerstatus SET beholdning = beholdning + $1 WHERE vare_id = $2 AND lager = $3', array($qty, $this->itemId, $warehouse));
+		self::rows('UPDATE varer SET beholdning = beholdning + $1 WHERE id = $2', array($qty, $this->itemId));
+	}
+
+	/** @return array{rest: float, salesInWarehouse2: int} what the purchase batches hold, and the sales booked from warehouse 2 */
+	private function batches(): array
+	{
+		$rest = self::one('SELECT COALESCE(SUM(rest), 0) AS rest FROM batch_kob WHERE vare_id = $1', array($this->itemId));
+		$sales = self::one('SELECT count(*) AS n FROM batch_salg WHERE vare_id = $1 AND lager = 2', array($this->itemId));
+		return array('rest' => (float)$rest['rest'], 'salesInWarehouse2' => (int)$sales['n']);
 	}
 
 	/** @return list<float> the corrections stocklog holds for the item */
@@ -245,5 +267,39 @@ final class ProductCardStockFieldTest extends CharacterizationTestCase
 		$this->assertSame('Note med tomt felt', $withEmpty, 'the other fields of the card are saved');
 		$this->assertSame('Note med tal', $withNumbers);
 		$this->assertEquals(array(1 => 3.0, 2 => 7.0), $this->stock());
+	}
+
+	public function testStockArrivingWhileTheQuestionIsOpenIsKept(): void
+	{
+		$this->confirmOn();
+		$saved = $this->saveCard(array(1 => '3', 2 => ''));
+		$this->assertSame('12 -> 10', self::asks($saved['stdout']));
+
+		$this->receive(2, 2);
+		$this->answer($saved['stdout'], true);
+
+		$this->assertEquals(array(1 => 3.0, 2 => 9.0), $this->stock(), 'OK books lager 1 only; the 2 that arrived on lager 2 stay');
+		$this->assertSame(array(-2.0), $this->corrections(), 'one correction, the change asked about');
+		$this->assertSame(array('rest' => 12.0, 'salesInWarehouse2' => 0), $this->batches(), 'the batches hold 12 and nothing is sold from lager 2');
+	}
+
+	public function testStockArrivingBeforeGemIsKept(): void
+	{
+		$this->confirmOn();
+		$open = self::runChild('run_product_card_page.php', array(CharacterizationEnv::sessionId(), 'id=' . $this->itemId));
+		$fields = PageForm::fields($open['stdout'], 'varekort');
+		$this->receive(2, 2);
+		$fields['ny_lagerbeh[1]'] = '3';
+		$fields['ny_lagerbeh[2]'] = '';
+		$fields['saveItem'] = 'Gem';
+		$saved = self::runChild('run_product_card_page.php', array(CharacterizationEnv::sessionId(), 'id=' . $this->itemId, http_build_query($fields)));
+		$this->assertNoNewDiagnostics($saved['stderr']);
+		$this->assertSame('12 -> 10', self::asks($saved['stdout']), 'the question is about the card as it was shown');
+
+		$this->answer($saved['stdout'], true);
+
+		$this->assertEquals(array(1 => 3.0, 2 => 9.0), $this->stock(), 'the receipt on lager 2 is kept');
+		$this->assertSame(array(-2.0), $this->corrections());
+		$this->assertSame(array('rest' => 12.0, 'salesInWarehouse2' => 0), $this->batches());
 	}
 }
