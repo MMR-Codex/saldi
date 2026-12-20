@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/formfunk.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- includes/formfunk.php --- ver 5.1.1 --- 2026-12-20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -105,6 +105,7 @@
 //                 The lookup is skipped (form_variable_column_exists() in formFuncIncludes/formVariableColumn.php): on a normal row the variable's text prints as before («Ukendt eget_Ordre»), on a page-break row (!S, skriv()) it prints blank, as a column with no row does.
 //                 Each variable starts without a lookup result, so it never reads the one before it; $afdeling_note is blank without a department note.
 //                 The employee lookups ($ansat_...) escape the order's reference, so an apostrophe in it no longer gives a database error.
+// 20261220 CL/MMR SST-1194 formularprint() looks up the delivery number per delivery note in a batch print, so each note has its own order's number and delivered quantity.
 
 require_once __DIR__ . '/formFuncIncludes/htmlStyle.php';
 require_once __DIR__ . '/formFuncIncludes/htmlLayoutVersion.php';
@@ -1240,6 +1241,8 @@ if (!function_exists('formularprint')) {
 		$printBatchName = $printfilnavn ?? 'udskrift';
 		$printBatchDocuments = array();
 		unset($_SESSION['printBatch']);
+		// SST-1194 The delivery number the caller chose (a single delivery note); 0 looks up each order's latest.
+		$requestedLevNr = (int) $lev_nr;
 		for ($o = 0; $o < $ordre_antal; $o++) {
 			$printBatchIndex = null;
 			#		$psfp=$psfp1;
@@ -1650,11 +1653,16 @@ if (!function_exists('formularprint')) {
 				exit;
 			}
 
-			if ($formular == 3 && !$lev_nr) {
-				$qtxt = "select MAX(lev_nr) as lev_nr from batch_salg where ordre_id = $ordre_id[$o]";
-				$r2 = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-				$lev_nr = (int) $r2['lev_nr'];
-			}  
+			if ($formular == 3) {
+				// SST-1194 Each delivery note in a batch looks up its own order's latest delivery,
+				// instead of keeping the number found for the first order.
+				$lev_nr = $requestedLevNr;
+				if (!$lev_nr) {
+					$qtxt = "select MAX(lev_nr) as lev_nr from batch_salg where ordre_id = $ordre_id[$o]";
+					$r2 = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+					$lev_nr = (int) $r2['lev_nr'];
+				}
+			}
 			if ($formular == 3 || $formular == 9)
 				$udskriv_til = 'PDF';
 			if ($mail_fakt && $formular != 3 && $udskriv_til == 'email') {
