@@ -27,6 +27,7 @@ use PHPUnit\Framework\TestCase;
  * History:
  * 20261218 CL/MMR SST-1113 Created.
  * 20261220 CL/MMR SST-1113 Review (Saul 19/12): encoding, .tmp name, sequence after a failed insert, own folder, removal of old imported files.
+ * 20261220 CL/MMR SST-1113 Codex r5: MySQL latin1 is Windows-1252 (bytes 80/93/94); a file with text the connection cannot hold stays and goes in unchanged later.
  */
 #[RunTestsInSeparateProcesses]
 final class RestoreLogKeptImportTest extends TestCase
@@ -378,5 +379,49 @@ final class RestoreLogKeptImportTest extends TestCase
         self::assertFileExists($file . '.imported', 'the time of a new .imported file is the import');
         self::assertSame(0, restore_log_import_kept($this->dir));
         self::assertFileExists($file . '.imported');
+    }
+
+    public function test_mysql_latin1_is_kept_as_windows_1252(): void
+    {
+        // Codex r5: MySQL's latin1 sends the euro sign as 0x80 and quotation marks as 0x93/0x94 (Windows-1252, as MySQL
+        // turns latin1 into utf8mb4). Read as ISO-8859-1 they became the control characters U+0080, U+0093 and U+0094.
+        $GLOBALS['db_encode'] = 'LATIN9';
+        foreach (['mysqli', 'mysql'] as $type) {
+            $GLOBALS['db_type'] = $type;
+            self::assertSame('Windows-1252', restore_log_charset());
+            $row = self::row(1, '2026-11-20 09:00:00', 'kept.1');
+            $row['detaljer'] = "S\xF8ren \x80 \xE6\xF8\xE5 \x93test\x94";
+            $file = restore_log_keep_file($this->dir, [$row]);
+            self::assertSame('Søren € æøå “test”', json_decode((string) file_get_contents($file), true)[0]['detaljer'], $type);
+            self::assertSame([$row], restore_log_rows_recode(json_decode((string) file_get_contents($file), true), 'UTF-8', 'Windows-1252'), 'and back the same bytes');
+            unlink($file);
+        }
+        $GLOBALS['db_type'] = 'postgresql';
+        self::assertSame('ISO-8859-15', restore_log_charset());
+    }
+
+    public function test_text_the_connection_cannot_hold_is_not_imported_and_goes_in_unchanged_later(): void
+    {
+        // Codex r5: kept over UTF-8, imported over LATIN9, «🌱» became «?» and the file was marked .imported.
+        $row = self::row(1, '2026-11-20 09:00:00', 'kept.1');
+        $row['detaljer'] = 'Søren € 🌱';
+        $file = restore_log_keep_file($this->dir, [$row]);
+        self::tableMadeByUpdate();
+
+        pg_set_client_encoding(self::$conn, 'LATIN9');
+        $GLOBALS['db_encode'] = 'LATIN9';
+        self::assertSame(0, restore_log_import_kept($this->dir));
+        self::assertFileExists($file, 'the file stays');
+        self::assertFileDoesNotExist($file . '.imported');
+        self::assertSame([], self::log(), 'nothing went in');
+        self::assertStringContainsString('cannot hold; nothing imported', $this->serverLog());
+        self::assertStringNotContainsString('Søren', $this->serverLog(), 'the rows are not written to the log');
+
+        pg_set_client_encoding(self::$conn, 'UTF8');
+        $GLOBALS['db_encode'] = 'UTF8';
+        self::assertSame(1, restore_log_import_kept($this->dir));
+        self::assertSame('Søren € 🌱', pg_fetch_result(pg_query(self::$conn, "SELECT detaljer FROM audit_log WHERE id = 1"), 0, 0));
+        rename($file . '.imported', $file);
+        self::assertSame(0, restore_log_import_kept($this->dir), 'and once');
     }
 }
