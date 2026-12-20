@@ -5,7 +5,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- index/dashboard.php --- ver 5.1.1 --- 2026.12.16 ---
+// ---- index/dashboard.php --- ver 5.1.1 --- 2026.12.20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -83,6 +83,7 @@
 // 20261216 CL/MMR SST-1140 Ubetalte salgsfakturaer: the first column is headed Fakturanr./Bilag (dashboard.unpaid.number_heading), and an item from a cash journal whose invoice field is empty or holds the voucher number shows Bilag <voucher no.> (dashboard.unpaid.voucher), also in the row's Åbn title.
 //                 css/dashboard.css ?v=13: the column is wide enough for the heading and Bilag with a six-digit number.
 //                 The list sits in .db-inv-scroll, which scrolls sideways in a narrow card while the footer links stay put.
+// 20261220 CL/MMR SST-1062 Review (PR #1417): the labels' UTF-8 ($u8) reads a LATIN9 installation's texts as Windows-1252, as findtekst() stores them, so «Forfalden 1–15 dage» keeps its dash.
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -253,7 +254,7 @@ $tx = function ($t) use ($sprog_id) {
 	return findtekst($t, $sprog_id);
 };
 $u8 = function ($s) use ($charset) {
-	return $charset === 'UTF-8' ? (string) $s : mb_convert_encoding((string) $s, 'UTF-8', 'ISO-8859-1');
+	return $charset === 'UTF-8' ? (string) $s : mb_convert_encoding((string) $s, 'UTF-8', 'Windows-1252');
 };
 // Numbers follow the user's language: 1.234,5 in Danish and Norwegian, 1,234.5 in English.
 $GLOBALS['dashDec'] = ((int) $sprog_id === 2) ? '.' : ',';
