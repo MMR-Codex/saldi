@@ -234,6 +234,8 @@
 // 20261112 CL/MJ SST-924 krediter(): a credited sale whose batch is not received yet (rest NULL) goes back on another batch of the item instead (CodeRabbit).
 // 20261215 CL/MJ SST-883 krediter(): a credited sale's batch in a warehouse that was taken out of use is skipped, and the return takes a batch in the warehouse linjeopdat() posts it to (CodeRabbit).
 //                linjeopdat() does the same when a line's own delivery of an item without batch control is taken back.
+// 20261215 CL/SS SST-821 sidehoved() menu T: Tilbage follows the returside (e.g. Kassespor, popup luk.php) instead of always the order list; order-list and order targets keep the order list.
+//                The returside goes through nav_sanitize_returside() first: finans/ordre.php passes it straight from the request (review).
 // 20261216 CL/MMR SST-1144 m_rabat() gives a line priced 0 no quantity discount; it hands the amount to the order page, which says that the two cannot go together.
 //                 Its update casts the ids, price, discount and cost and escapes the discount type (Codex).
 //                 The price is a number before the item's price replaces it, so a VAT-exempt line's '0.000' counts as 0 (Codex).
@@ -4102,7 +4104,12 @@ function sidehoved($id, $returside, $kort, $fokus, $tekst)
 		include_once '../includes/top_header.php';
 		include_once '../includes/top_menu.php';
 		print "<div id=\"header\">";
-		print "<div class=\"headerbtnLft headLink\"><a href=../debitor/ordreliste.php accesskey=L title='Klik her for at komme tilbage til ordreliste' onclick=\"return performance.now() - Number(this.dataset.ready || 0) > 600;\"><i class='fa fa-close fa-lg'></i> &nbsp;" . findtekst(30, $sprog_id) . "</a><script>(function(s){var a=s.previousElementSibling;if(a){a.dataset.ready=performance.now();}})(document.currentScript)</script></div>";
+		$tilbageHref = '../debitor/ordreliste.php';
+		$safeReturside = nav_sanitize_returside($returside);
+		if ($safeReturside !== '' && strpos($safeReturside, 'ordreliste.php') === false && strpos($safeReturside, 'ordre.php') === false) {
+			$tilbageHref = $safeReturside;
+		}
+		print "<div class=\"headerbtnLft headLink\"><a href=\"" . htmlspecialchars($tilbageHref, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "\" accesskey=L title='Klik her for at komme tilbage til ordreliste' onclick=\"return performance.now() - Number(this.dataset.ready || 0) > 600;\"><i class='fa fa-close fa-lg'></i> &nbsp;" . findtekst(30, $sprog_id) . "</a><script>(function(s){var a=s.previousElementSibling;if(a){a.dataset.ready=performance.now();}})(document.currentScript)</script></div>";
 		print "<div class=\"headerTxt\">$tekst</div>";
 		print "<div class=\"headerbtnRght headLink\">&nbsp;&nbsp;&nbsp;</div>";
 		print "</div>";
