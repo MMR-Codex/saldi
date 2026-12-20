@@ -34,6 +34,7 @@
 //                 Only where bought minus sold then equals the batches' rest in every warehouse and variant; other items' rows are left alone and listed.
 //                 Codex: the sales and purchases are read as sums per item, warehouse and variant, and the rows to move in pages of 500, so a long history fits in memory.
 //                 A quantity that is not a number (NaN) leaves the item's sales alone.
+//                 Codex: the items are read and repaired 1.000 at a time in the same snapshot, with counters and capped texts only, so 40.000 items fit in memory.
 
 if (!function_exists('batchStockStatusKey')) {
 	/**
@@ -277,8 +278,8 @@ if (!function_exists('repairBatchStockStatus')) {
 	 *
 	 * The items are those in an item group (grupper art 'VG') with batch control (box9 'on') in any fiscal year. What
 	 * changes is decided by batchStockStatusPlan(); which batch_salg rows get their batch's warehouse, so the item card's
-	 * recount agrees, by batchSaleWarehousePlan(). The items, the batches, the sales and lagerstatus are read in one snapshot
-	 * (REPEATABLE READ), so a sale, receipt or stock transfer committed while the repair reads is either wholly in what
+	 * recount agrees, by batchSaleWarehousePlan(). The items, the batches, the sales and lagerstatus are read 1.000 items
+	 * at a time, all in one snapshot (REPEATABLE READ), so a sale, receipt or stock transfer committed while the repair reads is either wholly in what
 	 * it reads or not at all. Each item is written by one UPDATE that only takes rows still holding the figure that was
 	 * read (a batch_salg UPDATE only rows still on the warehouse that was read), and only while varer.beholdning is still
 	 * the figure that was read. A row changed since the snapshot fails
@@ -327,153 +328,181 @@ if (!function_exists('repairBatchStockStatus')) {
 			}
 			$open = true;
 			$batchItems = "SELECT id FROM varer WHERE gruppe IN (SELECT kodenr FROM grupper WHERE art = 'VG' AND trim(box9) = 'on')";
-			$items = array();
-			$q = db_select("SELECT id, varenr, beholdning FROM varer WHERE id IN ($batchItems) ORDER BY id", __FILE__ . " linje " . __LINE__);
-			while ($r = db_fetch_array($q)) {
-				$items[(int) $r['id']] = array('varenr' => (string) $r['varenr'], 'beholdning' => $r['beholdning']);
-			}
-			$rests = array();
-			$rows = array();
-			$bought = array();
-			$sold = array();
-			if ($items) {
-				// The GROUP BY repeats the expressions (doc/ai/convention_sql_alias_resolution.md).
-				$warehouse = "CASE WHEN coalesce(lager, 0) < 1 THEN 1 ELSE lager END";
+			// The GROUP BY repeats the expressions (doc/ai/convention_sql_alias_resolution.md).
+			$warehouse = "CASE WHEN coalesce(lager, 0) < 1 THEN 1 ELSE lager END";
+			$saleSql = batchSaleWarehouseSql();
+			// Counters and capped texts only: a ledger can have tens of thousands of items with batch control, so the
+			// items are read and repaired a page at a time, all in the one snapshot and transaction.
+			$repairedItems = $listedItems = $movedItems = $saleListedItems = $movedRows = 0;
+			$listedText = $repairedText = $logText = '';
+			$logOmitted = 0;
+			$addLog = function ($line) use (&$logText, &$logOmitted) {
+				if (strlen($logText) + strlen($line) > 200000) {
+					$logOmitted++;
+				} else {
+					$logText .= ($logText === '' ? '' : '; ') . $line;
+				}
+			};
+			$addEntry = function (&$text, $entry) {
+				if (strlen($text) <= 3900) {
+					$text .= ($text === '' ? '' : ', ') . $entry;
+				}
+			};
+			$lastItem = 0;
+			do {
+				$items = $rests = $rows = $bought = $sold = array();
+				$qtxt = "SELECT id, varenr, beholdning FROM varer WHERE id IN ($batchItems) AND id > $lastItem ORDER BY id LIMIT 1000";
+				$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+				while ($r = db_fetch_array($q)) {
+					$items[(int) $r['id']] = array('varenr' => (string) $r['varenr'], 'beholdning' => $r['beholdning']);
+					$lastItem = (int) $r['id'];
+				}
+				$pageSize = count($items);
+				if (!$pageSize) {
+					break;
+				}
+				$inPage = implode(', ', array_keys($items));
 				$qtxt = "SELECT vare_id, coalesce(variant_id, 0) AS variant, $warehouse AS warehouse, sum(rest) AS rest FROM batch_kob ";
-				$qtxt.= "WHERE vare_id IN ($batchItems) AND rest IS NOT NULL GROUP BY vare_id, coalesce(variant_id, 0), $warehouse";
+				$qtxt.= "WHERE vare_id IN ($inPage) AND rest IS NOT NULL GROUP BY vare_id, coalesce(variant_id, 0), $warehouse";
 				$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 				while ($r = db_fetch_array($q)) {
 					$rests[(int) $r['vare_id']][batchStockStatusKey($r['variant'], $r['warehouse'])] = $r['rest'];
 				}
-				$qtxt = "SELECT id, vare_id, variant_id, lager, beholdning FROM lagerstatus WHERE vare_id IN ($batchItems) ORDER BY id";
+				$qtxt = "SELECT id, vare_id, variant_id, lager, beholdning FROM lagerstatus WHERE vare_id IN ($inPage) ORDER BY id";
 				$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 				while ($r = db_fetch_array($q)) {
 					$rows[(int) $r['vare_id']][] = $r;
 				}
 				// The sales and purchases only as sums per item, variant and warehouse: an item can have many thousands of rows.
 				$qtxt = "SELECT vare_id, coalesce(variant_id, 0) AS variant, $warehouse AS warehouse, sum(antal) AS antal FROM batch_kob ";
-				$qtxt.= "WHERE vare_id IN ($batchItems) GROUP BY vare_id, coalesce(variant_id, 0), $warehouse";
+				$qtxt.= "WHERE vare_id IN ($inPage) GROUP BY vare_id, coalesce(variant_id, 0), $warehouse";
 				$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 				while ($r = db_fetch_array($q)) {
 					$bought[(int) $r['vare_id']][batchStockStatusKey($r['variant'], $r['warehouse'])] = $r['antal'];
 				}
-				$saleSql = batchSaleWarehouseSql();
 				$qtxt = "SELECT vare_id, variant, warehouse, sum(antal) AS antal, sum(moving) AS moving FROM (";
 				$qtxt.= "SELECT bs.vare_id, coalesce(bs.variant_id, 0) AS variant, $saleSql[new] AS warehouse, bs.antal, ";
 				$qtxt.= "CASE WHEN $saleSql[new] <> $saleSql[now] THEN 1 ELSE 0 END AS moving FROM $saleSql[from] ";
-				$qtxt.= "WHERE bs.vare_id IN ($batchItems)) sales GROUP BY vare_id, variant, warehouse";
+				$qtxt.= "WHERE bs.vare_id IN ($inPage)) sales GROUP BY vare_id, variant, warehouse";
 				$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 				while ($r = db_fetch_array($q)) {
 					$sold[(int) $r['vare_id']][batchStockStatusKey($r['variant'], $r['warehouse'])] = array('antal' => $r['antal'], 'moving' => $r['moving']);
 				}
-			}
-			$plan = batchStockStatusPlan($items, $rests, $rows);
-			$salePlan = batchSaleWarehousePlan($items, $rests, $bought, $sold);
-			$log = array();
-			$repairedEntries = array();
-			foreach ($plan['changes'] as $vareId => $itemChanges) {
-				$set = $where = $done = array();
-				foreach ($itemChanges as $id => $change) {
-					$set[] = "WHEN $id THEN $change[new]";
-					$where[] = "(id = $id AND " . ($change['old'] === null ? 'beholdning IS NULL' : "beholdning = $change[old]") . ')';
-					$done[] = "id $id " . ($change['old'] === null ? 'NULL' : $change['old']) . " -> $change[new]";
-				}
-				$card = batchStockStatusNumber($items[$vareId]['beholdning']);
-				$cardCheck = $items[$vareId]['beholdning'] === null ? 'beholdning IS NULL' : "beholdning = $card";
-				$qtxt = "UPDATE lagerstatus SET beholdning = CASE id " . implode(' ', $set) . " END WHERE vare_id = " . (int) $vareId;
-				$qtxt.= " AND (" . implode(' OR ', $where) . ")";
-				$qtxt.= " AND vare_id IN (SELECT id FROM varer WHERE id = " . (int) $vareId . " AND $cardCheck)";
-				$written = db_modify($qtxt, __FILE__ . " linje " . __LINE__, false, null, true);
-				if (!is_int($written) || $written !== count($itemChanges)) {
-					// A sale, return, receipt or transfer changed the item since the snapshot: try again at the next login.
-					$open = false;
-					transaktion('rollback');
-					error_log("Saldi $db: SST-1029 lagerstatus repair of item " . $items[$vareId]['varenr'] . " (vare_id $vareId) found it changed; rolled back, the next login tries again");
-					return 'failed';
-				}
-				$log[] = 'item ' . $items[$vareId]['varenr'] . " (vare_id $vareId) " . implode(', ', $done);
-				// For the flag: the figures by warehouse (and variant), the way the stock pages show them.
-				$where = array();
-				foreach ($rows[$vareId] as $row) {
-					$where[(int) $row['id']] = 'lager ' . (int) $row['lager'] . ((int) $row['variant_id'] ? ' variant ' . (int) $row['variant_id'] : '');
-				}
-				$figures = array();
-				foreach ($itemChanges as $id => $change) {
-					$figures[] = $where[$id] . ' ' . ($change['old'] === null ? 'NULL' : $change['old']) . " -> $change[new]";
-				}
-				$repairedEntries[] = $items[$vareId]['varenr'] . ' (' . implode('; ', $figures) . ')';
-			}
-			// The sales follow their batch's warehouse, so opening the item card counts them where lagerstatus has them.
-			$movedRows = 0;
-			foreach ($salePlan['moves'] as $vareId => $expected) {
-				$card = batchStockStatusNumber($items[$vareId]['beholdning']);
-				$cardCheck = $items[$vareId]['beholdning'] === null ? 'beholdning IS NULL' : "beholdning = $card";
-				$done = array();
-				$moved = 0;
-				$lastId = 0;
-				do {
-					// A page of the rows to move, in id order; the snapshot keeps every page consistent with the plan.
-					$qtxt = "SELECT bs.id, bs.lager AS old_lager, $saleSql[new] AS new_lager FROM $saleSql[from] ";
-					$qtxt.= "WHERE bs.vare_id = " . (int) $vareId . " AND bs.id > $lastId AND $saleSql[new] <> $saleSql[now] ORDER BY bs.id LIMIT 500";
-					$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
-					$page = array();
-					$count = 0;
-					while ($r = db_fetch_array($q)) {
-						$old = ($r['old_lager'] === null || $r['old_lager'] === '') ? 'null' : (string) (int) $r['old_lager'];
-						$page[$old . ':' . (int) $r['new_lager']][] = (int) $r['id'];
-						$lastId = (int) $r['id'];
-						$count++;
+				$plan = batchStockStatusPlan($items, $rests, $rows);
+				$salePlan = batchSaleWarehousePlan($items, $rests, $bought, $sold);
+				foreach ($plan['changes'] as $vareId => $itemChanges) {
+					$set = $where = $done = array();
+					foreach ($itemChanges as $id => $change) {
+						$set[] = "WHEN $id THEN $change[new]";
+						$where[] = "(id = $id AND " . ($change['old'] === null ? 'beholdning IS NULL' : "beholdning = $change[old]") . ')';
+						$done[] = "id $id " . ($change['old'] === null ? 'NULL' : $change['old']) . " -> $change[new]";
 					}
-					foreach ($page as $oldNew => $ids) {
-						list($old, $new) = explode(':', $oldNew);
-						$qtxt = "UPDATE batch_salg SET lager = " . (int) $new . " WHERE vare_id = " . (int) $vareId;
-						$qtxt.= " AND id IN (" . implode(', ', $ids) . ") AND " . ($old === 'null' ? 'lager IS NULL' : 'lager = ' . (int) $old);
-						$qtxt.= " AND vare_id IN (SELECT id FROM varer WHERE id = " . (int) $vareId . " AND $cardCheck)";
-						$written = db_modify($qtxt, __FILE__ . " linje " . __LINE__, false, null, true);
-						if (!is_int($written) || $written !== count($ids)) {
-							$open = false;
-							transaktion('rollback');
-							error_log("Saldi $db: SST-1029 batch_salg warehouse repair of item " . $items[$vareId]['varenr'] . " (vare_id $vareId) found it changed; rolled back, the next login tries again");
-							return 'failed';
+					$card = batchStockStatusNumber($items[$vareId]['beholdning']);
+					$cardCheck = $items[$vareId]['beholdning'] === null ? 'beholdning IS NULL' : "beholdning = $card";
+					$qtxt = "UPDATE lagerstatus SET beholdning = CASE id " . implode(' ', $set) . " END WHERE vare_id = " . (int) $vareId;
+					$qtxt.= " AND (" . implode(' OR ', $where) . ")";
+					$qtxt.= " AND vare_id IN (SELECT id FROM varer WHERE id = " . (int) $vareId . " AND $cardCheck)";
+					$written = db_modify($qtxt, __FILE__ . " linje " . __LINE__, false, null, true);
+					if (!is_int($written) || $written !== count($itemChanges)) {
+						// A sale, return, receipt or transfer changed the item since the snapshot: try again at the next login.
+						$open = false;
+						transaktion('rollback');
+						error_log("Saldi $db: SST-1029 lagerstatus repair of item " . $items[$vareId]['varenr'] . " (vare_id $vareId) found it changed; rolled back, the next login tries again");
+						return 'failed';
+					}
+					$repairedItems++;
+					$addLog('item ' . $items[$vareId]['varenr'] . " (vare_id $vareId) " . implode(', ', $done));
+					// For the flag: the figures by warehouse (and variant), the way the stock pages show them.
+					$where = array();
+					foreach ($rows[$vareId] as $row) {
+						$where[(int) $row['id']] = 'lager ' . (int) $row['lager'] . ((int) $row['variant_id'] ? ' variant ' . (int) $row['variant_id'] : '');
+					}
+					$figures = array();
+					foreach ($itemChanges as $id => $change) {
+						$figures[] = $where[$id] . ' ' . ($change['old'] === null ? 'NULL' : $change['old']) . " -> $change[new]";
+					}
+					$addEntry($repairedText, $items[$vareId]['varenr'] . ' (' . implode('; ', $figures) . ')');
+				}
+				// The sales follow their batch's warehouse, so opening the item card counts them where lagerstatus has them.
+				foreach ($salePlan['moves'] as $vareId => $expected) {
+					$card = batchStockStatusNumber($items[$vareId]['beholdning']);
+					$cardCheck = $items[$vareId]['beholdning'] === null ? 'beholdning IS NULL' : "beholdning = $card";
+					$done = array();
+					$moved = 0;
+					$lastId = 0;
+					do {
+						// A page of the rows to move, in id order; the snapshot keeps every page consistent with the plan.
+						$qtxt = "SELECT bs.id, bs.lager AS old_lager, $saleSql[new] AS new_lager FROM $saleSql[from] ";
+						$qtxt.= "WHERE bs.vare_id = " . (int) $vareId . " AND bs.id > $lastId AND $saleSql[new] <> $saleSql[now] ORDER BY bs.id LIMIT 500";
+						$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+						$page = array();
+						$count = 0;
+						while ($r = db_fetch_array($q)) {
+							$old = ($r['old_lager'] === null || $r['old_lager'] === '') ? 'null' : (string) (int) $r['old_lager'];
+							$page[$old . ':' . (int) $r['new_lager']][] = (int) $r['id'];
+							$lastId = (int) $r['id'];
+							$count++;
 						}
-						$done[$oldNew] = (isset($done[$oldNew]) ? $done[$oldNew] : 0) + count($ids);
+						foreach ($page as $oldNew => $ids) {
+							list($old, $new) = explode(':', $oldNew);
+							$qtxt = "UPDATE batch_salg SET lager = " . (int) $new . " WHERE vare_id = " . (int) $vareId;
+							$qtxt.= " AND id IN (" . implode(', ', $ids) . ") AND " . ($old === 'null' ? 'lager IS NULL' : 'lager = ' . (int) $old);
+							$qtxt.= " AND vare_id IN (SELECT id FROM varer WHERE id = " . (int) $vareId . " AND $cardCheck)";
+							$written = db_modify($qtxt, __FILE__ . " linje " . __LINE__, false, null, true);
+							if (!is_int($written) || $written !== count($ids)) {
+								$open = false;
+								transaktion('rollback');
+								error_log("Saldi $db: SST-1029 batch_salg warehouse repair of item " . $items[$vareId]['varenr'] . " (vare_id $vareId) found it changed; rolled back, the next login tries again");
+								return 'failed';
+							}
+							$done[$oldNew] = (isset($done[$oldNew]) ? $done[$oldNew] : 0) + count($ids);
+						}
+						$moved += $count;
+					} while ($count === 500);
+					if ($moved !== (int) $expected) {
+						$open = false;
+						transaktion('rollback');
+						error_log("Saldi $db: SST-1029 batch_salg warehouse repair of item " . $items[$vareId]['varenr'] . " (vare_id $vareId) moved $moved rows, planned $expected; rolled back, the next login tries again");
+						return 'failed';
 					}
-					$moved += $count;
-				} while ($count === 500);
-				if ($moved !== (int) $expected) {
-					$open = false;
-					transaktion('rollback');
-					error_log("Saldi $db: SST-1029 batch_salg warehouse repair of item " . $items[$vareId]['varenr'] . " (vare_id $vareId) moved $moved rows, planned $expected; rolled back, the next login tries again");
-					return 'failed';
+					$text = array();
+					foreach ($done as $oldNew => $n) {
+						list($old, $new) = explode(':', $oldNew);
+						$text[] = "$n from lager $old to $new";
+					}
+					$movedItems++;
+					$movedRows += $moved;
+					$addLog('item ' . $items[$vareId]['varenr'] . " (vare_id $vareId) sales " . implode(', ', $text));
 				}
-				$text = array();
-				foreach ($done as $oldNew => $n) {
-					list($old, $new) = explode(':', $oldNew);
-					$text[] = "$n from lager $old to $new";
+				foreach ($plan['listed'] + $salePlan['listed'] as $vareId => $reason) {
+					$addEntry($listedText, $items[$vareId]['varenr']);
 				}
-				$movedRows += $moved;
-				$log[] = 'item ' . $items[$vareId]['varenr'] . " (vare_id $vareId) sales " . implode(', ', $text);
+				foreach ($plan['listed'] as $vareId => $reason) {
+					$listedItems++;
+					$addLog('item ' . $items[$vareId]['varenr'] . " (vare_id $vareId) left alone: $reason");
+				}
+				foreach ($salePlan['listed'] as $vareId => $reason) {
+					$saleListedItems++;
+					$addLog('item ' . $items[$vareId]['varenr'] . " (vare_id $vareId) sales left alone: $reason");
+				}
+				unset($items, $rests, $rows, $bought, $sold, $plan, $salePlan);
+			} while ($pageSize === 1000);
+			if ($logOmitted) {
+				$logText .= "; ... $logOmitted more";
 			}
-			$listedNumbers = array();
-			foreach ($plan['listed'] + $salePlan['listed'] as $vareId => $reason) {
-				$listedNumbers[] = $items[$vareId]['varenr'];
-			}
-			foreach ($plan['listed'] as $vareId => $reason) {
-				$log[] = 'item ' . $items[$vareId]['varenr'] . " (vare_id $vareId) left alone: $reason";
-			}
-			foreach ($salePlan['listed'] as $vareId => $reason) {
-				$log[] = 'item ' . $items[$vareId]['varenr'] . " (vare_id $vareId) sales left alone: $reason";
-			}
-			$summary = 'SST-1029 lagerstatus of items with batch control set to the rest of their batches: ' . count($plan['changes']) . ' items repaired, ';
-			$summary.= count($plan['listed']) . ' left alone for a manual check; ' . $movedRows . ' sales of ' . count($salePlan['moves']) . ' items moved to their batch\'s warehouse, ';
-			$summary.= count($salePlan['listed']) . ' items\' sales left alone';
+			$summary = 'SST-1029 lagerstatus of items with batch control set to the rest of their batches: ' . $repairedItems . ' items repaired, ';
+			$summary.= $listedItems . ' left alone for a manual check; ' . $movedRows . ' sales of ' . $movedItems . ' items moved to their batch\'s warehouse, ';
+			$summary.= $saleListedItems . ' items\' sales left alone';
 			// The flag says what changed, so support can answer why a figure moved without the server log: the items
 			// left alone first (they need a hand), then the repaired ones with their figures before and after. The item
 			// numbers come from the database in its own encoding, so whole entries are cut off, never bytes.
 			$description = $summary . '.';
-			$sections = array('Left alone' => $listedNumbers, 'Repaired' => $repairedEntries);
-			foreach ($sections as $label => $entries) {
-				foreach ($entries as $i => $entry) {
+			$sections = array('Left alone' => $listedText, 'Repaired' => $repairedText);
+			foreach ($sections as $label => $text) {
+				if ($text === '') {
+					continue;
+				}
+				foreach (explode(', ', $text) as $i => $entry) {
 					$piece = ($i ? ', ' : " $label: ") . $entry;
 					if (strlen($description) + strlen($piece) > 3900) {
 						$description .= ' ...';
@@ -492,8 +521,8 @@ if (!function_exists('repairBatchStockStatus')) {
 				error_log("Saldi $db: SST-1029 lagerstatus repair was rolled back; the next login tries again");
 				return 'failed';
 			}
-			if ($log) {
-				error_log("Saldi $db: $summary (" . implode('; ', $log) . ')');
+			if ($logText !== '') {
+				error_log("Saldi $db: $summary ($logText)");
 			}
 			return 'done';
 		} catch (Throwable $e) {

@@ -17,6 +17,7 @@
 // 20261217 CL/MMR SST-1029 Review (PR #1413): the flag names the repaired items with their figures before and after.
 // 20261220 CL/MMR SST-1029 Review (PR #1413): the sales get their batch's warehouse, so opening the item card keeps the repair; old credit notes too.
 //                 A quantity that is not a number (NaN) leaves the sales alone, and a long sales history fits a small memory limit (Codex).
+//                 40.000 items with batch control fit a small memory limit too; a failure on the last page rolls back the first (Codex).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -523,5 +524,94 @@ final class BatchStockStatusRepairTest extends CharacterizationTestCase
             }
             $this->assertSame('2', (string)self::one('SELECT lager FROM batch_salg WHERE linje_id = $1', [$saleLine])['lager'], 'the one sale to move moved');
         });
+    }
+
+    /**
+     * $n items with batch control and a correct history each (2 bought into warehouse 1, 1 sold from that batch with
+     * warehouse 1 saved, 1 on the card and in lagerstatus), made in SQL. Returns their ids, lowest first.
+     *
+     * @return list<int>
+     */
+    private function manyCorrectItems(int $n): array
+    {
+        $group = $this->batchItem(0.0)['gruppe'];
+        $ids = array_map('intval', array_column(self::rows(
+            "INSERT INTO varer (varenr, beskrivelse, enhed, salgspris, kostpris, beholdning, min_lager, max_lager, gruppe, lukket)
+             SELECT 'SST1029-MANY-' || g, 'SST-1029 test', 'stk', 10, 5, 1, 0, 0, $1, '' FROM generate_series(1, $2) g RETURNING id",
+            [$group, $n]
+        ), 'id'));
+        sort($ids);
+        $first = $ids[0];
+        $last = end($ids);
+        self::rows("INSERT INTO batch_kob (vare_id, variant_id, lager, antal, rest, kobsdate) SELECT id, 0, 1, 2, 1, now() FROM varer WHERE id BETWEEN $1 AND $2 AND varenr LIKE 'SST1029-MANY-%'", [$first, $last]);
+        self::rows("INSERT INTO batch_salg (batch_kob_id, vare_id, linje_id, ordre_id, salgsdate, antal, lager, variant_id) SELECT id, vare_id, 0, 0, now(), 1, 1, 0 FROM batch_kob WHERE vare_id BETWEEN $1 AND $2", [$first, $last]);
+        self::rows("INSERT INTO lagerstatus (vare_id, variant_id, lager, beholdning) SELECT id, 0, 1, 1 FROM varer WHERE id BETWEEN $1 AND $2 AND varenr LIKE 'SST1029-MANY-%'", [$first, $last]);
+        return $ids;
+    }
+
+    private static function removeManyItems(array $ids): void
+    {
+        $first = $ids[0];
+        $last = end($ids);
+        foreach (['batch_salg', 'batch_kob', 'lagerstatus'] as $table) {
+            self::rows("DELETE FROM $table WHERE vare_id BETWEEN $1 AND $2", [$first, $last]);
+        }
+        self::rows("DELETE FROM varer WHERE id BETWEEN $1 AND $2 AND varenr LIKE 'SST1029-MANY-%'", [$first, $last]);
+    }
+
+    /** The repair reads and writes the items a page at a time: a ledger with 40.000 items fits a small memory limit. */
+    public function test_forty_thousand_items_are_repaired_within_a_small_memory_limit_and_a_second_login_does_nothing(): void
+    {
+        $ids = $this->manyCorrectItems(40000);
+        try {
+            // Damage on the first page and on the last one: both are repaired.
+            foreach ([$ids[0], end($ids)] as $id) {
+                self::rows('UPDATE lagerstatus SET beholdning = -1 WHERE vare_id = $1', [$id]);
+            }
+            putenv('SALDI_CHAR_MEMORY_LIMIT=64M');
+            try {
+                $this->assertSame('done', $this->repair());
+                $this->assertSame('done', $this->repair(true), 'a second login finds the flag');
+            } finally {
+                putenv('SALDI_CHAR_MEMORY_LIMIT');
+            }
+            foreach ([$ids[0], end($ids)] as $id) {
+                $this->assertEqualsWithDelta(1.0, (float)self::one('SELECT beholdning FROM lagerstatus WHERE vare_id = $1', [$id])['beholdning'], 0.001, "item $id repaired");
+            }
+            $this->assertMatchesRegularExpression('/: [1-9]\d* items repaired/', self::flagDescription());
+        } finally {
+            self::removeManyItems($ids);
+        }
+    }
+
+    /** A row changed under the repair on a later page rolls back what earlier pages wrote, and the next login repairs both. */
+    public function test_a_failure_on_a_later_page_rolls_back_the_earlier_pages(): void
+    {
+        $ids = $this->manyCorrectItems(1500);
+        $lastRow = 0;
+        try {
+            foreach ([$ids[0], end($ids)] as $id) {
+                self::rows('UPDATE lagerstatus SET beholdning = -1 WHERE vare_id = $1', [$id]);
+            }
+            $lastRow = (int)self::one('SELECT id FROM lagerstatus WHERE vare_id = $1', [end($ids)])['id'];
+            // As if a sale changed that row after the snapshot: its UPDATE writes nothing.
+            self::rows("CREATE OR REPLACE FUNCTION sst1029_skip_row() RETURNS trigger LANGUAGE plpgsql AS \$f\$ BEGIN IF OLD.id = $lastRow THEN RETURN NULL; END IF; RETURN NEW; END \$f\$");
+            self::rows('CREATE TRIGGER sst1029_skip_row BEFORE UPDATE ON lagerstatus FOR EACH ROW EXECUTE FUNCTION sst1029_skip_row()');
+            try {
+                $this->assertSame('failed', $this->repair());
+            } finally {
+                self::rows('DROP TRIGGER IF EXISTS sst1029_skip_row ON lagerstatus');
+                self::rows('DROP FUNCTION IF EXISTS sst1029_skip_row()');
+            }
+            $this->assertEqualsWithDelta(-1.0, (float)self::one('SELECT beholdning FROM lagerstatus WHERE vare_id = $1', [$ids[0]])['beholdning'], 0.001, 'the first page was rolled back');
+            $this->assertNull(self::one("SELECT id FROM settings WHERE var_grp = 'system' AND var_name = 'batch_stock_status'"), 'no flag');
+
+            $this->assertSame('done', $this->repair(true));
+            foreach ([$ids[0], end($ids)] as $id) {
+                $this->assertEqualsWithDelta(1.0, (float)self::one('SELECT beholdning FROM lagerstatus WHERE vare_id = $1', [$id])['beholdning'], 0.001, "the next login repairs item $id");
+            }
+        } finally {
+            self::removeManyItems($ids);
+        }
     }
 }
