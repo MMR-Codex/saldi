@@ -16,6 +16,7 @@
 // History:
 // 20261220 CL/MMR SST-1209 Created.
 //                 Codex round 1: a card opened before another card added a status keeps that status; add, select and rename are pinned.
+//                 Codex round 2: both save orders, an old form after another writer's status, exact id/name pairs.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -129,15 +130,41 @@ final class DebitorkortFirstSaveTest extends CharacterizationTestCase
 		$cardA = $this->openEmptyCard(); // makes the DebInfo row; A draws no status fields
 		$cardB = $this->openEmptyCard(); // B draws the (empty) status list
 		$b = $this->createCustomer('Kunde B SST', $cardB, array('ny_status' => 'TestNy'));
-		$afterB = self::statuses();
-		$this->assertStringContainsString('TestNy', (string) $afterB['box4'], 'B added its status');
-		$statusB = self::customerStatus($b['name']);
-		$this->assertContains($statusB, explode("\t", (string) $afterB['box3']), 'B has that status');
+		$this->assertSame(array('box3' => '1', 'box4' => 'TestNy'), self::statuses(), 'B added exactly one status');
+		$this->assertSame('1', self::customerStatus($b['name']));
 
 		$this->createCustomer('Kunde A SST', $cardA);
 
-		$this->assertSame($afterB, self::statuses(), 'saving A leaves the statuses as B left them');
-		$this->assertContains(self::customerStatus($b['name']), explode("\t", (string) self::statuses()['box3']), "B's status still exists");
+		$this->assertSame(array('box3' => '1', 'box4' => 'TestNy'), self::statuses(), 'saving A leaves the statuses as B left them');
+	}
+
+	public function test_a_card_saved_after_the_first_card_added_a_status_keeps_that_status(): void
+	{
+		self::rows("DELETE FROM grupper WHERE art = 'DebInfo'");
+		$cardA = $this->openEmptyCard();
+		$cardB = $this->openEmptyCard();
+		$a = $this->createCustomer('Kunde A SST', $cardA, array('ny_status' => 'TestNy'));
+		$this->assertSame(array('box3' => '1', 'box4' => 'TestNy'), self::statuses(), 'A, the first card, added the status');
+
+		$this->createCustomer('Kunde B SST', $cardB);
+
+		$this->assertSame(array('box3' => '1', 'box4' => 'TestNy'), self::statuses(), "B's ordinary Gem leaves it");
+		$this->assertSame('1', self::customerStatus($a['name']), "A's status still exists");
+	}
+
+	public function test_an_old_form_keeps_a_status_added_and_given_to_a_customer_since(): void
+	{
+		self::withStatuses('1', "Test's");
+		$card = $this->openEmptyCard();
+		// another writer adds Passiv and gives it to a customer after the card was opened
+		self::rows("UPDATE grupper SET box3 = $1, box4 = $2 WHERE art = 'DebInfo'", array("1\t2", "Test's\tPassiv"));
+		$other = self::$fx->debtor();
+		self::rows("UPDATE adresser SET status = '2' WHERE id = $1", array($other['id']));
+
+		$this->createCustomer('Gammel formular SST', $card);
+
+		$this->assertSame(array('box3' => "1\t2", 'box4' => "Test's\tPassiv"), self::statuses(), 'the old form writes no statuses');
+		self::rows('DELETE FROM adresser WHERE id = $1', array($other['id']));
 	}
 
 	public function test_the_first_card_can_add_a_status(): void
@@ -146,10 +173,18 @@ final class DebitorkortFirstSaveTest extends CharacterizationTestCase
 
 		$saved = $this->createCustomer('Ny status SST', null, array('ny_status' => "Kunde's egen"));
 
-		$statuses = self::statuses();
-		$this->assertSame("Kunde's egen", $statuses['box4'], 'the new status is stored once, with its apostrophe');
-		$this->assertSame('1', $statuses['box3']);
+		$this->assertSame(array('box3' => '1', 'box4' => "Kunde's egen"), self::statuses(), 'the new status is stored once, with its apostrophe');
 		$this->assertSame('1', self::customerStatus($saved['name']), 'and given to the customer');
+	}
+
+	public function test_a_second_status_gets_the_next_id(): void
+	{
+		self::withStatuses("1\t2", "Aktiv\tPassiv");
+
+		$saved = $this->createCustomer('Tredje status SST', null, array('ny_status' => 'Ny'));
+
+		$this->assertSame(array('box3' => "1\t2\t3", 'box4' => "Aktiv\tPassiv\tNy"), self::statuses());
+		$this->assertSame('3', self::customerStatus($saved['name']));
 	}
 
 	public function test_a_status_can_be_selected(): void

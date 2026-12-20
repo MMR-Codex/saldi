@@ -157,8 +157,8 @@
 // 20261215 CL/SS SD-910 That reload keeps returside, ordre_id and fokus, so Tilbage still goes back to the order.
 // 20261218 CL/MJ SST-1166 A printed invoice overview over several sheets no longer has the buttons on top of its last rows.
 // 20261220 CL/MMR SST-1209 Gem on a company's first customer card no longer stops with «count(): ... null given».
-//                 Without posted status fields the save uses the stored statuses and rewrites them only to add or rename one.
-//                 A new or renamed status is escaped once, where the statuses are written.
+//                 Only adding or renaming a status writes the statuses, on the stored ones (debitorkortStatusPairs/SaveStatusName()).
+//                 An ordinary Gem leaves them alone, and a new or renamed status is escaped once, where it is written.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -204,6 +204,7 @@ include_once("../includes/emballage_schema.php");
 include_once(__DIR__ . '/debitorkortIncludes/einvoiceCvrBanner.php');
 include_once(__DIR__ . '/../includes/stdFunc/accountHasEntries.php');
 include_once(__DIR__ . '/debitorkortIncludes/staleSave.php');
+include_once(__DIR__ . '/debitorkortIncludes/statusDefinitions.php');
 $packagingModuleEnabled = (get_settings_value("packagingModuleEnabled", "items", "off") === "on");
 if ($packagingModuleEnabled) ensure_emballage_schema();
 # >> Date picker scripts 
@@ -400,18 +401,10 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 		$rename_category = isset($_POST['rename_category']) ? $_POST['rename_category'] : NULL;
 
 		$status = db_escape_string(trim($_POST['status']));
-		$ny_status = trim((string) ifset($_POST, 'ny_status', '')); // escaped once, where box3/box4 are written
-		// A company's first card draws no status fields: grupper art 'DebInfo' is made when that card opens.
-		// Such a save works on the stored statuses, so it neither stops nor clears statuses another card has added since.
-		$statusFieldsPosted = isset($_POST['status_id']);
-		if ($statusFieldsPosted) {
-			$status_id = if_array($_POST, 'status_id');
-			$status_beskrivelse = if_array($_POST, 'status_beskrivelse');
-		} else {
-			$debInfo = db_fetch_array(db_select("select box3, box4 from grupper where art='DebInfo'", __FILE__ . " linje " . __LINE__));
-			$status_id = ($debInfo && (string) $debInfo['box3'] !== '') ? explode(chr(9), (string) $debInfo['box3']) : array();
-			$status_beskrivelse = ($debInfo && (string) $debInfo['box4'] !== '') ? explode(chr(9), (string) $debInfo['box4']) : array();
-		}
+		$ny_status = trim((string) ifset($_POST, 'ny_status', '')); // escaped once, where the statuses are written
+		// The statuses the card showed, for the selection. A company's first card shows none: grupper art 'DebInfo' is made when it opens.
+		$status_id = if_array($_POST, 'status_id');
+		$status_beskrivelse = if_array($_POST, 'status_beskrivelse');
 		$status_antal = count($status_id);
 		$rename_status = ifset($_POST, 'rename_status');
 
@@ -553,42 +546,17 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 			}
 		}
 
-		// Handle new status
-		if ($ny_status) {
-			if (!$rename_status && in_array($ny_status, $status_beskrivelse)) {
+		// A new or renamed status goes onto the statuses as they are stored now (debitorkortSaveStatusName());
+		// an ordinary Gem leaves them alone, so a card opened before another card changed them cannot write over that.
+		if ($ny_status !== '') {
+			$savedStatus = debitorkortSaveStatusName($ny_status, $rename_status);
+			if ($savedStatus === null) {
 				$alerttekst = findtekst('344|Kategorien $ny_kategori eksisterer allerede', $sprog_id);
-			} else {
-				if (!$rename_status) {
-					$x = 1;
-					while (in_array($x, $status_id)) $x++; // Find the lowest available value
-					$status = $x;
-					$status_id[$status_antal] = $x;
-					$status_beskrivelse[$status_antal] = $ny_status;
-					$status_antal++;
-				}
-				$box3 = null;
-				$box4 = null;
+			} elseif ($rename_status === null || trim((string) $rename_status) === '') {
+				$status = $savedStatus;
 			}
 		}
-
-		// Always keep existing statuses in $box3 and $box4, whether they are used or not
-		for ($x = 0; $x < $status_antal; $x++) {
-			if ($status_id[$x] == $rename_status) {
-				$status_beskrivelse[$x] = $ny_status;
-			}
-
-			// Add all statuses to $box3 and $box4 without removing them
-			appendWithTab($box3, $status_id[$x]);
-			appendWithTab($box4, $status_beskrivelse[$x]);
-		}
-
-		// Reset rename status and update database
 		$rename_status = 0;
-		// A card without status fields changes the stored statuses only when it adds or renames one
-		if ($statusFieldsPosted || $ny_status !== '') {
-			$qtxt = "UPDATE grupper SET box3 = '" . db_escape_string((string) $box3) . "', box4 = '" . db_escape_string((string) $box4) . "' WHERE art = 'DebInfo'";
-			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-		}
 
 
 		######### Tjekker om kontonr er integer
