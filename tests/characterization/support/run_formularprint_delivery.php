@@ -16,6 +16,12 @@
 // History:
 // 20261220 CL/MMR SST-1194: created.
 
+/**
+ * Set by bootstrap_ordrefunc.php (included below):
+ * @var string $db the tenant database
+ * @var int $bruger_id the characterization user
+ */
+
 if ($argc < 4) {
     fwrite(STDERR, "usage: php run_formularprint_delivery.php <ordre_id[,ordre_id...]> <formular> <tenant_db> [lev_nr]\n");
     exit(2);
@@ -28,7 +34,6 @@ if ($printId === -1) {
 }
 $printFormular = $argv[2];
 $tenantDb = $argv[3];
-$printLevNr = (int)($argv[4] ?? 0);
 
 $sentMails = array();
 function send_mails($ordre_id, $filnavn, $email, $mailsprog, $form_nr, $subjekt, $mailtext, $mailbilag, $mailnr)
@@ -41,6 +46,7 @@ function send_mails($ordre_id, $filnavn, $email, $mailsprog, $form_nr, $subjekt,
 require __DIR__ . '/bootstrap_ordrefunc.php';
 include __DIR__ . '/../../../includes/formfunk.php';
 error_reporting(E_ALL);
+$printLevNr = (int) ifset($argv, 4, 0);
 
 /** @return array<string, string> file name => contents */
 function run_formularprint_delivery_files(string $dir): array
