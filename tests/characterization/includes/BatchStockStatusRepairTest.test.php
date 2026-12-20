@@ -16,6 +16,7 @@
 // 20261217 CL/MMR SST-1029 Codex round 1: a stock transfer committed while the repair reads (two connections, made deterministic with a table lock).
 // 20261217 CL/MMR SST-1029 Review (PR #1413): the flag names the repaired items with their figures before and after.
 // 20261220 CL/MMR SST-1029 Review (PR #1413): the sales get their batch's warehouse, so opening the item card keeps the repair; old credit notes too.
+//                 A quantity that is not a number (NaN) leaves the sales alone, and a long sales history fits a small memory limit (Codex).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -469,6 +470,58 @@ final class BatchStockStatusRepairTest extends CharacterizationTestCase
 
             $this->assertSame('2', (string)self::one('SELECT lager FROM batch_salg WHERE linje_id = $1', [$saleLine])['lager']);
             $this->assertStringNotContainsString("(vare_id {$item['id']}) sales", (string)file_get_contents($this->log), 'nothing to move the second time');
+        });
+    }
+
+    public function test_a_rest_that_is_not_a_number_leaves_the_sales_alone(): void
+    {
+        // Warehouse 2: 4 bought, 4 sold, and a rest that is not a number; read as 0 it would look as if it added up.
+        $this->soldFromWarehouseTwo(5.0, 0.0, function (array $item, int $one, int $two, int $saleLine): void {
+            self::rows("UPDATE batch_kob SET rest = 'NaN' WHERE id = $1", [$two]);
+            self::statusRow($item, 2.0, 1);
+
+            $this->assertSame('done', $this->repair());
+
+            $this->assertNull(self::one('SELECT lager FROM batch_salg WHERE linje_id = $1', [$saleLine])['lager'], 'the sale keeps its warehouse');
+            $this->assertDoesNotMatchRegularExpression("/\\(vare_id {$item['id']}\\) sales \\d+ from/", (string)file_get_contents($this->log), 'no sale moved');
+            $this->assertStringContainsString($item['varenr'], self::flagDescription(), 'listed for a manual check');
+        }, 4.0);
+    }
+
+    public function test_a_bought_quantity_that_is_not_a_number_leaves_the_sales_alone(): void
+    {
+        $this->soldFromWarehouseTwo(6.0, 1.0, function (array $item, int $one, int $two, int $saleLine): void {
+            self::rows("INSERT INTO batch_kob (vare_id, variant_id, lager, antal, rest, kobsdate) VALUES ($1, 0, 2, 'NaN', 0, now())", [$item['id']]);
+            self::statusRow($item, 5.0, 1);
+            self::statusRow($item, 1.0, 2);
+
+            $this->assertSame('done', $this->repair());
+
+            $this->assertNull(self::one('SELECT lager FROM batch_salg WHERE linje_id = $1', [$saleLine])['lager'], 'the sale keeps its warehouse');
+            $this->assertMatchesRegularExpression('/item ' . preg_quote($item['varenr'], '/') . " \\(vare_id {$item['id']}\\) sales left alone: a quantity is not a number/", (string)file_get_contents($this->log));
+        });
+    }
+
+    /** 200.000 sales already on their batch's warehouse and one to move: the repair reads sums and pages, not every row. */
+    public function test_a_long_sales_history_is_repaired_within_a_small_memory_limit(): void
+    {
+        $this->soldFromWarehouseTwo(6.0, 1.0, function (array $item, int $one, int $two, int $saleLine): void {
+            self::rows('UPDATE batch_kob SET antal = antal + 200000 WHERE id = $1', [$one]);
+            self::rows(
+                "INSERT INTO batch_salg (batch_kob_id, vare_id, linje_id, ordre_id, salgsdate, antal, lager, variant_id)
+                 SELECT $1, $2, 0, 0, now(), 1, 1, 0 FROM generate_series(1, 200000)",
+                [$one, $item['id']]
+            );
+            self::statusRow($item, 5.0, 1);
+            self::statusRow($item, 1.0, 2);
+            putenv('SALDI_CHAR_MEMORY_LIMIT=48M');
+            try {
+                $this->assertSame('done', $this->repair());
+            } finally {
+                putenv('SALDI_CHAR_MEMORY_LIMIT');
+                self::rows('DELETE FROM batch_salg WHERE vare_id = $1 AND linje_id = 0', [$item['id']]);
+            }
+            $this->assertSame('2', (string)self::one('SELECT lager FROM batch_salg WHERE linje_id = $1', [$saleLine])['lager'], 'the one sale to move moved');
         });
     }
 }
