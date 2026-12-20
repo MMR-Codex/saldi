@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -307,6 +307,8 @@
 //                 The DFM credentials are no longer logged to a fixed debug file outside the regnskab.
 //                 The block reads the posted pickup group as an integer and its optional fields with ifset(), and includes dfm_consignment.php from __DIR__.
 // 20261218 CL/MMR Merged master into MB-178.
+// 20261220 CL/MMR SST-1081 updateOrderCost=1 calls updateOrderCost() with the order id instead of the text '$id', so it no longer stops the page.
+//                 Drawing an open order stores its totals only when they differ from the stored ones, and not for a session that may not change the order (orderStoreViewTotals()).
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -4008,8 +4010,8 @@ if ($status < 3 && $vis_saet && $id) { #20170318
 	if ($setsOwnTransaction) transaktion("commit");
 }
 if ($status < 3 && isset($_GET['updateOrderCost']) && $_GET['updateOrderCost']) {
-	include('orderIncludes/updateOrderCost.php');
-	updateOrderCost('$id');
+	require_once __DIR__ . '/orderIncludes/updateOrderCost.php';
+	updateOrderCost((int) $id);
 }
 
 ###########################################################################
@@ -6975,7 +6977,9 @@ function ordreside($id, $regnskab)
 
 			$kostpris[0] *= 1;
 			if ($sum < 100000000000 && $kostsum < 100000000000) {
-				db_modify("update ordrer set sum=$sum,kostpris=$kostsum,moms=$moms where id=$id", __FILE__ . " linje " . __LINE__);
+				// SST-1081 Only totals that differ from the stored ones, and only for a session that may change the order.
+				require_once __DIR__ . '/orderIncludes/orderViewTotals.php';
+				orderStoreViewTotals($id, $sum, $kostsum, $moms, orderSessionMayWrite());
 			} elseif ($sum >= 100000000000) print tekstboks("Beløbet (" . dkdecimal($sum) . ") er for stort, reducer pris eller vareantal");
 			else print tekstboks("Kostsummen (" . dkdecimal($kostsum) . ") er for stor, reducer kostpris eller vareantal");
 
