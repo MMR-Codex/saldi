@@ -15,6 +15,7 @@
 // 20261217 CL/MMR SST-1029 Created.
 // 20261217 CL/MMR SST-1029 Codex round 1: a stock transfer committed while the repair reads (two connections, made deterministic with a table lock).
 // 20261217 CL/MMR SST-1029 Review (PR #1413): the flag names the repaired items with their figures before and after.
+// 20261220 CL/MMR SST-1029 Review (PR #1413): the sales get their batch's warehouse, so opening the item card keeps the repair; old credit notes too.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -338,5 +339,136 @@ final class BatchStockStatusRepairTest extends CharacterizationTestCase
         }
         $this->assertStringContainsString('"result":"done"', $child['stdout'], 'the flag is read before the lock is asked for');
         $this->assertSame('done by another login', self::flagDescription());
+    }
+
+    /**
+     * Review of PR #1413: an item in two warehouses (5 bought into warehouse 1, 4 into warehouse 2), with 3 sold from the
+     * batch in warehouse 2 on a sale line, saved as batch_salg_lev() saved it before SST-1004: without a warehouse.
+     * Warehouses 1 and 2 exist (grupper art 'LG') while $test runs.
+     *
+     * @param callable(array $item, int $batchOne, int $batchTwo, int $saleLine): void $test
+     */
+    private function soldFromWarehouseTwo(float $cardStock, float $restTwo, callable $test, float $soldRowQty = 3.0): void
+    {
+        $item = $this->batchItem($cardStock);
+        $batch = [];
+        foreach ([1 => [5, 5.0], 2 => [4, $restTwo]] as $lager => [$antal, $rest]) {
+            $batch[$lager] = (int)self::one(
+                'INSERT INTO batch_kob (vare_id, variant_id, lager, antal, rest, kobsdate) VALUES ($1, 0, $2, $3, $4, now()) RETURNING id',
+                [$item['id'], $lager, $antal, $rest]
+            )['id'];
+            self::rows("INSERT INTO grupper (beskrivelse, kodenr, art, box1, fiscal_year) VALUES ($1, $2, 'LG', '', $3)", ["Lager $lager (SST-1029 test)", $lager, self::$regnaar]);
+        }
+        $sale = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => 3]], ['status' => 3]);
+        $saleLine = (int)self::one('SELECT id FROM ordrelinjer WHERE ordre_id = $1 AND vare_id > 0', [$sale['id']])['id'];
+        self::rows(
+            'INSERT INTO batch_salg (batch_kob_id, vare_id, linje_id, ordre_id, salgsdate, antal, variant_id) VALUES ($1, $2, $3, $4, now(), $5, 0)',
+            [$batch[2], $item['id'], $saleLine, $sale['id'], $soldRowQty]
+        );
+        try {
+            $test($item, $batch[1], $batch[2], $saleLine);
+        } finally {
+            self::rows("DELETE FROM grupper WHERE art = 'LG' AND beskrivelse LIKE '% (SST-1029 test)'");
+        }
+    }
+
+    /** lagerstatus of the item in a warehouse. */
+    private static function stockIn(array $item, int $lager): float
+    {
+        return (float)self::one('SELECT COALESCE(sum(beholdning), 0) AS b FROM lagerstatus WHERE vare_id = $1 AND lager = $2', [$item['id'], $lager])['b'];
+    }
+
+    /** lagerstatus in warehouses 1 and 2, then again after opening the item card (lager/varekort.php), which recounts it. */
+    private function assertSplitSurvivesTheItemCard(array $item, float $one, float $two, string $case): void
+    {
+        $this->assertEqualsWithDelta($one, self::stockIn($item, 1), 0.001, "$case, after the repair: warehouse 1");
+        $this->assertEqualsWithDelta($two, self::stockIn($item, 2), 0.001, "$case, after the repair: warehouse 2");
+        $out = $this->runChildJson('run_varekort_page.php', ['id=' . $item['id'], '', CharacterizationEnv::sessionId()]);
+        $this->assertStringContainsString('lagerid[2]', (string)$out['html'], 'the card shows both warehouses');
+        $this->assertEqualsWithDelta($one, self::stockIn($item, 1), 0.001, "$case, after opening the item card: warehouse 1");
+        $this->assertEqualsWithDelta($two, self::stockIn($item, 2), 0.001, "$case, after opening the item card: warehouse 2");
+    }
+
+    public function test_a_sale_from_warehouse_2_taken_off_twice_stays_repaired_when_the_item_card_is_opened(): void
+    {
+        $this->soldFromWarehouseTwo(6.0, 1.0, function (array $item, int $one, int $two, int $saleLine): void {
+            // Before SST-960: taken off warehouse 1 by linjeopdat() and once more by batch_salg_lev().
+            self::statusRow($item, -1.0, 1);
+            self::statusRow($item, 4.0, 2);
+
+            $this->assertSame('done', $this->repair());
+
+            $this->assertSame('2', (string)self::one('SELECT lager FROM batch_salg WHERE linje_id = $1', [$saleLine])['lager'], "the sale is on its batch's warehouse");
+            $this->assertSplitSurvivesTheItemCard($item, 5.0, 1.0, 'sale of 3 taken off twice');
+            $this->assertMatchesRegularExpression('/item ' . preg_quote($item['varenr'], '/') . " \\(vare_id {$item['id']}\\) sales 1 from lager null to 2/", (string)file_get_contents($this->log), 'the move is logged');
+        });
+    }
+
+    public function test_a_sale_from_warehouse_2_whose_stock_was_already_right_stays_right_when_the_item_card_is_opened(): void
+    {
+        $this->soldFromWarehouseTwo(6.0, 1.0, function (array $item, int $one, int $two, int $saleLine): void {
+            self::statusRow($item, 5.0, 1);
+            self::statusRow($item, 1.0, 2);
+            // The item card has been opened once already: it set the missing warehouse to 1.
+            self::rows('UPDATE batch_salg SET lager = 1 WHERE linje_id = $1', [$saleLine]);
+
+            $this->assertSame('done', $this->repair());
+
+            $this->assertSplitSurvivesTheItemCard($item, 5.0, 1.0, 'lagerstatus already right');
+        });
+    }
+
+    public function test_an_old_credit_note_goes_to_the_warehouse_of_the_batch_it_was_put_back_on(): void
+    {
+        $this->soldFromWarehouseTwo(7.0, 2.0, function (array $item, int $one, int $two, int $saleLine): void {
+            // Before SST-960 krediter() put the 1 back on the batch of the credited line's last sale row and saved its own
+            // row without a batch and without a warehouse.
+            $note = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => -1]], ['art' => 'DK', 'status' => 3]);
+            $noteLine = (int)self::one('SELECT id FROM ordrelinjer WHERE ordre_id = $1 AND vare_id > 0', [$note['id']])['id'];
+            self::rows('UPDATE ordrelinjer SET kred_linje_id = $1 WHERE id = $2', [$saleLine, $noteLine]);
+            self::rows(
+                'INSERT INTO batch_salg (vare_id, linje_id, ordre_id, salgsdate, antal, variant_id) VALUES ($1, $2, $3, now(), -1, 0)',
+                [$item['id'], $noteLine, $note['id']]
+            );
+            self::statusRow($item, 3.0, 1);
+            self::statusRow($item, 4.0, 2);
+
+            $this->assertSame('done', $this->repair());
+
+            $this->assertSame('2', (string)self::one('SELECT lager FROM batch_salg WHERE linje_id = $1', [$noteLine])['lager'], 'the credit note is on the batch it went back on');
+            $this->assertEmpty(self::one('SELECT batch_kob_id FROM batch_salg WHERE linje_id = $1', [$noteLine])['batch_kob_id'], 'only the warehouse is set');
+            $this->assertSplitSurvivesTheItemCard($item, 5.0, 2.0, 'sale of 3 and an old credit note of 1');
+        });
+    }
+
+    public function test_sales_that_do_not_add_up_to_the_batches_rest_keep_their_warehouse_and_the_item_is_listed(): void
+    {
+        // The batch in warehouse 2 has 4 bought and 1 left, but its sale row says 2: the rows are not trusted.
+        $this->soldFromWarehouseTwo(6.0, 1.0, function (array $item, int $one, int $two, int $saleLine): void {
+            $first = self::statusRow($item, -1.0, 1);
+            self::statusRow($item, 4.0, 2);
+
+            $this->assertSame('done', $this->repair());
+
+            $this->assertNull(self::one('SELECT lager FROM batch_salg WHERE linje_id = $1', [$saleLine])['lager'], 'the sale keeps its warehouse');
+            $this->assertEqualsWithDelta(5.0, self::stockOf($first), 0.001, 'lagerstatus is still repaired from the batches');
+            $this->assertMatchesRegularExpression('/Left alone: (.*, )?' . preg_quote($item['varenr'], '/') . '/', self::flagDescription(), 'listed for a manual check');
+            $this->assertMatchesRegularExpression('/item ' . preg_quote($item['varenr'], '/') . " \\(vare_id {$item['id']}\\) sales left alone: bought minus sold is not the batches' rest in warehouse 2/", (string)file_get_contents($this->log));
+        }, 2.0);
+    }
+
+    public function test_a_second_run_does_not_move_the_sales_again(): void
+    {
+        $this->soldFromWarehouseTwo(6.0, 1.0, function (array $item, int $one, int $two, int $saleLine): void {
+            self::statusRow($item, 5.0, 1);
+            self::statusRow($item, 1.0, 2);
+            $this->assertSame('done', $this->repair());
+            file_put_contents($this->log, '');
+
+            $this->assertSame('done', $this->repair());
+
+            $this->assertSame('2', (string)self::one('SELECT lager FROM batch_salg WHERE linje_id = $1', [$saleLine])['lager']);
+            $this->assertStringNotContainsString("(vare_id {$item['id']}) sales", (string)file_get_contents($this->log), 'nothing to move the second time');
+        });
     }
 }

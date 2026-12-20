@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.17
+// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.20
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -88,6 +88,7 @@
 // 20261217 CL/MMR SST-1029 lagerstatus of items with batch control is set once to the rest of their batches per warehouse and variant (includes/opdat_func/repairBatchStockStatus.php).
 //                 Only where the batches' rest equals varer.beholdning; other items are left alone and listed in the flag system/batch_stock_status.
 //                 Review (PR #1413): the flag also names the repaired items with their figures before and after.
+// 20261220 CL/MMR SST-1029 Review (PR #1413): the same repair gives batch_salg rows their batch's warehouse, so opening the item card does not undo it.
 
 /**
  * Injected by includes/connect.php via the entry page that includes this file:
@@ -1094,7 +1095,8 @@ if (isset($GLOBALS['db'], $GLOBALS['sqdb'])) {
 // becomes the rest there (no warehouse counts as warehouse 1, as in the stock count). Other items are left alone and
 // logged. Must only reach a server together with or after SST-960. Once, under a lock and in one transaction with the flag
 // system/batch_stock_status, whose description lists the items left alone and the repaired
-// ones with their figures before and after.
+// ones with their figures before and after. The sales (batch_salg) get their batch's warehouse in the same transaction,
+// as the item card recounts lagerstatus from batch_kob and batch_salg per warehouse.
 require_once __DIR__ . '/opdat_func/repairBatchStockStatus.php';
 repairBatchStockStatus($db_type);
 
