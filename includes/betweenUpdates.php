@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.10
+// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.20
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -88,6 +88,7 @@
 // 20261130 CL/LH The automatic AI scan's columns on pool_files (includes/structure/poolScanSchema.php), last in the file.
 // 20261201 CDX/NTR Load the pool scan schema helper from includes/structure.
 // 20261210 CL/MMR A company the roles migration left without an Administrator gets one once (perm_ensure_an_administrator(), flag permissions/admin_fallback).
+// 20261220 CL/ASR Columns the update chain adds that a company on the current version can still lack (includes/structure/tenantColumnRepair.php), last in the file.
 
 /**
  * Injected by includes/connect.php via the entry page that includes this file:
@@ -1104,6 +1105,16 @@ if (perm_tables_ready() && !db_fetch_array(db_select($qtxt, __FILE__ . " linje "
 	} catch (Throwable $e) {
 		error_log('perm_ensure_an_administrator: ' . $e->getMessage());
 	}
+}
+
+// 20261220 CL/ASR A company made by includes/opretfunc.php starts at the newest version and skips opdat_5.0.php, and companies on
+// some installations skipped steps of opdat_4.0.php, so they lack columns the application uses (the error reports of 9-20 Dec:
+// pool_files.archived, brugere.language_id, ordrer.shop_id), and pool_files' unique index on filename. tenant_column_repair() adds
+// what the company's tables lack, in the company's own database only. A failed or blocked statement is logged and left to the
+// next login instead of stopping this one.
+if (isset($db) && is_string($db) && $db !== '' && (!isset($sqdb) || $db !== $sqdb)) {
+	include_once(__DIR__ . '/structure/tenantColumnRepair.php');
+	tenant_column_repair();
 }
 
 ?>
