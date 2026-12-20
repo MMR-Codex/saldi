@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.18
+// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.20
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -88,6 +88,7 @@
 // 20261214 CL/MMR SST-1141: brugere.status becomes boolean on PostgreSQL ledgers where it is still smallint or varchar, so closing and reopening a user no longer stops with a database error (varchar: a closed user stayed able to log in).
 // 20261215 CL/MMR SST-1141 Review (PR #1344): the closed values are read without case and surrounding spaces too, so 'False' or ' f' stays closed.
 // 20261218 CL/MMR SST-1141 Merge of master: the brugere.status conversion stays the last entry, after SD-816's accountant-panel schema step.
+// 20261220 CL/MMR SST-1141 Review (PR #1344): the brugere.status conversion waits at most 3 seconds for the table lock (lock_timeout), so a long transaction such as a backup cannot hold every login of the ledger.
 
 /**
  * Injected by includes/connect.php via the entry page that includes this file:
@@ -1099,6 +1100,10 @@ if (isset($GLOBALS['db'], $GLOBALS['sqdb'])) {
 // column) leaves type and default as they were. The statement is sent with pg_send_query() on the company connection, so a
 // rejection gives PostgreSQL's reason for the error log instead of a PHP warning from db_modify(); the login goes on and the
 // next login tries again. (DDL has no activity log, so nothing of db_modify() is missed.)
+// The ALTER needs the whole table, so it waits at most 3 seconds for its lock (SET LOCAL lock_timeout in the same string: the two
+// statements run as one transaction, and the setting ends with it). Without the limit, a long transaction that has read brugere,
+// such as pg_dump during a backup, makes this login and every other reader of brugere wait until it ends; with it, the login
+// logs the timeout and goes on, and a later login converts the column.
 if (!$sawanehMysql) {
 	$qtxt = "SELECT data_type AS data_type FROM information_schema.columns WHERE table_name='brugere' and column_name='status'" . $sawanehSchema;
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
@@ -1108,7 +1113,7 @@ if (!$sawanehMysql) {
 			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 			if ($r && strtolower((string) $r['data_type']) !== 'boolean') {
 				$statusError = '';
-				if (!pg_send_query($GLOBALS['connection'], "ALTER TABLE brugere ALTER COLUMN status DROP DEFAULT, ALTER COLUMN status TYPE boolean USING CASE WHEN status IS NULL THEN NULL WHEN lower(trim(status::text)) IN ('f', '0', 'false') THEN false WHEN lower(trim(status::text)) IN ('t', 'true', '1', 'on') THEN true ELSE NULL END")) {
+				if (!pg_send_query($GLOBALS['connection'], "SET LOCAL lock_timeout = '3s'; ALTER TABLE brugere ALTER COLUMN status DROP DEFAULT, ALTER COLUMN status TYPE boolean USING CASE WHEN status IS NULL THEN NULL WHEN lower(trim(status::text)) IN ('f', '0', 'false') THEN false WHEN lower(trim(status::text)) IN ('t', 'true', '1', 'on') THEN true ELSE NULL END")) {
 					$statusError = 'the statement could not be sent';
 				}
 				while ($statusResult = pg_get_result($GLOBALS['connection'])) {

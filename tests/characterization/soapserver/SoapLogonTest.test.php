@@ -25,6 +25,7 @@
 // 20261215 CL/MMR MB-232 Created.
 // 20261216 CL/MMR MB-232 Review: closed account, closed user, IP limit and saldikrypt() password.
 //                 No null engine warnings from includes/db_query.php on the way.
+// 20261220 CL/MMR SST-1141 Review (PR #1344): on a ledger whose brugere.status is still text, 'false', 'False' and ' F ' are closed, as user_status_closed() reads them on the web and REST logins.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../../TestCredentials.php';
@@ -275,5 +276,29 @@ final class SoapLogonTest extends CharacterizationTestCase
         $result = $this->logon(self::account(), 'soapkrypt', 'not-the-password');
         $this->assertSame('1' . chr(9) . 'Username or password error', $result['returned'], self::why($result));
         $this->assertSame([], self::sessionRows($result['sid']), 'a wrong password still gets no row');
+    }
+
+    /**
+     * An older PostgreSQL ledger keeps brugere.status as text until its first web login converts it (SST-1141), and the
+     * SOAP logon does not run that conversion. A user closed as 'false', 'False' or ' F ' is refused, as the web and REST
+     * logins refuse them; 't' logs on. The column is made boolean again afterwards, as the conversion would.
+     */
+    public function testAUserClosedAsTextOnAnUnconvertedLedgerIsRefused(): void
+    {
+        self::rows('ALTER TABLE brugere ALTER COLUMN status TYPE varchar USING status::text');
+        try {
+            foreach (array('soapfalse' => 'false', 'soapcaps' => 'False', 'soapspace' => ' F ') as $name => $status) {
+                self::addUser($name, ['status' => $status]);
+                $result = $this->logon(self::account(), $name, TestCredentials::password('soap_logon'));
+                $this->assertSame([], self::sessionRows($result['sid']), "no session row for status '$status'");
+                $this->assertSame('1' . chr(9) . 'Username or password error', $result['returned'], "status '$status'" . self::why($result));
+                $this->assertNoDatabaseError($result);
+            }
+            self::addUser('soapopen', ['status' => 't']);
+            $result = $this->logon(self::account(), 'soapopen', TestCredentials::password('soap_logon'));
+            $this->assertSame('0' . chr(9) . $result['sid'], $result['returned'], "status 't' logs on" . self::why($result));
+        } finally {
+            self::rows("ALTER TABLE brugere ALTER COLUMN status TYPE boolean USING CASE WHEN lower(trim(status)) IN ('f', '0', 'false') THEN false WHEN lower(trim(status)) IN ('t', 'true', '1', 'on') THEN true END");
+        }
     }
 }

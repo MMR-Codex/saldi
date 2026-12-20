@@ -21,6 +21,8 @@ use PHPUnit\Framework\TestCase;
  * 20261214 CL/MMR SST-1141 Created.
  *                 Codex round 4: a failed conversion leaves type and default as they were; a login that waited for the lock converts nothing.
  *                 Review (PR #1344): 'False', 'FALSE' and ' f' stay closed; the closed values are read without case and spaces too.
+ * 20261220 CL/MMR SST-1141 Review (PR #1344): the conversion waits at most 3 seconds for a transaction that has read brugere
+ *                 (a backup), logs the timeout and leaves the column as it was; the next login converts it.
  */
 #[RunTestsInSeparateProcesses]
 final class BrugereStatusTypeMigrationTest extends TestCase
@@ -233,5 +235,64 @@ final class BrugereStatusTypeMigrationTest extends TestCase
         self::assertSame('boolean', self::columnType());
         self::assertSame(array('closed' => 'false', 'open' => 'true'), self::statuses());
         self::assertSame(0, self::advisoryLocksHeld());
+    }
+
+    /**
+     * A transaction that has read brugere (as pg_dump does during a backup) holds a lock the ALTER must wait for. The block
+     * gives up after lock_timeout (3 s) instead of making this login, and every other reader queued behind the ALTER, wait
+     * until that transaction ends. The table must be seen by a second connection, so this test uses its own schema in the
+     * fixture database (dropped again) instead of pg_temp.
+     */
+    public function testTheConversionWaitsAtMostThreeSecondsForATransactionThatHasReadBrugere(): void
+    {
+        $schema = 'bst_lock_' . getmypid();
+        $other = null;
+        $logFile = (string) tempnam(sys_get_temp_dir(), 'bst-log-');
+        self::exec("DROP SCHEMA IF EXISTS $schema CASCADE");
+        self::exec("CREATE SCHEMA $schema");
+        try {
+            self::exec("SET search_path TO $schema");
+            self::exec('CREATE TABLE brugere (id integer PRIMARY KEY, brugernavn text, status smallint DEFAULT 1)');
+            self::exec("INSERT INTO brugere (id, brugernavn, status) VALUES (1, 'closed', 0), (2, 'open', 1)");
+            $other = TestDatabase::connect(TestDatabase::sqlFixture(static::class)->name());
+            pg_query($other, 'BEGIN');
+            pg_query($other, "SELECT count(*) FROM $schema.brugere");
+
+            // A safety net for this test only: without the block's own limit the ALTER would wait for $other forever.
+            self::exec("SET statement_timeout = '20s'");
+            $previousLog = ini_set('error_log', $logFile);
+            $started = microtime(true);
+            try {
+                self::runBlock();
+            } finally {
+                ini_set('error_log', (string) $previousLog);
+                self::exec('SET statement_timeout = 0');
+            }
+            $waited = microtime(true) - $started;
+
+            self::assertLessThan(10.0, $waited, 'the login does not wait for the other transaction to end');
+            self::assertGreaterThanOrEqual(2.5, $waited, 'the login waited the lock_timeout, not less');
+            $logged = (string) file_get_contents($logFile);
+            self::assertStringContainsString('SST-1141 brugere.status was not made boolean (the next login tries again)', $logged);
+            self::assertStringContainsString('lock timeout', $logged, 'the log has PostgreSQL\'s reason');
+            self::assertSame('smallint', self::columnType());
+            self::assertSame('1', self::columnDefault());
+            self::assertSame(array('closed' => '0', 'open' => '1'), self::statuses());
+            self::assertSame(0, self::advisoryLocksHeld());
+            self::assertSame('0', (string) pg_fetch_result(pg_query(self::$conn, 'SHOW lock_timeout'), 0, 0), 'the limit ends with the conversion');
+
+            pg_query($other, 'COMMIT');
+            self::runBlock(); // the next login, after the backup
+            self::assertSame('boolean', self::columnType());
+            self::assertSame(array('closed' => 'false', 'open' => 'true'), self::statuses());
+        } finally {
+            if ($other) {
+                @pg_query($other, 'ROLLBACK');
+                pg_close($other);
+            }
+            @unlink($logFile);
+            self::exec('SET search_path TO pg_temp');
+            self::exec("DROP SCHEMA IF EXISTS $schema CASCADE");
+        }
     }
 }

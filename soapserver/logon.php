@@ -1,5 +1,5 @@
 <?php
-// #----------------- soapserver/logon.php -----ver 5.1.1---- 2026.12.16 ----------
+// #----------------- soapserver/logon.php -----ver 5.1.1---- 2026.12.20 ----------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -26,6 +26,7 @@
 // 20261216 CL/MMR MB-232 Review: a closed account, a closed user and a client address outside the user's IP limit are refused before the session row is written, with an error answer.
 //                 A password stored with saldikrypt() is accepted too, as on the web and REST logins.
 //                 $db_type from connect.php is global, as the database helpers read it.
+// 20261220 CL/MMR SST-1141 Review (PR #1344): a closed user is read with user_status_closed() (includes/userStatus.php), as on the web and REST logins, so 'false' or ' F ' is refused here too.
 ini_set("soap.wsdl_cache_enabled", "1");
 
 function logon($string) {
@@ -46,6 +47,7 @@ function logon($string) {
 	include(__DIR__ . '/../includes/connect.php');
 	include_once(__DIR__ . '/../includes/std_func.php'); // saldikrypt() and ifset()
 	include_once(__DIR__ . '/../includes/stdFunc/userIpAllowed.php'); // the IP limit check of the web and REST logins
+	include_once(__DIR__ . '/../includes/userStatus.php'); // user_status_closed(), the closed-user rule of the web and REST logins
 	$sIdSql = db_escape_string($s_id);
 	db_modify("delete from online where session_id = '$sIdSql'",__FILE__ . " linje " . __LINE__);
 	$qtxt = "select * from regnskab where regnskab = '" . db_escape_string($regnskab) . "'";
@@ -67,7 +69,7 @@ function logon($string) {
 					}
 				}
 				include(__DIR__ . '/../includes/connect.php'); // back to the master database
-				if (!$user || in_array(ifset($user, 'status'), array('f', false, '0', 0), true)) {
+				if (!$user || user_status_closed(ifset($user, 'status'))) {
 					$return="1".chr(9)."Username or password error";
 				} elseif (!user_ip_allowed(ifset($user, 'ip_address'), (string)ifset($_SERVER, 'REMOTE_ADDR', ''))) {
 					$return="1".chr(9)."IP address not approved";
