@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -309,6 +309,8 @@
 //                 The DFM credentials are no longer logged to a fixed debug file outside the regnskab.
 //                 The block reads the posted pickup group as an integer and its optional fields with ifset(), and includes dfm_consignment.php from __DIR__.
 // 20261218 CL/MMR Merged master into MB-178.
+// 20261221 CL/MMR SST-1220 The delivery address dropdown on the editable order header reads is_primary with db_bool() (orderIncludes/deliveryAddressOptions.php), so PostgreSQL's 'f' no longer counts as primary.
+//                 Only the primary address gets ★, only a primary address is autofilled, and the dropdown selects the address the order was filled with.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -576,6 +578,7 @@ function sag_workflow_refuse() {
 include_once(__DIR__ . '/orderIncludes/defaultInvoiceDate.php');
 include_once(__DIR__ . '/orderIncludes/orderLineReplay.php');
 include_once(__DIR__ . '/orderIncludes/einvoiceCvr.php');
+include_once(__DIR__ . '/orderIncludes/deliveryAddressOptions.php');
 include_once(__DIR__ . '/../includes/stdFunc/orderLinePositions.php');
 include_once(__DIR__ . '/../includes/stdFunc/customerNotes.php');
 
@@ -6068,8 +6071,8 @@ function ordreside($id, $regnskab)
 				);
 				while ($r_da = db_fetch_array($q_da)) {
 					$da_options[] = $r_da;
-					if ($r_da['is_primary'] && !$da_primary) $da_primary = $r_da;
 				}
+				$da_primary = orderDeliveryAddressPrimary($da_options);
 			}
 
 			// Auto-populate delivery fields if no delivery address set on order yet.
@@ -6122,12 +6125,7 @@ function ordreside($id, $regnskab)
 				print "<select id='da_select' class='inputbox' style='width:200px;' onchange='daFillDelivery(this.value)'>\n";
 				print "<option value=''>-- " . findtekst('8530|Vælg leveringsadresse', $sprog_id) . " --</option>\n";
 				print "<option value='none'>-- " . findtekst('8531|Ingen leveringsadresse', $sprog_id) . " --</option>\n";
-				foreach ($da_options as $da_opt) {
-					$label = htmlspecialchars($da_opt['description'] ?: $da_opt['company_name'] ?: $da_opt['city']);
-					if ($da_opt['is_primary']) $label .= ' ★';
-					$selected = ($need_autofill && $da_opt['is_primary']) ? ' selected' : '';
-					print "<option value='" . (int)$da_opt['id'] . "'$selected>$label</option>\n";
-				}
+				print orderDeliveryAddressOptions($da_options, $need_autofill ? $da_primary : null);
 				print "</select></td></tr>\n";
 				print "<script>\n$da_js_map\n";
 				print "function daFillDelivery(id) {
