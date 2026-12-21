@@ -14,6 +14,7 @@ session_start();
 $s_id = session_id();
 
 // 20261103 CL/ASR QA round 2: the page creates purchase orders (art KO), so it needs write on Kreditorordre, not Debitorordre.
+// 20261221 CL/MMR SST-1218 A new order gets the purchase VAT rate of the supplier's group with its decimals (12,5 stays 12,5), not cut to a whole number.
 include("../includes/connect.php");
 $permission_key = 'kreditor.ordre';
 $permission_level = 'write';
@@ -277,7 +278,8 @@ function getVatRate($kode, $kodenr) {
               AND fiscal_year = '" . db_escape_string($regnaar) . "'";
     $result = db_fetch_array(db_select($query, __FILE__ . " line " . __LINE__));
     
-    return $result ? (int)$result['box2'] : 0;
+    // SST-1218: the rate is stored with a decimal point (saveData.php runs usdecimal() on KM box2), so keep its decimals.
+    return $result ? (float)$result['box2'] : 0;
 }
 
 /**
