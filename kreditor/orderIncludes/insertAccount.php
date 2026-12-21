@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- kreditor/ordreIncludes/insertAccount.php --- ver 5.1.1 --- 2026-11-29 ---
+// --- kreditor/ordreIncludes/insertAccount.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -37,6 +37,7 @@
 // 20261105 CL/MMR SST-951 A new creditor order takes the language (Sprog) of its creditor group, so it prints with that language's forms.
 // 20261129 CL/SZ MB-139 bynavn from the supplier card stays unescaped in the global and is escaped where this file builds its SQL.
 //                kreditor/ordre.php escapes it again in update ordrer, so an order made from an item number saved King''s Lynn for King's Lynn.
+// 20261221 CL/MMR SST-1221 A new creditor order keeps the decimals of the group's purchase VAT rate (12,5 was stored as 125).
 
 if (!function_exists('insertAccount')) {
 /**
@@ -133,14 +134,19 @@ function insertAccount($id, $konto_id, $manageTransaction = true) {
 			$qtxt = "select box2 from grupper where art='KM' and kodenr = '$tmp' and fiscal_year = '$regnaar'";
 			$q = db_select($qtxt,__FILE__ . " linje " . __LINE__);
 			$r = db_fetch_array($q);
-			$momssats = (float)trim($r['box2']);
+			$momssats = trim((string)ifset($r, 'box2', ''));
 		} elseif (substr($r['box1'],0,1)=='E') {
 			$momssats='0.00';
 		} elseif (substr($r['box1'],0,1)=='Y') { 
 			$momssats='0.00';
 		}
 	} elseif ($konto_id) print "<BODY onLoad=\"javascript:alert('Kreditor er ikke tilknyttet en kreditorgruppe')\">";
-	$momssats=(float)usdecimal($momssats);
+	// SST-1221: the rate is stored with a decimal point (12.5), and kreditor/ordre.php has already run usdecimal() on a posted
+	// rate. usdecimal() reads a point as a thousands separator (12.5 became 125), so it only converts a rate with a decimal comma.
+	if (is_string($momssats) && strpos($momssats, ',') !== false) {
+		$momssats = usdecimal($momssats);
+	}
+	$momssats = (float)$momssats;
 	if ((!$id)&&($firmanavn)) {
 		if ($manageTransaction) {
 			transaktion('begin');
