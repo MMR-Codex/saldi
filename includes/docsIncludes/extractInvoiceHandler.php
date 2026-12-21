@@ -48,6 +48,7 @@
 //                An automatic save marks the document done (scan_queued = 0).
 //                The kreditor match is poolVendorMatchScanned() (poolVendorMatcher.php), shared with the server's reading.
 // 20261124 CL/LH A refused save answers with the field it was refused for (poolMetadataErrorText()), not the general text.
+// 20261221 CL/MMR SST-921 'extract' on an XML invoice, on a server whose PHP lacks the XML extension, answers with a clear message (invoiceExtractionErrorText()) instead of the shutdown handler's "Serverfejl" (HTTP 500).
 //
 // Set JSON response header FIRST
 header('Content-Type: application/json');
@@ -292,7 +293,8 @@ if ($action === 'extract') {
 			]
 		], JSON_INVALID_UTF8_SUBSTITUTE);
 	} else {
-		echo json_encode(['success' => false, 'error' => 'Kunne ikke udtrække data fra fakturaen']);
+		$errorText = invoiceExtractionErrorText($sprog_id);
+		echo json_encode(['success' => false, 'error' => $errorText ?? 'Kunne ikke udtrække data fra fakturaen'], JSON_INVALID_UTF8_SUBSTITUTE);
 	}
 	// The snapshot is stored now, so the document no longer counts as unread; a failed reading waits before the server tries it again
 	if ($scanLeaseId !== null) {
