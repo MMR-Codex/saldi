@@ -309,8 +309,10 @@
 //                 The DFM credentials are no longer logged to a fixed debug file outside the regnskab.
 //                 The block reads the posted pickup group as an integer and its optional fields with ifset(), and includes dfm_consignment.php from __DIR__.
 // 20261218 CL/MMR Merged master into MB-178.
-// 20261221 CL/MMR SST-811 Gem: an account number typed in the open Kontonr. field of an order already linked to a customer is looked up.
-//                 The order moves to that customer, or keeps its stored number when no customer has it, so kontonr and konto_id never name two customers.
+// 20261221 CL/MMR SST-811 Gem: the posted Kontonr. and konto_id go through orderAccountForPostedNumber() (orderIncludes/orderAccountLink.php).
+//                 A number typed in the open Kontonr. field of an order already linked to a customer moves the order to that customer, or gives it its
+//                 own customer's number when no customer has it, so the saved kontonr never names another customer than konto_id (the posting follows konto_id).
+//                 The two request keys are read with ifset().
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -578,6 +580,7 @@ function sag_workflow_refuse() {
 include_once(__DIR__ . '/orderIncludes/defaultInvoiceDate.php');
 include_once(__DIR__ . '/orderIncludes/orderLineReplay.php');
 include_once(__DIR__ . '/orderIncludes/einvoiceCvr.php');
+include_once(__DIR__ . '/orderIncludes/orderAccountLink.php');
 include_once(__DIR__ . '/../includes/stdFunc/orderLinePositions.php');
 include_once(__DIR__ . '/../includes/stdFunc/customerNotes.php');
 
@@ -1603,38 +1606,15 @@ if ($b_submit) {
 	$ordrenr = $_POST['ordrenr'];
 	$kred_ord_id = $_POST['kred_ord_id'];
 	$art = $_POST['art'];
-	$kontonr = db_escape_string(if_isset($_POST, 0, 'kontonr')); //don't cast to int, until tables are all updated such that no values like; 002343, 0048322, etc. which are currently valid, but would be changed if cast to int. # SD-639: was raw request input reaching the SQL below unescaped
-	$rb = if_isset($_POST, 0, 'konto_id');
-	$konto_id = (int)$rb; #20210719
-	if ($id && $kontonr && !$konto_id) { #20150222
-		$r = db_fetch_array(db_select("select id from adresser where kontonr = '$kontonr' and art = 'D'", __FILE__ . " linje " . __LINE__));
-		$konto_id = (int)ifset($r, 'id', 0);
-		if ($konto_id) {
-			db_modify("update ordrer set konto_id='$konto_id' where id='$id'", __FILE__ . " linje " . __LINE__);
-		} else {
-			$kontonr = '0';
-		}
-	} elseif ($id && $kontonr && $konto_id) { # SST-811
-		// The Kontonr. field is open when the order's kontonr is empty or 0, also on an order already linked to a customer.
-		// A number typed there must not be saved next to the old konto_id: the posting follows konto_id, so the invoice
-		// would go to the old customer while the order shows the typed account. Move the order to the typed account,
-		// or keep the stored number when no customer has it.
-		$orderId = (int)$id;
-		$typedKontonr = trim((string)ifset($_POST, 'kontonr', ''));
-		$storedOrder = db_fetch_array(db_select("select kontonr from ordrer where id = '$orderId'", __FILE__ . " linje " . __LINE__));
-		$linkedAccount = db_fetch_array(db_select("select kontonr from adresser where id = '$konto_id'", __FILE__ . " linje " . __LINE__));
-		$storedKontonr = (string)ifset($storedOrder, 'kontonr', '');
-		if ($storedOrder && $typedKontonr !== trim($storedKontonr) && $typedKontonr !== trim((string)ifset($linkedAccount, 'kontonr', ''))) {
-			$r = db_fetch_array(db_select("select id from adresser where kontonr = '$kontonr' and art = 'D'", __FILE__ . " linje " . __LINE__));
-			$typedAccountId = (int)ifset($r, 'id', 0);
-			if ($typedAccountId) {
-				$konto_id = $typedAccountId;
-				db_modify("update ordrer set konto_id='$konto_id' where id='$orderId'", __FILE__ . " linje " . __LINE__);
-			} else {
-				$kontonr = db_escape_string($storedKontonr);
-			}
-		}
+	// Don't cast kontonr to int, until tables are all updated such that no values like; 002343, 0048322, etc. which are currently valid, but would be changed if cast to int.
+	$postedKontonr = (string)ifset($_POST, 'kontonr', 0);
+	$konto_id = (int)ifset($_POST, 'konto_id', 0); #20210719
+	if ($id && $postedKontonr) { # SST-811: the number saved below always belongs to konto_id, the customer the posting follows
+		$account = orderAccountForPostedNumber((int)$id, $postedKontonr, $konto_id);
+		$konto_id = $account['konto_id'];
+		$postedKontonr = $account['kontonr'];
 	}
+	$kontonr = db_escape_string($postedKontonr); # SD-639: was raw request input reaching the SQL below unescaped
 	$firmanavn = isset($_POST['firmanavn']) ? db_escape_string(trim($_POST['firmanavn'])) : '';
 	$addr1 = isset($_POST['addr1']) ? db_escape_string(trim($_POST['addr1'])) : '';
 	$addr2 = isset($_POST['addr2']) ? db_escape_string(trim($_POST['addr2'])) : '';
