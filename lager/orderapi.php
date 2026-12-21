@@ -17,6 +17,9 @@ $s_id = session_id();
 // 20261221 CL/MMR SST-1217 Bestil takes the item's data from the same supplier line as the supplier and the price (vare_lev.id), not from the line on position 1.
 //                 An item whose only supplier line had position 2 or none got an order without a line.
 //                 The item's data is read before an order is opened; an item that still cannot be ordered gets HTTP 422 and no order.
+//                 A quantity refused by the serial number check gets HTTP 422 too, and online.php prints no page head, so the status can always be sent.
+$header = 'nix'; // Called with fetch() by Lager > Indkøb and the product card, which read only the status:
+$bg = 'nix';     // online.php must print neither the HTML head nor the <body> tag before it is set.
 include("../includes/connect.php");
 $permission_key = 'kreditor.ordre';
 $permission_level = 'write';
@@ -469,5 +472,6 @@ function validateSerialNumberQuantity($vare_id, $antal) {
  * Show serial number validation error
  */
 function showSerialNumberError($varenr, $antal) {
+    http_response_code(422); // SST-1217: the callers read only the status
     print "<BODY onLoad=\"javascript:alert('Antal kan ikke v&aelig;re st&oslash;rre end antal registrerede serienr for varenr: $varenr (Antal: $antal)')\">";
 }
