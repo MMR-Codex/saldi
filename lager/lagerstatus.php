@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// -----------------lager/lagerstatus.php--- ver 5.1.1 --- 2026-11-13 ----
+// -----------------lager/lagerstatus.php--- ver 5.1.1 --- 2026-12-21 ----
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -79,6 +79,7 @@
 // MB-31 - one <input> per grid search column (see $lsSFields further down); every such box uses this
 // same markup.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261221 CL/MMR SST-800 With "0 lager" an item never bought or sold is listed also when its stock is NULL; removed the unused $handlet.
 function lsSearchInput($name, $value) {
 	return "<input class='inputbox' type='text' name='lss_$name' value='" . htmlspecialchars((string)$value, ENT_QUOTES) . "' style='width:95%;box-sizing:border-box;'>";
 }
@@ -635,7 +636,6 @@ for($x=1; $x<=$vareantal; $x++) {
 	// corrections and fwrite($fp,...) CSV export below are unaffected and still run for every
 	// item regardless of page, exactly as before.
 	if ($lsGridMode || $autoprint) ob_start();
-	$handlet[$x]=0;
 	$batch_k_antal[$x]=0;$batch_t_antal[$x]=0;$batch_pris[$x]=0;$batch_s_antal[$x]=0;
 	// 20260921 CDX/MJ SST-801 Read the two batch sums from the totals built once before this loop
 	//             instead of querying per item. Same filters, same numbers - see the comment at
@@ -681,7 +681,11 @@ for($x=1; $x<=$vareantal; $x++) {
 	// matches the search term and must be shown even if it's never been bought/sold and has 0 stock
 	// (K7048TE12, Peter's test_31 report) - previously such an item silently vanished here even though
 	// it matched the query.
-	if ($batch_k_antal[$x]||$batch_s_antal[$x]||$beholdning[$x]||$handlet[$x]||$lsHasTextSearch) {
+	// SST-800 - "0 lager" (zStock, also set for an earlier date) asks for the items with stock 0, and
+	// the query above has already left them out when it is not ticked. An item never bought or sold
+	// is one of them whether varer.beholdning holds 0 or NULL: NULL left it out here, while "0.000"
+	// counted as stock and listed it.
+	if ($zStock||$lsHasTextSearch||$batch_k_antal[$x]||$batch_s_antal[$x]||(float)$beholdning[$x]) {
 		if ($linjebg!=$bgcolor5){$linjebg=$bgcolor5; $color='#000000';}
 		else {$linjebg=$bgcolor; $color='#000000';}
 		print "<tr bgcolor=\"$linjebg\">";
