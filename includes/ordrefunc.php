@@ -248,7 +248,7 @@
 //                 Its ids and fiscal year are cast and its text values escaped before they go into SQL, and its one-line if bodies have braces (Codex).
 //                 The quantity is copied as stored; the price calculation is unchanged (Morten 17/12).
 // 20261218 CL/MMR SST-1171 batch_kob(): the text values read from the database are escaped with db_escape_string(..., false), so a LATIN9 ledger keeps their bytes (Saul's review on #1447).
-// 20261207 CL/MMR SST-1067 tekstopslag(): the edit-text link shows a pencil icon (ikoner/rename.png) instead of an empty 0x0 span, and its HTML nests correctly.
+// 20261221 CL/MMR SST-1067 tekstopslag(): the edit-text link shows a pencil icon (ikoner/rename.png) instead of an empty 0x0 span, and its HTML nests correctly.
 //                 The footer includes use __DIR__.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
