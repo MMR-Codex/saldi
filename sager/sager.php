@@ -62,7 +62,7 @@
 // 20261214 CL/MMR SST-1077 Removed ret_kunde(), which included five debitor files that do not exist.
 //                 funktion=ret_kunde now redirects to the customer card in kunder.php.
 // 20261220 CL/MMR SST-1077 Merge of master (MB-158): the old address funktion=ret_kunde redirects before the list of allowed views, and ret_kunde is no longer in that list, as the page no longer declares it.
-// 20261207 CL/MMR SST-1043 The case list and the copy-quote case list are paged in the database, so every page can be reached and the counter shows the real number of cases.
+// 20261221 CL/MMR SST-1043 The case list and the copy-quote case list are paged in the database, so every page can be reached and the counter shows the real number of cases.
 //                 «Vælg antal viste linjer» now sets the number of cases per page (default 50), and the sort order is checked against the sortable columns.
 //                 The advanced-search values are escaped before they go into the query.
 //                 The copy-quote list keeps the quote, case, customer account and status filter in its links and in the page-size form.

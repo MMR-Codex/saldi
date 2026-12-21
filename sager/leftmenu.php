@@ -1,7 +1,7 @@
 <?php
 @session_start();	# Skal angives oeverst i filen??!!
 $s_id=session_id();
-// ------ sager/leftmenu.php-------ver 5.1.1 ------2026-11-24------09:30---------
+// ------ sager/leftmenu.php-------ver 5.1.1 ------2026-12-21------18:06---------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -43,6 +43,7 @@ $s_id=session_id();
 //                The rights checks around both overtime menu items tolerate missing rights.
 // 20261124 CDX/NTR Name the approver permission shared by the payroll and overtime menu links.
 // 20261124 CDX/NTR Use documented integer permission constants directly.
+// 20261221 CL/MMR SST-1043 The copy-quote list's status filters keep the quote's customer account (konto_id), so «Tilbage til sag» and «Originalt tilbud» keep it.
 
 require_once(__DIR__ . '/../includes/constants/SagerPermission.php');
 
@@ -94,11 +95,13 @@ print "<div class=\"leftmenu\">";
 			}
 			print "<li><a href=\"sager.php\">".findtekst('2955|Sagsliste', $sprog_id)."</a></li>";
 		} elseif ($funktion=='kopi_ordre') {
-			if ($vis!='beregning') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=beregning&amp;returside=ordre&amp;sag_id=$sag_id&amp;ordre_id=$ordre_id\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2982|Beregning', $sprog_id))."</a></li>"; #Vis beregning
-			if ($vis!='tilbud') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=tilbud&amp;returside=ordre&amp;sag_id=$sag_id&amp;ordre_id=$ordre_id\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2770|Tilbud', $sprog_id))."</a></li>"; #Vis tilbud
-			if ($vis!='aktiv') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=aktiv&amp;returside=ordre&amp;sag_id=$sag_id&amp;ordre_id=$ordre_id\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2977|Aktive', $sprog_id))."</a></li>"; #Vis aktive
-			if ($vis!='afsluttede') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=afsluttede&amp;returside=ordre&amp;sag_id=$sag_id&amp;ordre_id=$ordre_id\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2978|Afsluttede', $sprog_id))."</a></li>"; #Vis afsluttede
-			if ($vis!=NULL && $vis!='alle') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=alle&amp;returside=ordre&amp;sag_id=$sag_id&amp;ordre_id=$ordre_id\">".findtekst('636|Vis alle', $sprog_id)."</a></li>";
+			// SST-1043: the status filters keep the quote context (case, quote and the quote's customer account), so the breadcrumb links keep the account.
+			$kopi_menu_kontekst="returside=ordre&amp;sag_id=".(int)$sag_id."&amp;ordre_id=".(int)$ordre_id."&amp;konto_id=".(int)$konto_id;
+			if ($vis!='beregning') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=beregning&amp;$kopi_menu_kontekst\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2982|Beregning', $sprog_id))."</a></li>"; #Vis beregning
+			if ($vis!='tilbud') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=tilbud&amp;$kopi_menu_kontekst\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2770|Tilbud', $sprog_id))."</a></li>"; #Vis tilbud
+			if ($vis!='aktiv') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=aktiv&amp;$kopi_menu_kontekst\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2977|Aktive', $sprog_id))."</a></li>"; #Vis aktive
+			if ($vis!='afsluttede') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=afsluttede&amp;$kopi_menu_kontekst\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2978|Afsluttede', $sprog_id))."</a></li>"; #Vis afsluttede
+			if ($vis!=NULL && $vis!='alle') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=alle&amp;$kopi_menu_kontekst\">".findtekst('636|Vis alle', $sprog_id)."</a></li>";
 		} elseif ($funktion=='sag_kontakt') {
 			if(isset($_POST['konto_id'])) $konto_id = $_POST['konto_id'];
 			print "<li><a href=\"sager.php?funktion=ret_sag&amp;sag_id=$sag_id&amp;konto_id=$konto_id\">".findtekst('2956|Retur', $sprog_id)." ".findtekst('904|til', $sprog_id)." ".lcfirst(findtekst('2960|Sagsinfo', $sprog_id))."</a></li>"; #Retur til sagsinfo
