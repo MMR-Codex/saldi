@@ -2232,11 +2232,11 @@ print "value=\"".findtekst('3|Gem', $sprog_id)."\" name=\"saveItem\" onclick=\"j
 if ($varenr && $samlevare == 'on') {
     $txt1100 = findtekst('1100|Kopier', $sprog_id); //Kopier
     if (!$noEdit) {
-    print "<td align = center><input class='button blue medium' style='width:150px;' type=submit accesskey='k' value='$txt1100' name='copy'></td>";
-    print "<td align = center><input class='button blue medium' style='width:150px;' type=submit title='Inds&aelig;t varer i stykliste' accesskey=\"l\" value=\"Vareopslag\" name=\"submit\" onclick=\"javascript:docChange = false;\" $disabled></td>";
-    # SST-861 a set item can have suppliers as well
-    $txt2049 = findtekst('2049|Leverandøropslag', $sprog_id); //Leverandøropslag
-    print "<td align = center><input class='button blue medium' style='width:150px;' type=submit value='$txt2049' name='supplierLookUp' onclick='javascript:docChange = false;'></td>";
+        print "<td align = center><input class='button blue medium' style='width:150px;' type=submit accesskey='k' value='$txt1100' name='copy'></td>";
+        print "<td align = center><input class='button blue medium' style='width:150px;' type=submit title='Inds&aelig;t varer i stykliste' accesskey=\"l\" value=\"Vareopslag\" name=\"submit\" onclick=\"javascript:docChange = false;\" $disabled></td>";
+        # SST-861 a set item can have suppliers as well
+        $txt2049 = findtekst('2049|Leverandøropslag', $sprog_id); //Leverandøropslag
+        print "<td align = center><input class='button blue medium' style='width:150px;' type=submit value='$txt2049' name='supplierLookUp' onclick='javascript:docChange = false;'></td>";
     }
 } elseif ($varenr) {
     $txt1100 = findtekst('1100|Kopier', $sprog_id); //Kopier
