@@ -122,7 +122,7 @@ final class DepartmentVatInvoiceTest extends CharacterizationTestCase
      * An item whose item group sells on a new account with a 19 % VAT code (as an account for sales abroad). The 19 %
      * VAT group has its own VAT account, so the test sees which VAT account the VAT goes to.
      *
-     * @return array{item: array{id:int, varenr:string}, account:int, vatAccount:int}
+     * @return array{item: array{id:int, varenr:string}, account:int, vatAccount:int, vatCode:int}
      */
     private static function itemOnA19PercentAccount(float $price, bool $vatFree = false): array
     {
@@ -469,8 +469,9 @@ final class DepartmentVatInvoiceTest extends CharacterizationTestCase
 
     /**
      * A VAT-free line on a sales account whose VAT code points at an account outside the chart: the line carries no VAT,
-     * so the account is never used and the invoice posts 200 with no VAT. The line stays at 0 % with no VAT account (it
-     * was stopped by the unused account, and before that it got the account's 19 % written on it).
+     * so the account is never checked and the invoice posts 200 with no VAT. The line stays at 0 % and contributes no VAT;
+     * it keeps the VAT account a taxable line on its sales account gets, which bogfor_nu() uses to add the lines together
+     * (it was stopped by the unused account, and before that it got the account's 19 % written on it).
      */
     #[\PHPUnit\Framework\Attributes\DataProvider('withAndWithoutDepartmentVat')]
     public function test_a_vat_free_line_is_not_stopped_by_its_sales_accounts_vat_code(bool $departmentVat): void
