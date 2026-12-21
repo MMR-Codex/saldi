@@ -2301,6 +2301,8 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (typedRange.typedEmpty()) {
                     picker.chosenLabel = 'Clear';
                 }
+                // SST-1030: typed last, so search the typed dates, even if the saved ones were put back in the picker meanwhile
+                typedRange.applyTyped();
 
                 // Handle Clear action - clear input and delete saved preference
                 if (picker.chosenLabel === 'Clear') {
@@ -2410,7 +2412,12 @@ document.addEventListener('DOMContentLoaded', function() {
             // Visual feedback when opening - reload saved preference
             $(input).on('show.daterangepicker', function(ev, picker) {
                 // Reload saved preference from database when picker opens
+                // SST-1030: not over a typed range that is not searched yet, nor over dates typed or clicked while it loads
+                var restoreStillWanted = typedRange.startRestore();
                 loadSavedPreference(function(freshPreference) {
+                    if (!restoreStillWanted()) {
+                        return;
+                    }
                     if (freshPreference && freshPreference.date_value) {
                         // Update the picker's chosenLabel with the saved preference
                         if (freshPreference.range_type !== null && freshPreference.range_type !== undefined && freshPreference.range_type !== 'Clear') {

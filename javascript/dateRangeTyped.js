@@ -1,9 +1,10 @@
-// --- javascript/dateRangeTyped.js --- ver 5.1.1 --- 2026-12-08 ---
+// --- javascript/dateRangeTyped.js --- ver 5.1.1 --- 2026-12-21 ---
 // Copyright (c) 2026 Danosoft ApS
 // 20261207 CL/MMR SST-1030 Created: a date range typed in the order list's date picker is read the way the server reads it.
 //                 The picker only understands "dd-mm-yyyy : dd-mm-yyyy" and turned 01012026:17112026 into one day, so «Søg» searched one day while Enter (which sends the text to includes/orderFuncIncludes/dateRangeSearch.php) searched the whole range.
 //                 An emptied field + «Søg» removes the filter, as Enter does.
 // 20261208 CL/MMR SST-1030 Year 0 is not a date, as checkdate() on the server rejects it (Codex round 2).
+// 20261221 CL/MMR SST-1030 A typed range is not replaced by the saved preference when the picker opens again (or its answer comes late); «Søg» takes the typed dates (Codex round 4).
 (function () {
     'use strict';
 
@@ -90,35 +91,64 @@
      *
      * @param {HTMLInputElement} input  The date field.
      * @param {Object}           picker $(input).data('daterangepicker').
-     * @returns {{typedEmpty: function(): boolean}} typedEmpty() is true when the field was emptied by typing and nothing was clicked since.
+     * @returns {{typedEmpty: function(): boolean, applyTyped: function(): boolean, startRestore: function(): function(): boolean}}
+     *          typedEmpty() is true when the field was emptied by typing and nothing was clicked since.
+     *          applyTyped() gives the picker the typed dates when typing was the last thing done and the text is a date; call it first in «Søg».
+     *          startRestore() is called when a saved preference starts loading; the function it returns says whether that preference may
+     *          still replace the picker's dates (nothing typed that is not searched yet, nothing typed or clicked since, no newer load).
      */
     function followTypedDateRange(input, picker) {
         var typed = false;
+        var changes = 0;
+        var restores = 0;
+
+        /**
+         * Give the picker the typed dates, when the text is a date or an interval.
+         *
+         * @returns {boolean} True when the picker now holds the typed dates.
+         */
+        function takeTypedDates() {
+            var range = parseDateRange(input.value);
+            if (!range) {
+                return false;
+            }
+            picker.setStartDate(range.start);
+            picker.setEndDate(range.end);
+            picker.updateView();
+            return true;
+        }
 
         $(input).on('input.saldiTypedRange keyup.saldiTypedRange', function (event) {
             if (event.type === 'input') {
                 typed = true;
+                changes++;
             }
             if (!typed) {
                 return;
             }
-            var range = parseDateRange(input.value);
-            if (range) {
-                picker.setStartDate(range.start);
-                picker.setEndDate(range.end);
-                picker.updateView();
-            }
+            takeTypedDates();
         });
         // Capture phase: the picker redraws the calendar on mousedown, so the clicked day is gone before a bubbling handler sees it.
         picker.container[0].addEventListener('mousedown', function (event) {
             if (event.target.closest('.drp-calendar td, .ranges li')) {
                 typed = false;
+                changes++;
             }
         }, true);
 
         return {
             typedEmpty: function () {
                 return typed && input.value.trim() === '';
+            },
+            applyTyped: function () {
+                return typed && takeTypedDates();
+            },
+            startRestore: function () {
+                var mine = ++restores;
+                var changesAtStart = changes;
+                return function () {
+                    return mine === restores && changesAtStart === changes && !typed;
+                };
             }
         };
     }

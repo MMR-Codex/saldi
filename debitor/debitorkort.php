@@ -3466,6 +3466,8 @@ document.addEventListener('DOMContentLoaded', function() {
             if (typedRange.typedEmpty()) {
                 picker.chosenLabel = 'Clear';
             }
+            // SST-1030: typed last, so search the typed dates, even if the saved ones were put back in the picker meanwhile
+            typedRange.applyTyped();
 
             if (picker.chosenLabel === 'Clear') {
                 $(this).val('');
