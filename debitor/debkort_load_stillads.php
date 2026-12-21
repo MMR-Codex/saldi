@@ -1,9 +1,16 @@
 <?php
+// debitor/debkort_load_stillads.php --- 2026-12-14
+//
+// History:
+// 20261105 CL/LH Keeps the adresser row the card is drawn from in $accountCard, so sager/kunder.php draws the form's version from the values its fields show (account_card_version_field()).
+// 20261214 CL/MMR SST-1100 The hidden notes field is escaped with ENT_QUOTES in double quotes, so a ' in the Bemærkning no longer ends its value.
 $slet=NULL;
+$accountCard=array();
 
 if ($id > 0){
 	$q = db_select("select * from adresser where id = '$id'",__FILE__ . " linje " . __LINE__);
 	$r = db_fetch_array($q);
+	$accountCard = $r ?: array();
 	$kontonr=trim($r['kontonr']);
 	$kontotype=trim($r['kontotype']);
 	$firmanavn=htmlentities(trim($r['firmanavn']),ENT_COMPAT,$charset);
@@ -36,7 +43,7 @@ if ($id > 0){
 	$cvrnr=trim($r['cvrnr']);
 	$ean=trim($r['ean']);
 	$institution=htmlentities(trim($r['institution']),ENT_COMPAT,$charset);
-	$notes=htmlentities(trim($r['notes']),ENT_COMPAT,$charset);
+	$notes=htmlspecialchars(trim($r['notes']),ENT_QUOTES|ENT_SUBSTITUTE,$charset); # SST-1100 a ' no longer ends the hidden field's value; the bytes stay as stored, so Gem posts them back unchanged
 	$gruppe=trim($r['gruppe']);
 	$rabatgruppe=$r['rabatgruppe']*1;
 	$bank_konto=trim($r['bank_konto']);
@@ -110,6 +117,10 @@ if ($kontotype=="privat") {
 		list($fornavn,$efternavn)=explode(",",split_navn($firmanavn));
 		list($lev_fornavn,$lev_efternavn)=explode(",",split_navn($lev_firmanavn));
 		db_modify("update adresser set fornavn='$fornavn',efternavn='$efternavn' where id = '$id'",__FILE__ . " linje " . __LINE__);
+		if ($accountCard) {
+			$accountCard['fornavn']=$fornavn;
+			$accountCard['efternavn']=$efternavn;
+		}
 	}
 } 
 
@@ -155,7 +166,7 @@ print "<input type=hidden name=\"lev_land\" value='$lev_land'>\n";
 print "<input type=hidden name=\"lev_postnr\" value='$lev_postnr'>\n";
 print "<input type=hidden name=\"lev_tlf\" value='$lev_tlf'>\n";
 print "<input type=hidden name=\"mailfakt\" value='$mailfakt'>\n";
-print "<input type=hidden name=\"notes\" value='$notes'>\n";
+print "<input type=hidden name=\"notes\" value=\"$notes\">\n";
 print "<input type=hidden name=\"pbs_date\" value='$pbs_date'>\n";
 print "<input type=hidden name=\"pbs_nr\" value='$pbs_nr'>\n";
 print "<input type=hidden name=\"postnr\" value='$postnr'>\n";
