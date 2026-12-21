@@ -14,6 +14,9 @@ session_start();
 $s_id = session_id();
 
 // 20261103 CL/ASR QA round 2: the page creates purchase orders (art KO), so it needs write on Kreditorordre, not Debitorordre.
+// 20261221 CL/MMR SST-1217 Bestil takes the item's data from the same supplier line as the supplier and the price (vare_lev.id), not from the line on position 1.
+//                 An item whose only supplier line had position 2 or none got an order without a line.
+//                 The item's data is read before an order is opened; an item that still cannot be ordered gets HTTP 422 and no order.
 include("../includes/connect.php");
 $permission_key = 'kreditor.ordre';
 $permission_level = 'write';
@@ -59,9 +62,16 @@ function genbestil($vare_id, $antal) {
     $pris = (int)$supplier_info['kostpris'];
     $ordredate = date("Y-m-d");
 
+    // SST-1217: the item's data comes from the supplier line chosen above, and is read before an order is opened,
+    // so an item that cannot be ordered leaves no order without lines behind. Both callers show an error on a status other than 200.
+    $product_info = getProductInfo($vare_id, $supplier_info['id']);
+    if (!$product_info) {
+        http_response_code(422);
+        return;
+    }
+
     // Check if product requires serial numbers and validate quantity
-    $product_info = getProductInfo($vare_id);
-    if ($product_info && $product_info['serienr']) {
+    if ($product_info['serienr']) {
         // Round quantity to whole number for serial number products
         $antal = round($antal, 0);
         
@@ -86,7 +96,7 @@ function genbestil($vare_id, $antal) {
     }
     
     // Add product to order
-    addProductToOrder($ordre_id, $vare_id, $pris, $antal);
+    addProductToOrder($ordre_id, $vare_id, $pris, $antal, $supplier_info['id']);
 }
 
 /**
@@ -322,10 +332,12 @@ function insertOrder($ordrenr, $supplier, $ref, $ordredate, $momssats, $valuta, 
 
 /**
  * Add product to order
+ *
+ * @param int|string $vare_lev_id The supplier line (vare_lev.id) the order was made for.
  */
-function addProductToOrder($ordre_id, $vare_id, $pris, $antal) {
+function addProductToOrder($ordre_id, $vare_id, $pris, $antal, $vare_lev_id) {
     // Get product information
-    $product = getProductInfo($vare_id);
+    $product = getProductInfo($vare_id, $vare_lev_id);
     if (!$product) {
         return;
     }
@@ -374,8 +386,11 @@ function addProductToOrder($ordre_id, $vare_id, $pris, $antal) {
 
 /**
  * Get product information for order line
+ *
+ * @param int|string $vare_id     The item.
+ * @param int|string $vare_lev_id The supplier line (vare_lev.id) whose supplier item number goes on the line.
  */
-function getProductInfo($vare_id) {
+function getProductInfo($vare_id, $vare_lev_id) {
     $query = "SELECT 
         varer.varenr as varenr,
         varer.beskrivelse as beskrivelse,
@@ -388,7 +403,7 @@ function getProductInfo($vare_id) {
         AND vare_lev.vare_id = " . (int)$vare_id . " 
         AND grupper.art = 'VG' 
         AND grupper.kodenr = varer.gruppe 
-        AND vare_lev.posnr = 1";
+        AND vare_lev.id = " . (int)$vare_lev_id;
     
     return db_fetch_array(db_select($query, __FILE__ . " line " . __LINE__));
 }
