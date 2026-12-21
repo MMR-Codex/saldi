@@ -15,6 +15,7 @@
 // 20261219 CL/MMR SST-1199 Codex round 2: follow-up and partial deliveries after a delivery split over two batches.
 // 20261219 CL/MMR SST-1199 Codex round 3: quick invoicing after a partial delivery (leveres not stored).
 // 20261221 CL/MMR SST-1199 Codex round 4: a fractional follow-up delivery after a split (0.1 + 0.2 + 0.4 = 0.7) and a 0.001 excess.
+// 20261221 CL/SS SST-1199 A reservation left behind by a deleted order (slet_ordre() keeps it) does not hold stock.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -405,5 +406,23 @@ final class BatchReservationPickTest extends CharacterizationTestCase
 
         $this->assertSame([$b['Y'] => 2.0], self::soldFrom($line));
         $this->assertEqualsWithDelta(4.0, self::rest($b['X']), 0.001);
+    }
+
+    /** slet_ordre() deletes an order's lines but not their reservations; such a row holds nothing. */
+    public function test_a_reservation_left_by_a_deleted_order_does_not_hold_stock(): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 4, 'Y' => 5]);
+        [$deleted, $deletedLine] = $this->order($item, 4);
+        self::reserve($deletedLine, $item, $b['X'], 4);
+        self::rows('DELETE FROM ordrelinjer WHERE ordre_id = $1', [$deleted]);
+        self::rows('DELETE FROM ordrer WHERE id = $1', [$deleted]);
+        [$order, $line] = $this->order($item, 2);
+
+        $this->deliver($order, 2);
+
+        $this->assertSame([$b['X'] => 2.0], self::soldFrom($line), 'X expires first and nothing real holds it');
+        $this->assertEqualsWithDelta(2.0, self::rest($b['X']), 0.001);
+        $this->assertEqualsWithDelta(5.0, self::rest($b['Y']), 0.001);
     }
 }
