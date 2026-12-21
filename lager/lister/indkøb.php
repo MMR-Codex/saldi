@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- lager/lister/indkøb.php --- ver 5.1.1 --- 2026.11.13 ---
+// ---- lager/lister/indkøb.php --- ver 5.1.1 --- 2026.12.21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -35,6 +35,8 @@
 // 20261103 CL/ASR $modulnr 9 (Lager) declared, so the purchase list follows the stock right; nothing else changed here.
 // 20261103 CL/ASR QA round 2: Bestil checks each answer from orderapi.php, so a refused order shows the refusal and no longer reports Bestillinger oprettet.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261221 CL/MMR SST-861 A set item (samlevare) with a supplier is listed like any other item with a supplier; a set item without one still is not.
+//                 The old samlevare != 'on' test also hid every item whose samlevare field is NULL (an item never saved on the item card).
 @session_start();
 $s_id = session_id();
 $modulnr = 9;
@@ -772,7 +774,7 @@ LEFT JOIN grupper sm
 LEFT JOIN levs ON v.id = levs.vare_id
 LEFT JOIN sales_summary ss ON v.id = ss.vare_id
 LEFT JOIN order_summary os ON v.id = os.vare_id
-WHERE {{WHERE}} AND levs.lev IS NOT NULL AND v.samlevare != 'on' AND vg.box8 = 'on'
+WHERE {{WHERE}} AND levs.lev IS NOT NULL AND vg.box8 = 'on'
 ORDER BY {{SORT}}
 
 ",
