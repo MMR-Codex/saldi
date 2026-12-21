@@ -6,12 +6,16 @@
 // 20261109 CL/MMR SST-984 The e-invoice counter is updated here instead of by an HTTP call to debitor/increaseInvoiceNumber.php, which is removed.
 //                 That file needed no login and put ?db= unescaped into SQL against the master database.
 //                 A failed counter update is logged and reported by mail but does not stop the webhook, so an incoming invoice is still stored and mailed.
+// 20261110 CDX/ASR Update the resolved tenant invoice counter internally.
+// 20261124 CL/ASR Comments state the current rule; no code change.
 // 20261130 CL/MMR SST-984 The counter also catches an error that db_modify() throws (for example when the master connection cannot be opened).
 //                 It is logged and reported by the same rate-limited mail, and the webhook goes on to store and mail the invoice.
+// 20261204 CL/LH Merge of master into #1199: the counter is master's increaseEinvoiceCount() (SST-984); the include of includes/easyUblInvoiceCounter.php, no longer called here, is removed.
+// 20261210 CDX/NTR Use the database-scoped logger when the e-invoice counter throws.
 //
     // This file is used to receive webhooks from EasyUBL
 
-    include(__DIR__ . "/../includes/connect.php");
+    include(__DIR__ . '/../includes/connect.php');
     include_once(__DIR__ . "/../includes/std_func.php");
     // Mail function
     function sendSimpleMail($to, $subject, $message, $from = null) {
@@ -57,13 +61,15 @@
         } catch (Throwable $error) {
             $errtxt = get_class($error) . ': ' . $error->getMessage();
             error_log("E-invoice counter update failed for $db: $errtxt");
-            $temp = get_relative() . 'temp/' . $db;
-            db_log_append("$temp/.ht_modify.log", [
+            $temp = applicationLogDirectory((string)$db);
+            applicationLogAppend("$temp/.ht_modify.log", [
                 "-- webhook " . date("Y-m-d H:i:s") . ": " . $spor . "\n",
                 "-- Fejl!! " . $qtxt . " | $errtxt;\n",
             ]);
             $message = $db . " | " . $qtxt . " | " . $spor . " | webhook " . date("Y-m-d H:i:s") . " | $errtxt";
-            $lastmail = file_exists("$temp/modifyfejl.txt") ? trim((string)file_get_contents("$temp/modifyfejl.txt")) : 0;
+            $lastmail = applicationLogPathAllowed("$temp/modifyfejl.txt") && file_exists("$temp/modifyfejl.txt")
+                ? trim((string)file_get_contents("$temp/modifyfejl.txt"))
+                : 0;
             if ($lastmail != date("U")) {
                 if ($sqdb == 'develop') {
                     echo $message . "\n";
@@ -71,7 +77,7 @@
                     $headers = 'From: fejl@saldi.dk' . "\r\n" . 'Reply-To: fejl@saldi.dk' . "\r\n" . 'X-Mailer: PHP/' . phpversion();
                     mail('fejl@saldi.dk', 'SALDI Fejl - modify', $message, $headers);
                 }
-                db_log_append("$temp/modifyfejl.txt", date("U") . "\n", 'w');
+                applicationLogAppend("$temp/modifyfejl.txt", date("U") . "\n", 'w');
             }
         }
     }

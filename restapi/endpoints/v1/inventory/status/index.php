@@ -3,6 +3,10 @@
 require_once '../../../../models/lager/LagerStatusModel.php';
 require_once '../../../../core/BaseEndpoint.php';
 
+// 20261210 LH A failed write returns to LagerStatusModel::store(), which rolls back and answers false (a 400), instead of
+//             ending the request with the database error alert and status 200 (includes/db_query.php db_modify()).
+$webservice = true;
+
 class InventoryStatusEndpoint extends BaseEndpoint
 {
     public function __construct()
@@ -162,10 +166,11 @@ class InventoryStatusEndpoint extends BaseEndpoint
         
         $result = $status->adjustQuantity($data->amount);
         
-        if ($result) {
+        // 20261105 CL/LH A refusal from save() is a message, which the truthy test answered as a success.
+        if ($result === true) {
             $this->sendResponse(true, $status->toArray(), 'Inventory quantity adjusted successfully');
         } else {
-            $this->sendResponse(false, null, 'Failed to adjust inventory quantity', 400);
+            $this->sendResponse(false, null, is_string($result) ? $result : 'Failed to adjust inventory quantity', 400);
         }
     }
 
@@ -182,10 +187,10 @@ class InventoryStatusEndpoint extends BaseEndpoint
         
         $result = $status->updateQuantity($data->quantity);
         
-        if ($result) {
+        if ($result === true) {
             $this->sendResponse(true, $status->toArray(), 'Inventory quantity updated successfully');
         } else {
-            $this->sendResponse(false, null, 'Failed to update inventory quantity', 400);
+            $this->sendResponse(false, null, is_string($result) ? $result : 'Failed to update inventory quantity', 400);
         }
     }
 

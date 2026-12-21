@@ -23,7 +23,7 @@ use PHPUnit\Framework\TestCase;
 // 20261130 CL/MMR SST-984 (CodeRabbit on PR #1055): a master connection that cannot be opened makes db_modify() throw, and the counter catches it, logs and reports it, and the webhook goes on.
 //                 Teardown cleans up after a setUp() that stopped half-way.
 //                 The quoted-name case must run without a warning or a failure flag.
-// 20261201 CL/LH SST-984 (release port): accept live's pg_query() TypeError alongside master's pg_parameter_status() in the refused-connection test, as live omits #1096's LIKE lexer.
+// 20261210 CDX/NTR Load the database logger from an isolated installation and run the webhook from a separate working directory.
 
 #[RunTestsInSeparateProcesses]
 final class EinvoiceCountWebhookTest extends TestCase
@@ -73,17 +73,22 @@ final class EinvoiceCountWebhookTest extends TestCase
         $_SERVER['REQUEST_URI'] = '/debitor/easyUBL.php';
         $_SERVER['REMOTE_ADDR'] = '127.0.0.1';
 
-        // db_modify() writes its log under temp/<db> relative to the page; for /debitor/easyUBL.php that is ./temp.
+        // Load the real logger from a fixture installation so its logs stay inside the test directory.
         // The shared log helpers use this process' own group, as in SharedFileTest (doc/runtime-permissions.md).
         putenv('SALDI_SHARED_FILE_GROUP=' . posix_getgrgid(posix_getegid())['name']);
         $this->work = sys_get_temp_dir() . '/' . $this->tenant;
         mkdir($this->work . '/temp/tenant_1', 0700, true);
-        chdir($this->work);
+        mkdir($this->work . '/includes');
+        mkdir($this->work . '/request');
+        foreach (['db_query.php', 'applicationLog.php', 'sharedFile.php', 'errorReport.php'] as $file) {
+            self::assertTrue(copy(__DIR__ . '/../../../includes/' . $file, $this->work . '/includes/' . $file));
+        }
+        chdir($this->work . '/request');
         // PHP's own error log goes to a file here, so the counter's error_log() line can be checked.
         ini_set('error_log', $this->work . '/php-error.log');
         // The real alert() prints a script element; the same output here shows when the alert path is taken.
         eval('function alert($msg) { echo "<script>alert(\'$msg\');</script>"; }');
-        require_once __DIR__ . '/../../../includes/db_query.php';
+        require_once $this->work . '/includes/db_query.php';
         eval(self::committedCode('function'));
     }
 
@@ -232,7 +237,7 @@ final class EinvoiceCountWebhookTest extends TestCase
     public function testAMasterConnectionThatCannotBeOpenedDoesNotStopTheWebhook(): void
     {
         // No cached master connection, and the master server refuses the connection: db_connect() returns false
-        // and db_modify() throws an Error (pg_query() on live, pg_parameter_status() on master) before its own error handling.
+        // and db_modify() throws an Error (pg_parameter_status() on false) before its own error handling.
         unset($GLOBALS['global_connection']);
         $GLOBALS['sqhost'] = '127.0.0.1 port=1';
         $GLOBALS['squser'] = 'nobody';
@@ -245,7 +250,7 @@ final class EinvoiceCountWebhookTest extends TestCase
             $this->assertStringNotContainsString('<script>alert(', $out, 'no alert, so no exit');
             // sqdb 'develop' prints the report that would otherwise be mailed.
             $this->assertStringContainsString('tenant_1 | UPDATE regnskab SET invoices', $out, 'the failure is reported');
-            $this->assertMatchesRegularExpression('/pg_(?:parameter_status|query)\(\)/', $out, 'the report names the error');
+            $this->assertStringContainsString('pg_parameter_status()', $out, 'the report names the error');
             $this->assertSame($mode, $GLOBALS['webservice'] ?? null, 'the mode from before the count is back');
             $this->assertSame('1', pg_fetch_result(pg_query($GLOBALS['connection'], 'SELECT count(*) FROM adresser'), 0, 0), 'the tenant connection still works');
             $this->assertNotEmpty($GLOBALS['__warnings'], 'the refused connection warned');
