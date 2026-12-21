@@ -310,8 +310,8 @@
 //                 The block reads the posted pickup group as an integer and its optional fields with ifset(), and includes dfm_consignment.php from __DIR__.
 // 20261218 CL/MMR Merged master into MB-178.
 // 20261221 CL/MMR SST-811 Gem: the posted Kontonr. and konto_id go through orderAccountForPostedNumber() (orderIncludes/orderAccountLink.php).
-//                 A number typed in the open Kontonr. field of an order already linked to a customer moves the order to that customer, or gives it its
-//                 own customer's number when no customer has it, so the saved kontonr never names another customer than konto_id (the posting follows konto_id).
+//                 A number typed in the open Kontonr. field of an order already linked to a customer moves the order to that customer, or gives it its own customer's number when no customer has it.
+//                 So the saved kontonr never names another customer than konto_id, which the posting follows.
 //                 The two request keys are read with ifset().
 
 /**
