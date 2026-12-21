@@ -1,8 +1,11 @@
 <?php
 // 20261221 CL/MMR SST-921 An XML invoice on a server without PHP's XML extension gives a clear message, not a fatal.
+// 20261221 CL/MMR SST-921 Codex round 1: runs in its own process, so the suite's real findtekst() (which needs a database) never replaces the stub; the log is read without @.
 
 declare(strict_types=1);
 
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 
 if (!function_exists('findtekst')) {
@@ -23,7 +26,11 @@ require_once __DIR__ . '/../../includes/docsIncludes/invoiceExtractionApi.php';
  * whose PHP lacks the XML extension (php-xml), new DOMDocument() was a fatal "Class not found", which the
  * handler's shutdown function turned into "Serverfejl (ref: ...)" with HTTP 500. The server is played here
  * through the 'xml_supported' dependency, so nothing has to be uninstalled.
+ * Each test runs in its own process: in the full suite another test file has already loaded the real findtekst(), which needs a
+ * database, and the text must come from the stub above (the Danish default of 9520).
  */
+#[RunTestsInSeparateProcesses]
+#[PreserveGlobalState(false)]
 final class invoiceExtractionXmlSupport extends TestCase
 {
     private string $dir;
@@ -34,6 +41,7 @@ final class invoiceExtractionXmlSupport extends TestCase
 
     protected function setUp(): void
     {
+        self::assertSame(__FILE__, (new ReflectionFunction('findtekst'))->getFileName(), 'findtekst() is the stub of this file');
         $this->dir = sys_get_temp_dir() . '/saldi_sst921_' . bin2hex(random_bytes(4));
         mkdir($this->dir);
         $this->xmlPath = $this->dir . '/invoice.xml';
@@ -85,7 +93,9 @@ final class invoiceExtractionXmlSupport extends TestCase
             invoiceExtractionErrorText(1)
         );
         self::assertNull($GLOBALS['invoiceExtractionLastRaw']);
-        $log = (string)@file_get_contents($this->logPath);
+        self::assertFileIsReadable($this->logPath);
+        $log = file_get_contents($this->logPath);
+        self::assertIsString($log);
         self::assertStringContainsString("PHP's XML extension (DOMDocument/DOMXPath, package php-xml) is not loaded", $log);
         self::assertStringContainsString($this->xmlPath, $log);
     }
