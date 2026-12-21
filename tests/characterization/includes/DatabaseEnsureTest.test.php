@@ -2,6 +2,7 @@
 // 20261125 CDX/NTR Exercise grouped schema declarations against PostgreSQL and optional MySQL/MariaDB fixtures.
 // 20261130 CDX/NTR Cover column-name casing and expression versus literal defaults during repair.
 // 20261130 CDX/NTR Regress repeated literal-default repairs and validation before conversion callbacks.
+// 20261221 CDX/NTR Verify the rental payment amount upgrade on both database adapters.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -82,6 +83,37 @@ final class DatabaseEnsureTest extends TestCase {
 		}
 		unset($GLOBALS['ensureTestConnection'], $GLOBALS['ensureTestWrites'], $GLOBALS['db_type'], $GLOBALS['sqdb'], $GLOBALS['db_transaktion_depth']);
 		$this->connection = null;
+	}
+
+	#[DataProvider('drivers')]
+	public function testRentalPaymentAmountUpgradePreservesExistingBindings(string $driver): void {
+		$this->boot($driver);
+		$includeDir = __DIR__ . '/../../../includes';
+		$source = file_get_contents($includeDir . '/betweenUpdates.php');
+		$start = strpos($source, "// SST-913: Store the bound payment link's amount");
+		self::assertNotFalse($start);
+		$end = strpos($source, '?>', $start);
+		$block = str_replace('__DIR__', var_export($includeDir, true), substr($source, $start, $end - $start));
+		$upgrade = static function () use ($block): void {
+			$db = 'tenant_fixture';
+			eval($block);
+		};
+
+		$upgrade();
+		self::assertFalse(db_table_exists('rentalperiod'));
+		self::assertSame(array(), $GLOBALS['ensureTestWrites']);
+
+		$this->connection->exec('CREATE TABLE rentalperiod (id integer PRIMARY KEY, payment_id varchar(100), payment_url varchar(500))');
+		$this->connection->exec("INSERT INTO rentalperiod (id, payment_id, payment_url) VALUES (1, 'pi_legacy', 'https://example.test/booking')");
+		$upgrade();
+		$binding = $this->connection->query('SELECT payment_id, payment_url, payment_amount FROM rentalperiod WHERE id = 1')->fetch(PDO::FETCH_ASSOC);
+		self::assertSame(array('payment_id' => 'pi_legacy', 'payment_url' => 'https://example.test/booking', 'payment_amount' => null), $binding);
+
+		$this->connection->exec('UPDATE rentalperiod SET payment_amount = 15625 WHERE id = 1');
+		$GLOBALS['ensureTestWrites'] = array();
+		$upgrade();
+		self::assertSame(array(), $GLOBALS['ensureTestWrites']);
+		self::assertSame(15625, (int)$this->connection->query('SELECT payment_amount FROM rentalperiod WHERE id = 1')->fetchColumn());
 	}
 
 	#[DataProvider('drivers')]
