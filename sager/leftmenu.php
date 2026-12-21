@@ -45,6 +45,18 @@ $s_id=session_id();
 // 20261124 CDX/NTR Use documented integer permission constants directly.
 // 20261221 CL/MMR SST-1043 The copy-quote list's status filters keep the quote's customer account (konto_id), so «Tilbage til sag» and «Originalt tilbud» keep it.
 
+/**
+ * Set by the entry page that includes this menu, read from the query string with if_isset() / ifset() (sager/sager.php does it before the include).
+ * The copy-quote menu (funktion=kopi_ordre) casts the ids to int before it puts them in its links.
+ * @var string|null $funktion
+ * @var string|int $sag_id
+ * @var string|int $ordre_id
+ * @var string|int $konto_id
+ * @var string|null $vis
+ * @var string|null $sort
+ * @var string|null $nysort
+ */
+
 require_once(__DIR__ . '/../includes/constants/SagerPermission.php');
 
 if (!isset($loendate))      $loendate      = NULL;
