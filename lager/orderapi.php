@@ -14,6 +14,7 @@ session_start();
 $s_id = session_id();
 
 // 20261103 CL/ASR QA round 2: the page creates purchase orders (art KO), so it needs write on Kreditorordre, not Debitorordre.
+// 20261221 CL/MMR SST-1214 Bestil keeps the decimals of the supplier's price; (int) made 55,50 into 55,00 and 0,75 into 0,00.
 include("../includes/connect.php");
 $permission_key = 'kreditor.ordre';
 $permission_level = 'write';
@@ -56,7 +57,7 @@ function genbestil($vare_id, $antal) {
     
     $lev_id = $supplier_info['lev_id'];
     $lev_varenr = $supplier_info['lev_varenr'];
-    $pris = (int)$supplier_info['kostpris'];
+    $pris = (float)$supplier_info['kostpris']; // SST-1214: numeric from vare_lev, e.g. "55.500"; not usdecimal(), which reads the point as a thousands separator
     $ordredate = date("Y-m-d");
 
     // Check if product requires serial numbers and validate quantity
