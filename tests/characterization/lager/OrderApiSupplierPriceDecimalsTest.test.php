@@ -7,6 +7,8 @@ namespace Saldi\Tests\OrderApiSupplierPriceDecimals;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
+require_once __DIR__ . '/../../../includes/std_func.php'; // ifset(), which the lifted createNewOrder() calls
+
 // 20261221 CL/MMR SST-1214 Pins that Bestil (lager/orderapi.php) keeps the decimals of the supplier's price.
 //
 //                  Bestil in the purchase proposal (lager/lister/indkøb.php) and on the product
@@ -23,6 +25,7 @@ use PHPUnit\Framework\TestCase;
 //                  CreditorOrderSupplierPriceTest does for kreditor/ordre.php). The stubs
 //                  answer like Postgres does: numeric columns come back as strings with three
 //                  decimals ("55.500"), and what is written is read back as numeric(15,3).
+//                  ifset() is the real one from includes/std_func.php.
 
 /** @var array<string, mixed> What the stubbed database answers with. */
 $GLOBALS['sst1214Db'] = [];
@@ -41,16 +44,16 @@ function db_select($sql, $location = '')
     } elseif (str_contains($sql, 'SELECT * FROM vare_lev WHERE vare_id')) {
         $row = $db['vare_lev'];
     } elseif (str_contains($sql, 'SELECT id, sum, valutakurs FROM ordrer')) {
-        $row = $db['open_order'] ?? null;
+        $row = ifset($db, 'open_order', null);
     } elseif (str_contains($sql, 'SELECT * FROM adresser WHERE id')) {
         $row = ['id' => '7', 'gruppe' => '1', 'kontonr' => '70001', 'firmanavn' => 'Leverandør A/S', 'addr1' => '', 'addr2' => '',
                 'postnr' => '', 'bynavn' => '', 'land' => '', 'betalingsdage' => '8', 'betalingsbet' => 'Netto', 'cvrnr' => '', 'notes' => ''];
     } elseif (str_contains($sql, 'SELECT box1, box3, box4 FROM grupper')) {
-        $row = ['box1' => 'K1', 'box3' => $db['valuta'] ?? 'DKK', 'box4' => ''];
+        $row = ['box1' => 'K1', 'box3' => ifset($db, 'valuta', 'DKK'), 'box4' => ''];
     } elseif (str_contains($sql, "FROM grupper WHERE art = 'VK'")) {
         $row = ['kodenr' => '2'];
     } elseif (str_contains($sql, 'SELECT kurs FROM valuta')) {
-        $row = ['kurs' => $db['kurs'] ?? '100.000'];
+        $row = ['kurs' => ifset($db, 'kurs', '100.000')];
     } elseif (str_contains($sql, "FROM grupper WHERE art = 'KM'")) {
         $row = ['box2' => '25'];
     } elseif (str_contains($sql, 'SELECT id FROM ordrer WHERE ordrenr')) {
@@ -58,7 +61,7 @@ function db_select($sql, $location = '')
     } elseif (str_contains($sql, 'varer.varenr as varenr')) {
         $row = ['varenr' => 'V-100', 'beskrivelse' => 'Testvare', 'enhed' => 'stk', 'serienr' => '', 'lev_varenr' => 'L-100', 'momsfri' => ''];
     } elseif (str_contains($sql, 'SELECT sum FROM ordrer WHERE id')) {
-        $row = ['sum' => $GLOBALS['sst1214Db']['order_sum'] ?? '0.000'];
+        $row = ['sum' => ifset($GLOBALS['sst1214Db'], 'order_sum', '0.000')];
     }
     return new \ArrayIterator($row === null ? [] : [$row]);
 }
@@ -91,11 +94,6 @@ function db_modify($sql, $location = '')
 function get_next_order_number($art)
 {
     return 9001;
-}
-
-function ifset($array, $key, $default = null)
-{
-    return is_array($array) && isset($array[$key]) ? $array[$key] : $default;
 }
 
 function findtekst($id, $sprog_id)
