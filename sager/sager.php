@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/sager.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- sager/sager.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -60,6 +60,10 @@
 // 20261218 CL/MMR SST-982 ret_sag(): «Opdatér» writes the case's Ansvarlig on its wage slips with one statement, and only on slips where it differs, instead of updating every slip once per slip.
 //                 The case, customer and contact ids and the contact position are read as integers before they reach the queries.
 //                 On MySQL the comparison is binary, so a correction of letter case or accents also reaches the slips.
+// 20261207 CL/MMR SST-1043 The case list and the copy-quote case list are paged in the database, so every page can be reached and the counter shows the real number of cases.
+//                 «Vælg antal viste linjer» now sets the number of cases per page (default 50), and the sort order is checked against the sortable columns.
+//                 The advanced-search values are escaped before they go into the query.
+//                 The copy-quote list keeps the quote, case, customer account and status filter in its links and in the page-size form.
 
 @session_start();	# Skal angives oeverst i filen??!!
 $s_id=session_id();
@@ -473,30 +477,98 @@ print "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\" \"http:/
 	</body>
 </html>";
 
+/**
+ * Works out which page of a case list to show when the list is paged in the database (SST-1043).
+ *
+ * @param int $total     Number of cases that match the list's filter.
+ * @param int $side      Requested page, 1-based; out-of-range values are clamped.
+ * @param int $pr_side   Cases per page; 0 shows every case on one page.
+ * @return array{
+ *   side: int,    The page to show, between 1 and sider.
+ *   sider: int,   Number of pages, at least 1.
+ *   offset: int,  Number of cases before the first case on the page.
+ *   sql: string,  The LIMIT/OFFSET clause for the case query, or '' when every case is on one page.
+ * }
+ */
+function sager_side($total, $side, $pr_side) {
+	$total = max(0, (int)$total);
+	$pr_side = max(0, (int)$pr_side);
+	$sider = ($pr_side) ? max(1, (int)ceil($total / $pr_side)) : 1;
+	$side = min(max(1, (int)$side), $sider);
+	$offset = ($pr_side) ? ($side - 1) * $pr_side : 0;
+	$sql = ($pr_side) ? "limit $pr_side offset $offset" : '';
+	return array('side' => $side, 'sider' => $sider, 'offset' => $offset, 'sql' => $sql);
+}
+
+/**
+ * Builds the counter and page links for a case list that is paged in the database (SST-1043).
+ * Uses the markup and classes of jquery.pajinate, so the list looks as before.
+ *
+ * @param array  $sideinfo  The result of sager_side().
+ * @param int    $total     Number of cases that match the list's filter.
+ * @param int    $antal     Number of cases shown on this page.
+ * @param string $url       HTML-escaped link to the list; the page number is appended to it.
+ * @return array{
+ *   info: string,  «Viser 51-100 af 6063», or '' when the list has 50 cases or fewer.
+ *   nav: string,   The links << < 1..10 > >>, or '' when every case is on one page.
+ * }
+ */
+function sager_sidenavigation($sideinfo, $total, $antal, $url) {
+	global $sprog_id;
+
+	$side = $sideinfo['side'];
+	$sider = $sideinfo['sider'];
+	$info = '';
+	if ($total > 50 && $antal) {
+		$info = findtekst('2954|Viser', $sprog_id)." ".($sideinfo['offset'] + 1)."-".($sideinfo['offset'] + $antal)." ".lcfirst(findtekst('2767|Af', $sprog_id))." $total";
+	}
+	$nav = '';
+	if ($sider > 1) {
+		$fra = max(1, min($side - 4, $sider - 9));
+		$til = min($sider, $fra + 9);
+		$link = function ($nr, $tekst, $class) use ($url, $side) {
+			if ($nr == $side && $class != 'page_link') return "<a class=\"$class no_more\">$tekst</a>";
+			if ($nr == $side) return "<a class=\"$class active_page\">$tekst</a>";
+			return "<a class=\"$class\" href=\"$url$nr\">$tekst</a>";
+		};
+		$nav .= $link(1, '&lt;&lt;', 'first_link');
+		$nav .= $link(max(1, $side - 1), '&lt;', 'previous_link');
+		if ($fra > 1) $nav .= "<span class=\"ellipse less\">...</span>";
+		for ($i = $fra; $i <= $til; $i++) {
+			$nav .= $link($i, $i, 'page_link');
+		}
+		if ($til < $sider) $nav .= "<span class=\"ellipse more\">...</span>";
+		$nav .= $link(min($sider, $side + 1), '&gt;', 'next_link');
+		$nav .= $link($sider, '&gt;&gt;', 'last_link');
+	}
+	return array('info' => $info, 'nav' => $nav);
+}
+
 function sagsliste() {
 	global $brugernavn;
 	global $sprog_id;
 	
-	$notat_id=if_isset($_GET['notat_id']);
+	$notat_id=ifset($_GET, 'notat_id');
 	$retstatus=$_SESSION['retstatus'];
 	//$asoeg=$_SESSION['avanceretsoeg'];
 	
 	$sortstyle=array();
-	$nysortstyle=if_isset($_GET['nysortstyle']);
+	$nysortstyle=ifset($_GET, 'nysortstyle');
 	$sortarray=array('sagsnr','firmanavn','udf_addr1','ref','status');
-	$vis=if_isset($_GET['vis']);
-	$sort=if_isset($_GET['sort']);
-	$nysort=if_isset($_GET['nysort']);
-	$unsetsort=if_isset($_GET['unsetsort']);
-	$sag_limit=if_isset($_POST['sag_limit']);
-	$asoeg=if_isset($_GET['asoeg']);
-	$ss_sagsagsnr=if_isset($_POST['ss_sagsagsnr']);
-	$ss_sagfirmanavn=if_isset($_POST['ss_sagfirmanavn']);
-	$ss_sagadresse=if_isset($_POST['ss_sagadresse']);
-	$ss_sagpostnr=if_isset($_POST['ss_sagpostnr']);
-	$ss_sagby=if_isset($_POST['ss_sagby']);
-	$ss_ansvarlig=if_isset($_POST['ss_ansvarlig']);
-	$ss_status=if_isset($_POST['ss_status']);
+	$vis=ifset($_GET, 'vis');
+	$sort=ifset($_GET, 'sort');
+	$nysort=ifset($_GET, 'nysort');
+	$unsetsort=ifset($_GET, 'unsetsort');
+	$side=(int)ifset($_GET, 'side', 1);
+	$sag_limit=ifset($_POST, 'sag_limit');
+	$asoeg=ifset($_GET, 'asoeg');
+	$ss_sagsagsnr=ifset($_POST, 'ss_sagsagsnr');
+	$ss_sagfirmanavn=ifset($_POST, 'ss_sagfirmanavn');
+	$ss_sagadresse=ifset($_POST, 'ss_sagadresse');
+	$ss_sagpostnr=ifset($_POST, 'ss_sagpostnr');
+	$ss_sagby=ifset($_POST, 'ss_sagby');
+	$ss_ansvarlig=ifset($_POST, 'ss_ansvarlig');
+	$ss_status=ifset($_POST, 'ss_status');
 	
 	if ($vis=='beregningL') $beregningL=$vis;
 	elseif ($vis=='tilbudL') $tilbudL=$vis;
@@ -544,12 +616,12 @@ function sagsliste() {
 	*/
 	if ($nysort && $nysort==$sort) {
 		$sort=$nysort."%20desc";
-			foreach ($sortarray as $key => $val){
+		foreach ($sortarray as $key => $val){
 			($nysortstyle==$sortarray[$key])?$sortstyle[$key]="desc":$sortstyle[$key]="";
 		}
 	}else{ 
 		$sort=$nysort;
-			foreach ($sortarray as $key => $val){
+		foreach ($sortarray as $key => $val){
 			($nysortstyle==$sortarray[$key])?$sortstyle[$key]="asc":$sortstyle[$key]="";
 		}
 	}
@@ -619,11 +691,13 @@ function sagsliste() {
 	if (!$sort) $sort="sagsnr%20desc";
 	
 	$sqlsort=urldecode($sort);
+	if (!preg_match('/^(sagsnr|firmanavn|udf_addr1|ref|status)( desc)?$/', $sqlsort)) $sqlsort='sagsnr desc';
 	
-	$limitarray=array('500','1000','2500','5000','10000','NULL');
-	$limitnavn=array('500','1000','2500','5000','10000',findtekst('2498|Alle', $sprog_id));
-
-	($sag_limit)?$limit=$sag_limit:$limit='500';
+	// «Vælg antal viste linjer» sets the number of cases per page; «Alle» ('NULL') shows every case on one page.
+	$limitarray=array('50','500','1000','2500','5000','10000','NULL');
+	$limitnavn=array('50','500','1000','2500','5000','10000',findtekst('2498|Alle', $sprog_id));
+	if (!in_array($sag_limit, $limitarray, true)) $sag_limit=NULL;
+	$pr_side=($sag_limit=='NULL')?0:(($sag_limit)?(int)$sag_limit:50);
 	
 	//if ($vis=='ordrebekraeftelse') $where="where status ='Ordrebekræftelse'"; 
 	if ($vis=='beregning') $where="where status ='Beregning' ";
@@ -638,33 +712,38 @@ function sagsliste() {
 	
 	// Her indsættes $where til avanceret søg
 	if ($asoeg=='on') {
-		if ($ss_sagsagsnr) $where.= " and sagsnr::text LIKE '$ss_sagsagsnr%'";
-		if ($ss_sagfirmanavn) $where.= " and firmanavn = '$ss_sagfirmanavn'";
+		if ($ss_sagsagsnr) $where.= " and sagsnr::text LIKE '".db_escape_string($ss_sagsagsnr)."%'";
+		if ($ss_sagfirmanavn) $where.= " and firmanavn = '".db_escape_string($ss_sagfirmanavn)."'";
 		if ($ss_sagadresse) {
 			if (preg_match('/[A-Za-z]\s/', $ss_sagadresse) && preg_match('/[0-9]/', $ss_sagadresse)) {
 				//echo 'Contains at least one letter and one number<br>';
 				$result = preg_split('/(?<=[A-Za-z])\s+(?=\d)/', "$ss_sagadresse"); // '#(?<=\d)(?=[a-z])#i' , '/(?<=\d)\s+(?=\d)/' , '/[\s,]+/'
-				$letter = $result[0];
-				$number = $result[1];
+				$letter = db_escape_string($result[0]);
+				$number = db_escape_string(ifset($result, 1, ''));
 				$where.= " and udf_addr1 ILIKE '%$letter%' and udf_addr1 ILIKE '%$number%'";
 			} else {
 				//echo 'Contains only letter or number';
-				$where.= " and udf_addr1 ILIKE '%$ss_sagadresse%'";
+				$where.= " and udf_addr1 ILIKE '%".db_escape_string($ss_sagadresse)."%'";
 			}
 		}
-		if ($ss_sagpostnr) $where.= " and udf_postnr = '$ss_sagpostnr'"; 
+		if ($ss_sagpostnr) $where.= " and udf_postnr = '".db_escape_string($ss_sagpostnr)."'";
 		if ($ss_sagby) {
-			$tmp = $ss_sagby.chr(46);
-			$where.= " and (udf_bynavn ILIKE '$ss_sagby' OR udf_bynavn ILIKE '$tmp')"; 
+			$tmp = db_escape_string($ss_sagby.chr(46));
+			$where.= " and (udf_bynavn ILIKE '".db_escape_string($ss_sagby)."' OR udf_bynavn ILIKE '$tmp')";
 		}
-		if ($ss_ansvarlig) $where.= " and ref = '$ss_ansvarlig'";
-		if ($ss_status) $where.= " and status = '$ss_status'";
+		if ($ss_ansvarlig) $where.= " and ref = '".db_escape_string($ss_ansvarlig)."'";
+		if ($ss_status) $where.= " and status = '".db_escape_string($ss_status)."'";
 	}
 	$where=trim($where);
 	if (substr($where,0,3)=='and') $where=" where ".substr($where,4);
 	
+	// Count the cases that match the filter, then fetch only the cases on the page shown.
+	$r=db_fetch_array(db_select("select count(*) as antal from sager $where",__FILE__ . " linje " . __LINE__));
+	$antal_sager_ialt=(int)$r['antal'];
+	$sideinfo=sager_side($antal_sager_ialt, $side, $pr_side);
+
 	$x=0;
-	$q=db_select("select * from sager $where order by $sqlsort limit $limit",__FILE__ . " linje " . __LINE__);
+	$q=db_select("select * from sager $where order by $sqlsort, id desc $sideinfo[sql]",__FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($q)) {
 		$x++;
 		$sag_id[$x]=$r['id'];
@@ -685,15 +764,6 @@ function sagsliste() {
 		$konto_id[$x]=$r['konto_id'];
 		}
 	$antal_sager=$x;
-	
-	// Her tæller vi alle sager uden limit
-	$x=0;
-	$q=db_select("select id from sager",__FILE__ . " linje " . __LINE__);
-	while ($r = db_fetch_array($q)) {
-		$x++;
-		$alleSagerId[$x]=$r['id'];
-		}
-	$antal_sager_ialt=$x;
 	
 	$statcolor = NULL;
 	if ($status=='Beregning') $statcolor = "status_color1";
@@ -876,10 +946,10 @@ function sagsliste() {
 				</form>\n";
 			}
 			print "
-			<form name=\"sagliste\" action=\"sager.php?funktion=sagsliste\" method=\"post\">
+			<form name=\"sagliste\" action=\"sager.php?funktion=sagsliste".(($vis)?"&amp;vis=".urlencode($vis):"")."\" method=\"post\">
 				<div style=\"height:25px;padding:10px 12px 0 12px;#background-color:#f2f2f2;\">
 					<span style=\"float:left;width:260px;\"><a href=\"sager.php?funktion=sagsliste&amp;unsetsort=unset\" class=\"button gray small\">".findtekst('2796|Slet sortering', $sprog_id)."</a></span>\n";
-					($antal_sager_ialt<=500)?$display="display:none;":$display=NULL;
+					($antal_sager_ialt<=50 && !$sag_limit)?$display="display:none;":$display=NULL;
 					print "
 					<div style=\"float:right;$display\">
 						<p style=\"float:left;\">".findtekst('2797|Vælg antal viste linjer', $sprog_id).":&nbsp;</p>
@@ -898,10 +968,12 @@ function sagsliste() {
 				</div>
 			</form>
 		</div><!-- end of contentsoeg -->\n";
-		($antal_sager<=50)?$abortlist="abort_small_list":$abortlist=NULL; // tallet sættes til det samme som 'items_per_page' i head, under pagination
-		print "<div id=\"paging_container\">
-			<div class=\"info_text\"></div>
-			<div class=\"page_navigation $abortlist\"></div>";
+		// The list is paged in the database, so it does not use the pajinate container (#paging_container).
+		$sidenav=sager_sidenavigation($sideinfo, $antal_sager_ialt, $antal_sager, "sager.php?funktion=sagsliste".(($vis)?"&amp;vis=".urlencode($vis):"")."&amp;side=");
+		($sidenav['nav'])?$abortlist=NULL:$abortlist="abort_small_list";
+		print "<div id=\"sagsliste_sider\">
+			<div class=\"info_text\">$sidenav[info]</div>
+			<div class=\"page_navigation $abortlist\">$sidenav[nav]</div>";
 			//print "<p class=\"dataString\"></p>\n"; // echo af jquery status
 			
 		print "<div class=\"contentkundehead\">
@@ -965,8 +1037,8 @@ function sagsliste() {
 			print "</ul>
 			
 		</div><!-- end of contentkundesager -->
-		<div class=\"page_navigation $abortlist\"></div>
-		</div><!-- end of paging_container -->";
+		<div class=\"page_navigation $abortlist\">$sidenav[nav]</div>
+		</div><!-- end of sagsliste_sider -->";
 		/*
 	for ($x=1;$x<=$antal_sager;$x++) {
 		print "<div class=\"contentlist\">";
@@ -3506,8 +3578,11 @@ function kopi_ordre() {
 	global $sprog_id;
 
 	//$konto_id=$_GET['konto_id'];
-	$id=$_GET['sag_id'];
-	$ordre_id=$_GET['ordre_id'];
+	$id=ifset($_GET, 'sag_id');
+	$ordre_id=ifset($_GET, 'ordre_id');
+	$ordre_konto_id=(int)ifset($_GET, 'konto_id', 0);
+	// The quote context (case, quote and customer account) that the list's own links carry, so the breadcrumb keeps it.
+	$kopi_kontekst="returside=ordre&amp;sag_id=".(int)$id."&amp;ordre_id=".(int)$ordre_id."&amp;konto_id=$ordre_konto_id";
 
 
 	//echo "konto_id: $konto_id<br>";
@@ -3516,22 +3591,23 @@ function kopi_ordre() {
 
 	
 	$sortstyle=array();
-	$nysortstyle=if_isset($_GET['nysortstyle']);
+	$nysortstyle=ifset($_GET, 'nysortstyle');
 	$sortarray=array('sagsnr','firmanavn','udf_addr1','ref','status');
-	$vis=if_isset($_GET['vis']);
-	$sort=if_isset($_GET['sort']);
-	$nysort=if_isset($_GET['nysort']);
-	$unsetsort=if_isset($_GET['unsetsort']);
-	$kopi_ordre_limit=if_isset($_POST['kopi_ordre_limit']);
+	$vis=ifset($_GET, 'vis');
+	$sort=ifset($_GET, 'sort');
+	$nysort=ifset($_GET, 'nysort');
+	$unsetsort=ifset($_GET, 'unsetsort');
+	$side=(int)ifset($_GET, 'side', 1);
+	$kopi_ordre_limit=ifset($_POST, 'kopi_ordre_limit');
 	
 	if ($nysort && $nysort==$sort) {
 		$sort=$nysort."%20desc";
-			foreach ($sortarray as $key => $val){
+		foreach ($sortarray as $key => $val){
 			($nysortstyle==$sortarray[$key])?$sortstyle[$key]="desc":$sortstyle[$key]="";
 		}
 	}else{ 
 		$sort=$nysort;
-			foreach ($sortarray as $key => $val){
+		foreach ($sortarray as $key => $val){
 			($nysortstyle==$sortarray[$key])?$sortstyle[$key]="asc":$sortstyle[$key]="";
 		}
 	}
@@ -3578,11 +3654,13 @@ function kopi_ordre() {
 	if (!$sort) $sort="sagsnr%20desc";
 	
 	$sqlsort=urldecode($sort);
+	if (!preg_match('/^(sagsnr|firmanavn|udf_addr1|ref|status)( desc)?$/', $sqlsort)) $sqlsort='sagsnr desc';
 	
-	$limitarray=array('500','1000','2500','5000','10000','NULL');
-	$limitnavn=array('500','1000','2500','5000','10000',findtekst('2498|Alle', $sprog_id));
-
-	($kopi_ordre_limit)?$limit=$kopi_ordre_limit:$limit='500';
+	// «Vælg antal viste linjer» sets the number of cases per page; «Alle» ('NULL') shows every case on one page.
+	$limitarray=array('50','500','1000','2500','5000','10000','NULL');
+	$limitnavn=array('50','500','1000','2500','5000','10000',findtekst('2498|Alle', $sprog_id));
+	if (!in_array($kopi_ordre_limit, $limitarray, true)) $kopi_ordre_limit=NULL;
+	$pr_side=($kopi_ordre_limit=='NULL')?0:(($kopi_ordre_limit)?(int)$kopi_ordre_limit:50);
 	
 	//if ($vis=='ordrebekraeftelse') $where="where status ='Ordrebekræftelse'"; 
 	if ($vis=='tilbud') $where="where status ='Tilbud' "; 
@@ -3590,8 +3668,13 @@ function kopi_ordre() {
 	elseif ($vis=='afsluttede') $where="where status ='Afsluttet'";
 	else $where='';
 	
+	// Count the cases that match the filter, then fetch only the cases on the page shown.
+	$r=db_fetch_array(db_select("select count(*) as antal from sager $where",__FILE__ . " linje " . __LINE__));
+	$antal_sager_ialt=(int)$r['antal'];
+	$sideinfo=sager_side($antal_sager_ialt, $side, $pr_side);
+
 	$x=0;
-	$qtxt = "select * from sager $where order by $sqlsort limit $limit";
+	$qtxt = "select * from sager $where order by $sqlsort, id desc $sideinfo[sql]";
 	$q=db_select($qtxt,__FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($q)) {
 		$x++;
@@ -3613,15 +3696,6 @@ function kopi_ordre() {
 		$konto_id[$x]=$r['konto_id'];
 		}
 	$antal_sager=$x;
-	
-	// Her tæller vi alle sager uden limit
-	$x=0;
-	$q=db_select("select id from sager",__FILE__ . " linje " . __LINE__);
-	while ($r = db_fetch_array($q)) {
-		$x++;
-		$alleSagerId[$x]=$r['id'];
-		}
-	$antal_sager_ialt=$x;
 	
 	$statcolor = NULL;
 	if ($status=='Tilbud') $statcolor = "status_color1";
@@ -3658,11 +3732,11 @@ function kopi_ordre() {
 				</tbody>
 			</table>
 			</form>
-			<form name=\"sagliste\" action=\"sager.php?funktion=kopi_ordre\" method=\"post\">
+			<form name=\"sagliste\" action=\"sager.php?funktion=kopi_ordre&amp;$kopi_kontekst".(($vis)?"&amp;vis=".urlencode($vis):"")."\" method=\"post\">
 				<div style=\"height:25px;padding:10px 12px 0 12px;#background-color:#f2f2f2;\">
-					<span style=\"float:left;width:260px;\"><a href=\"sager.php?funktion=kopi_ordre&amp;unsetsort=unset&amp;returside=ordre&amp;sag_id=$id&amp;ordre_id=$ordre_id\" class=\"button gray small\">".findtekst('2796|Slet sortering', $sprog_id)."</a></span>
+					<span style=\"float:left;width:260px;\"><a href=\"sager.php?funktion=kopi_ordre&amp;unsetsort=unset&amp;$kopi_kontekst\" class=\"button gray small\">".findtekst('2796|Slet sortering', $sprog_id)."</a></span>
 					<span style=\"#text-align:center;\"><h3><i><b>".findtekst('2900|Vælg sag som tilbud skal kopieres til', $sprog_id)."!</b></i></h3></span>\n";
-					($antal_sager_ialt<=500)?$display="display:none;":$display=NULL;
+					($antal_sager_ialt<=50 && !$kopi_ordre_limit)?$display="display:none;":$display=NULL;
 					print "
 					<div style=\"float:right;$display\">
 						<p style=\"float:left;\">".findtekst('2797|Vælg antal viste linjer', $sprog_id).":&nbsp;</p>
@@ -3681,19 +3755,21 @@ function kopi_ordre() {
 				</div>
 			</form>
 		</div><!-- end of contentsoeg -->\n";
-		($antal_sager<=50)?$abortlist="abort_small_list":$abortlist=NULL; // tallet sættes til det samme som 'items_per_page' i head, under pagination
-		print "<div id=\"paging_container\">
-			<div class=\"info_text\"></div>
-			<div class=\"page_navigation $abortlist\"></div>";
+		// The list is paged in the database, so it does not use the pajinate container (#paging_container).
+		$sidenav=sager_sidenavigation($sideinfo, $antal_sager_ialt, $antal_sager, "sager.php?funktion=kopi_ordre&amp;$kopi_kontekst".(($vis)?"&amp;vis=".urlencode($vis):"")."&amp;side=");
+		($sidenav['nav'])?$abortlist=NULL:$abortlist="abort_small_list";
+		print "<div id=\"sagsliste_sider\">
+			<div class=\"info_text\">$sidenav[info]</div>
+			<div class=\"page_navigation $abortlist\">$sidenav[nav]</div>";
 		
 		print "<div class=\"contentkundehead\">
 			<ul id=\"sort\">
 					<li>
-							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=sagsnr&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[0]&amp;returside=ordre&amp;sag_id=$id&amp;ordre_id=$ordre_id\" class=\"felt01 $sortstyle[0]\" style=\"width:65px\">".findtekst('2819|Sagsnr.', $sprog_id)."</a>
-							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=firmanavn&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[1]&amp;returside=ordre&amp;sag_id=$id&amp;ordre_id=$ordre_id\" class=\"felt02 $sortstyle[1]\" style=\"width:205px\">".findtekst('35|Kunde', $sprog_id)."</a>
-							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=udf_addr1&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[2]&amp;returside=ordre&amp;sag_id=$id&amp;ordre_id=$ordre_id\" class=\"felt03 $sortstyle[2]\" style=\"width:315px\">".findtekst('2820|Opstillingsadresse', $sprog_id)."</a>
-							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=ref&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[3]&amp;returside=ordre&amp;sag_id=$id&amp;ordre_id=$ordre_id\" class=\"felt04 $sortstyle[3]\" style=\"width:145px\">".findtekst('2793|Ansvarlig', $sprog_id)."</a>
-							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=status&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[4]&amp;returside=ordre&amp;sag_id=$id&amp;ordre_id=$ordre_id\" class=\"felt05 $sortstyle[4]\" style=\"width:75px;$retstatusstyle\">".findtekst('494|Status', $sprog_id)."</a>
+							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=sagsnr&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[0]&amp;$kopi_kontekst\" class=\"felt01 $sortstyle[0]\" style=\"width:65px\">".findtekst('2819|Sagsnr.', $sprog_id)."</a>
+							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=firmanavn&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[1]&amp;$kopi_kontekst\" class=\"felt02 $sortstyle[1]\" style=\"width:205px\">".findtekst('35|Kunde', $sprog_id)."</a>
+							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=udf_addr1&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[2]&amp;$kopi_kontekst\" class=\"felt03 $sortstyle[2]\" style=\"width:315px\">".findtekst('2820|Opstillingsadresse', $sprog_id)."</a>
+							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=ref&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[3]&amp;$kopi_kontekst\" class=\"felt04 $sortstyle[3]\" style=\"width:145px\">".findtekst('2793|Ansvarlig', $sprog_id)."</a>
+							<a href=\"sager.php?funktion=kopi_ordre&amp;nysort=status&amp;vis=$vis&amp;sort=$sort&amp;nysortstyle=$sortarray[4]&amp;$kopi_kontekst\" class=\"felt05 $sortstyle[4]\" style=\"width:75px;$retstatusstyle\">".findtekst('494|Status', $sprog_id)."</a>
 					</li>
 			</ul>
 		</div><!-- end of contentkundehead -->
@@ -3719,8 +3795,8 @@ function kopi_ordre() {
 			print "</ul>
 			
 		</div><!-- end of contentkunde -->
-		<div class=\"page_navigation $abortlist\"></div>
-		</div><!-- end of pagin_content -->";
+		<div class=\"page_navigation $abortlist\">$sidenav[nav]</div>
+		</div><!-- end of sagsliste_sider -->";
 
 }
 
