@@ -1,171 +1,220 @@
 <?php
 // tests/characterization/debitor/OrderAccountNumberLinkTest.test.php
 //
-// SST-811: an order was posted to another customer than the account number it showed. The order's kontonr said 21,
-// but its konto_id still pointed at the customer it was linked to before, and the posting (includes/ordrefunc.php)
-// follows konto_id. debitor/ordre.php shows the Kontonr. field as an open text field when the order's kontonr is
-// empty or 0, also when the order is already linked to a customer. A number typed there was saved on Gem without
-// looking it up, because the lookup only ran for an order without konto_id.
-// The Gem block that reads the posted kontonr and konto_id is lifted from the page and run with stubbed database
-// functions, so the test shows which customer the order ends up linked to and which kontonr is saved.
+// SST-811: an order was posted to another customer than the account number it showed. The order's kontonr said one
+// account, but its konto_id still pointed at the customer it was linked to before, and the posting
+// (includes/ordrefunc.php) follows konto_id. debitor/ordre.php shows the Kontonr. field as an open text field when the
+// order's kontonr is empty or 0, also when the order is already linked to a customer. A number typed there was saved
+// on Gem without a lookup, because the lookup only ran for an order without konto_id.
+// The tests open the order page, fill in its form as drawn and press Gem (support/run_debitor_order_page.php), then
+// read the order and, where it matters, invoice it (support/run_order_invoice.php) and read where the receivable went.
+//
+// Requires the docker-compose stack - skips cleanly otherwise.
 //
 // History:
 // 20261221 CL/MMR SST-811 Created.
 
-declare(strict_types=1);
+require_once __DIR__ . '/../support/CharacterizationTestCase.php';
+require_once __DIR__ . '/../support/PageForm.php';
 
-namespace Saldi\Tests\OrderAccountNumberLink;
-
-use PHPUnit\Framework\Attributes\DataProvider;
-use PHPUnit\Framework\TestCase;
-
-/** Stub: the query is kept as text; db_fetch_array() answers it from the test's small table set. */
-function db_select(string $sql, string $location): string
+final class OrderAccountNumberLinkTest extends CharacterizationTestCase
 {
-	$GLOBALS['accountLinkSelects'][] = $sql;
-	return $sql;
-}
+    private const REFERENCE = 'SST-811 ref';
 
-/** Stub: answers the three lookups the block can make. */
-function db_fetch_array(string $sql)
-{
-	$db = $GLOBALS['accountLinkDb'];
-	if (preg_match("/from ordrer where id = '(\\d+)'/", $sql, $m)) {
-		return isset($db['ordrer'][(int) $m[1]]) ? $db['ordrer'][(int) $m[1]] : false;
-	}
-	if (preg_match("/from adresser where id = '(\\d+)'/", $sql, $m)) {
-		return isset($db['adresser'][(int) $m[1]]) ? $db['adresser'][(int) $m[1]] : false;
-	}
-	if (preg_match("/from adresser where kontonr = '((?:[^']|'')*)' and art = 'D'/", $sql, $m)) {
-		$wanted = str_replace("''", "'", $m[1]);
-		foreach ($db['adresser'] as $id => $row) {
-			if ($row['art'] === 'D' && $row['kontonr'] === $wanted) {
-				return array('id' => $id);
-			}
-		}
-		return false;
-	}
-	throw new \RuntimeException("Unexpected query: $sql");
-}
+    /** @var array{id:int, kontonr:string} the customer the order is linked to */
+    private array $customerA;
+    /** @var array{id:int, kontonr:string} another customer, the one typed in the field */
+    private array $customerB;
+    /** @var array{id:int, varenr:string, salgspris:float, kostpris:float, gruppe:int} */
+    private array $item;
+    private int $lastOrderId;
 
-/** Stub: records the write instead of running it. */
-function db_modify(string $sql, string $location): void
-{
-	$GLOBALS['accountLinkWrites'][] = $sql;
-}
+    protected function setUp(): void
+    {
+        $this->customerA = self::$fx->debtor();
+        $this->customerB = self::$fx->debtor();
+        $this->item = self::$fx->item(['salgspris' => 125]);
+        $max = self::one('SELECT COALESCE(max(id), 0) AS id FROM ordrer');
+        $this->lastOrderId = (int)$max['id'];
+    }
 
-/** Stub: SQL-escapes an apostrophe like pg_escape_string() does. */
-function db_escape_string(string $text): string
-{
-	return str_replace("'", "''", $text);
-}
+    protected function tearDown(): void
+    {
+        $customers = '{' . $this->customerA['id'] . ',' . $this->customerB['id'] . '}';
+        self::rows('DELETE FROM openpost WHERE konto_id = ANY($1::int[])', [$customers]);
+        self::rows('DELETE FROM transaktioner WHERE ordre_id > $1', [$this->lastOrderId]);
+        self::rows('DELETE FROM batch_salg WHERE vare_id = $1', [$this->item['id']]);
+        self::rows('DELETE FROM ordrelinjer WHERE ordre_id > $1', [$this->lastOrderId]);
+        self::rows('DELETE FROM ordrer WHERE id > $1', [$this->lastOrderId]);
+        self::rows('DELETE FROM varer WHERE id = $1', [$this->item['id']]);
+        self::rows('DELETE FROM adresser WHERE id = ANY($1::int[])', [$customers]);
+    }
 
-/** Stub: the legacy 3-argument form of includes/std_func.php's if_isset() for an array. */
-function if_isset($array, $default = null, $key = null)
-{
-	return isset($array[$key]) ? $array[$key] : $default;
-}
+    /** An open order (status 1) with one line, linked to $konto_id, whose own kontonr is $kontonr. */
+    private function order(int $kontoId, string $kontonr): int
+    {
+        $id = self::$fx->order($this->customerA, [['item' => $this->item, 'antal' => 2]], ['status' => 1])['id'];
+        self::rows('UPDATE ordrer SET konto_id = $1, kontonr = $2 WHERE id = $3', [$kontoId, $kontonr, $id]);
+        return $id;
+    }
 
-/** Stub: the key lookup of includes/std_func.php's ifset() for an array. */
-function ifset($array, $key = null, $default = null)
-{
-	return isset($array[$key]) ? $array[$key] : $default;
-}
+    /**
+     * Opens debitor/ordre.php?id= (a GET), or saves its form (a POST).
+     *
+     * @param array<string, string> $post the form's fields, or [] for a GET
+     * @return array{html:string, stderr:string}
+     */
+    private function page(int $orderId, array $post = []): array
+    {
+        $res = CharacterizationEnv::runChild(__DIR__ . '/../support/run_debitor_order_page.php',
+            ["id=$orderId", CharacterizationEnv::sessionId(), $post === [] ? '' : http_build_query($post)]);
+        $lines = array_values(array_filter(explode("\n", trim($res['stdout']))));
+        $json = $lines !== [] ? json_decode(end($lines), true) : null;
+        $this->assertIsArray($json, "the order page answered no JSON line.\nstdout: {$res['stdout']}\nstderr: {$res['stderr']}");
+        return ['html' => (string)$json['html'], 'stderr' => $res['stderr']];
+    }
 
-final class OrderAccountNumberLinkTest extends TestCase
-{
-	private const ORDRE = __DIR__ . '/../../../debitor/ordre.php';
+    /** The order form as drawn, with this number typed in Kontonr., a reference typed in Kundeordre and Gem pressed. */
+    private function typedForm(array $form, string $kontonr): array
+    {
+        $this->assertArrayHasKey('kontonr', $form, 'the form has the Kontonr. field');
+        $form['kontonr'] = $kontonr;
+        $form['kundeordnr'] = self::REFERENCE;
+        $form['save'] = 'Gem';
+        return $form;
+    }
 
-	/**
-	 * @return array<string, array{string, int, string, int, string, string}>
-	 *   stored kontonr, stored konto_id, posted kontonr, konto_id after the block, kontonr after the block (escaped),
-	 *   the write the block makes ('' = none)
-	 */
-	public static function orders(): array
-	{
-		return [
-			// The customer's case: linked to customer 1771 (account 75883739) with kontonr 0, 21 typed in the field.
-			'linked order, another existing account typed: the order moves to it' =>
-				['0', 1771, '21', 900, '21', "update ordrer set konto_id='900' where id='42'"],
-			'linked order, an unknown account typed: the stored number stays' =>
-				['0', 1771, '99999', 1771, '0', ''],
-			'linked order with an empty kontonr, unknown account typed' =>
-				['', 1771, '99999', 1771, '', ''],
-			'linked order, its own account typed' =>
-				['0', 1771, '75883739', 1771, '75883739', ''],
-			'linked order, the shown (read-only) number posted back unchanged' =>
-				['75883739', 1771, '75883739', 1771, '75883739', ''],
-			'an apostrophe in the typed account is looked up escaped' =>
-				['0', 1771, "4'2", 901, "4''2", "update ordrer set konto_id='901' where id='42'"],
-			// Unchanged behaviour for an order without konto_id (#20150222).
-			'unlinked order, existing account typed: linked to it' =>
-				['', 0, '21', 900, '21', "update ordrer set konto_id='900' where id='42'"],
-			'unlinked order, unknown account typed: kontonr 0' =>
-				['', 0, '99999', 0, '0', ''],
-		];
-	}
+    /** The order form drawn now, and a check that its Kontonr. field is the open one. */
+    private function openForm(int $orderId): array
+    {
+        $html = $this->page($orderId)['html'];
+        $this->assertMatchesRegularExpression("/<input class='inputbox' type='text' style='width:200px' name='kontonr'/", $html,
+            'the order shows Kontonr. as an open field');
+        return PageForm::fields($html, 'ordre');
+    }
 
-	#[DataProvider('orders')]
-	public function testTheSavedAccountNumberAlwaysBelongsToTheLinkedCustomer(
-		string $storedKontonr,
-		int $storedKontoId,
-		string $postedKontonr,
-		int $kontoIdAfter,
-		string $kontonrAfter,
-		string $write
-	): void {
-		$GLOBALS['accountLinkSelects'] = array();
-		$GLOBALS['accountLinkWrites'] = array();
-		$GLOBALS['accountLinkDb'] = array(
-			'ordrer' => array(42 => array('kontonr' => $storedKontonr, 'konto_id' => $storedKontoId)),
-			'adresser' => array(
-				1771 => array('kontonr' => '75883739', 'art' => 'D'),
-				900 => array('kontonr' => '21', 'art' => 'D'),
-				901 => array('kontonr' => "4'2", 'art' => 'D'),
-				950 => array('kontonr' => '21', 'art' => 'K'),
-			),
-		);
-		$_POST = array(
-			'ordrenr' => '112931',
-			'kred_ord_id' => '',
-			'art' => 'DO',
-			'kontonr' => $postedKontonr,
-			'konto_id' => (string) $storedKontoId,
-		);
-		$id = 42;
-		$b_submit = 'Gem';
+    /** @return array{konto_id:string, kontonr:string, kundeordnr:string, status:string} */
+    private static function stored(int $orderId): array
+    {
+        return self::one('SELECT konto_id, kontonr, kundeordnr, status FROM ordrer WHERE id = $1', [$orderId]);
+    }
 
-		eval('namespace ' . __NAMESPACE__ . '; ' . $this->block());
+    private function invoice(int $orderId): void
+    {
+        $this->runChildJson('run_order_invoice.php', ['invoice', $orderId, CharacterizationEnv::testDb()]);
+        $this->assertGreaterThanOrEqual(3, (int)self::stored($orderId)['status'], 'the order is invoiced');
+    }
 
-		self::assertSame($kontoIdAfter, $konto_id);
-		self::assertSame($kontonrAfter, $kontonr);
-		self::assertSame($write === '' ? array() : array($write), $GLOBALS['accountLinkWrites']);
-	}
+    /** @return list<int> openpost.konto_id of the order's invoice */
+    private static function receivableOwners(int $orderId): array
+    {
+        return array_map('intval', array_column(self::rows('SELECT konto_id FROM openpost WHERE refnr = $1 ORDER BY id', [$orderId]), 'konto_id'));
+    }
 
-	public function testNoAccountNumberTypedMakesNoLookup(): void
-	{
-		$GLOBALS['accountLinkSelects'] = array();
-		$GLOBALS['accountLinkWrites'] = array();
-		$GLOBALS['accountLinkDb'] = array('ordrer' => array(), 'adresser' => array());
-		foreach (array('', '0') as $posted) {
-			$_POST = array('ordrenr' => '1', 'kred_ord_id' => '', 'art' => 'DO', 'kontonr' => $posted, 'konto_id' => '1771');
-			$id = 42;
-			$b_submit = 'Gem';
-			eval('namespace ' . __NAMESPACE__ . '; ' . $this->block());
-			self::assertSame(1771, $konto_id);
-		}
-		self::assertSame(array(), $GLOBALS['accountLinkSelects']);
-		self::assertSame(array(), $GLOBALS['accountLinkWrites']);
-	}
+    public function test_the_customers_case_another_customers_number_typed_moves_the_order_and_its_invoice(): void
+    {
+        $orderId = $this->order($this->customerA['id'], '0');
 
-	/** The Gem block from the posted art up to the posted firmanavn. */
-	private function block(): string
-	{
-		$source = file_get_contents(self::ORDRE);
-		$start = strpos($source, '$art = $_POST[\'art\'];');
-		self::assertNotFalse($start);
-		$end = strpos($source, '$firmanavn = isset($_POST[\'firmanavn\'])', $start);
-		self::assertNotFalse($end);
-		return substr($source, $start, $end - $start);
-	}
+        $this->page($orderId, $this->typedForm($this->openForm($orderId), $this->customerB['kontonr']));
+
+        $stored = self::stored($orderId);
+        $this->assertSame((string)$this->customerB['id'], $stored['konto_id'], 'the order is linked to the customer whose number was typed');
+        $this->assertSame($this->customerB['kontonr'], $stored['kontonr']);
+        $this->assertSame(self::REFERENCE, $stored['kundeordnr'], 'the rest of the form is saved');
+        $this->invoice($orderId);
+        $this->assertSame([$this->customerB['id']], self::receivableOwners($orderId), 'the invoice is posted to the customer the order shows');
+    }
+
+    public function test_an_empty_stored_number_works_the_same(): void
+    {
+        $orderId = $this->order($this->customerA['id'], '');
+
+        $this->page($orderId, $this->typedForm($this->openForm($orderId), $this->customerB['kontonr']));
+
+        $stored = self::stored($orderId);
+        $this->assertSame((string)$this->customerB['id'], $stored['konto_id']);
+        $this->assertSame($this->customerB['kontonr'], $stored['kontonr']);
+    }
+
+    public function test_a_number_typed_with_spaces_is_read_without_them(): void
+    {
+        $orderId = $this->order($this->customerA['id'], '0');
+
+        $this->page($orderId, $this->typedForm($this->openForm($orderId), ' ' . $this->customerB['kontonr'] . ' '));
+
+        $stored = self::stored($orderId);
+        $this->assertSame((string)$this->customerB['id'], $stored['konto_id']);
+        $this->assertSame($this->customerB['kontonr'], $stored['kontonr']);
+        $this->assertSame(self::REFERENCE, $stored['kundeordnr']);
+    }
+
+    public function test_an_unknown_number_keeps_the_customer_gives_its_number_and_saves_the_rest_of_the_form(): void
+    {
+        $orderId = $this->order($this->customerA['id'], '0');
+        $linesBefore = self::rows('SELECT id, antal, pris FROM ordrelinjer WHERE ordre_id = $1 ORDER BY id', [$orderId]);
+
+        $this->page($orderId, $this->typedForm($this->openForm($orderId), '99999999'));
+
+        $stored = self::stored($orderId);
+        $this->assertSame((string)$this->customerA['id'], $stored['konto_id'], 'the order stays with its customer');
+        $this->assertSame($this->customerA['kontonr'], $stored['kontonr'], 'and shows that customer\'s number');
+        $this->assertSame(self::REFERENCE, $stored['kundeordnr'], 'the rest of the form is saved');
+        $this->assertSame($linesBefore, self::rows('SELECT id, antal, pris FROM ordrelinjer WHERE ordre_id = $1 ORDER BY id', [$orderId]));
+    }
+
+    public function test_a_form_drawn_before_the_order_was_invoiced_changes_nothing(): void
+    {
+        $orderId = $this->order($this->customerA['id'], '0');
+        $staleForm = $this->openForm($orderId);
+        // Meanwhile a colleague gives the order its customer's number and invoices it.
+        self::rows('UPDATE ordrer SET kontonr = $1 WHERE id = $2', [$this->customerA['kontonr'], $orderId]);
+        $this->invoice($orderId);
+        $this->assertSame([$this->customerA['id']], self::receivableOwners($orderId));
+
+        $this->page($orderId, $this->typedForm($staleForm, $this->customerB['kontonr']));
+
+        $stored = self::stored($orderId);
+        $this->assertSame((string)$this->customerA['id'], $stored['konto_id'], 'the invoiced order keeps its customer');
+        $this->assertSame($this->customerA['kontonr'], $stored['kontonr']);
+        $this->assertSame([$this->customerA['id']], self::receivableOwners($orderId), 'the receivable stays where it was posted');
+    }
+
+    public function test_a_form_drawn_before_a_colleague_gave_the_order_its_number_keeps_that_number(): void
+    {
+        $orderId = $this->order($this->customerA['id'], '0');
+        $staleForm = $this->openForm($orderId);
+        self::rows('UPDATE ordrer SET kontonr = $1 WHERE id = $2', [$this->customerA['kontonr'], $orderId]);
+
+        $this->page($orderId, $this->typedForm($staleForm, $this->customerB['kontonr']));
+
+        $stored = self::stored($orderId);
+        $this->assertSame((string)$this->customerA['id'], $stored['konto_id']);
+        $this->assertSame($this->customerA['kontonr'], $stored['kontonr'], 'the number and the customer still agree');
+    }
+
+    public function test_an_order_without_a_customer_is_linked_to_the_typed_number_as_before(): void
+    {
+        $orderId = $this->order(0, '');
+
+        $this->page($orderId, $this->typedForm($this->openForm($orderId), $this->customerB['kontonr']));
+
+        $stored = self::stored($orderId);
+        $this->assertSame((string)$this->customerB['id'], $stored['konto_id']);
+        $this->assertSame($this->customerB['kontonr'], $stored['kontonr']);
+    }
+
+    public function test_a_gem_of_a_linked_order_with_its_own_number_changes_nothing_of_the_link(): void
+    {
+        $orderId = $this->order($this->customerA['id'], $this->customerA['kontonr']);
+        $form = PageForm::fields($this->page($orderId)['html'], 'ordre');
+        $form['kundeordnr'] = self::REFERENCE;
+        $form['save'] = 'Gem';
+
+        $this->page($orderId, $form);
+
+        $stored = self::stored($orderId);
+        $this->assertSame((string)$this->customerA['id'], $stored['konto_id']);
+        $this->assertSame($this->customerA['kontonr'], $stored['kontonr']);
+        $this->assertSame(self::REFERENCE, $stored['kundeordnr']);
+    }
 }
