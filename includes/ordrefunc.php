@@ -218,7 +218,6 @@
 // 20261201 CL/MMR SST-1008 batchSalgCostAccountsError(): a malformed stock or purchase account (e.g. «1100.5») stops the invoice like a missing one (Codex).
 //                 The cast used to post the cost on account 1100; the base stopped on the database error.
 // 20261201 CL/MMR SST-1008 batchSalgAccountNumber() accepts «+1100» and «00000001100» like the database does, and «abc» is called invalid, not missing (Codex).
-// 20261204 CL/MMR SST-913: opret_ordrelinje() takes an optional last argument $vatRate, the order's VAT rate (the booking pages' CreateOrder() passes it); without it the global $momssats is used as before.
 // 20261204 CL/MMR SST-1093 opret_ordrelinje(): a pure text line (no item id, no item number) is written again.
 //                 A leftover debug line (fwrite() to an undefined $log with the undefined constant __linr__) stopped it before the INSERT.
 //                 Braces on the item-id branch of the same if/elseif chain.
@@ -235,6 +234,7 @@
 // 20261112 CL/MJ SST-924 krediter(): a credited sale whose batch is not received yet (rest NULL) goes back on another batch of the item instead (CodeRabbit).
 // 20261215 CL/MJ SST-883 krediter(): a credited sale's batch in a warehouse that was taken out of use is skipped, and the return takes a batch in the warehouse linjeopdat() posts it to (CodeRabbit).
 //                linjeopdat() does the same when a line's own delivery of an item without batch control is taken back.
+// 20261204 CL/MMR SST-913: opret_ordrelinje() takes an optional last argument $vatRate, the order's VAT rate (the booking pages' CreateOrder() passes it); without it the global $momssats is used as before.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
