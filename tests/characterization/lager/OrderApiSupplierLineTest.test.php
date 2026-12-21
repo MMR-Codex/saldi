@@ -295,16 +295,16 @@ final class OrderApiSupplierLineTest extends TestCase
     }
 
     /**
-     * The endpoint is called with fetch() and judged by its status, so online.php must not print the page head first:
-     * with output_buffering off, the status could then no longer be sent.
+     * The endpoint is called with fetch() and judged by its status, so online.php must print nothing before it: with
+     * output_buffering off the status could then no longer be sent. OrderApiHttpStatusTest runs the real request.
      */
-    public function testTheEndpointPrintsNoPageHeadBeforeItsStatus(): void
+    public function testTheEndpointTellsOnlinePhpToPrintNothing(): void
     {
         $src = (string)file_get_contents(self::ORDERAPI);
-        $online = strpos($src, 'include("../includes/online.php")');
-        self::assertNotFalse($online, 'lager/orderapi.php no longer includes online.php');
-        $top = substr($src, 0, $online);
+        self::assertSame(1, preg_match('#^include\(.*includes/online\.php.*\);#m', $src, $m, PREG_OFFSET_CAPTURE), 'lager/orderapi.php no longer includes online.php');
+        $top = substr($src, 0, $m[0][1]);
         self::assertMatchesRegularExpression('/^\$header = \'nix\';/m', $top, 'online.php would print the HTML head');
         self::assertMatchesRegularExpression('/^\$bg = \'nix\';/m', $top, 'online.php would print the <body> tag');
+        self::assertMatchesRegularExpression('/^\$_GET\[\'api\'\] = \'1\';/m', $top, 'online.php would print its error box and button styles');
     }
 }

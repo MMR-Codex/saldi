@@ -17,15 +17,21 @@ $s_id = session_id();
 // 20261221 CL/MMR SST-1217 Bestil takes the item's data from the same supplier line as the supplier and the price (vare_lev.id), not from the line on position 1.
 //                 An item whose only supplier line had position 2 or none got an order without a line.
 //                 The item's data is read before an order is opened; an item that still cannot be ordered gets HTTP 422 and no order.
-//                 A quantity refused by the serial number check gets HTTP 422 too, and online.php prints no page head, so the status can always be sent.
-$header = 'nix'; // Called with fetch() by Lager > Indkøb and the product card, which read only the status:
-$bg = 'nix';     // online.php must print neither the HTML head nor the <body> tag before it is set.
-include("../includes/connect.php");
+//                 A quantity refused by the serial number check gets HTTP 422 too.
+//                 The endpoint tells online.php it is an API call, so nothing is printed before the status, also with output_buffering off.
+
+// Called with fetch() by Lager > Indkøb and the product card, which read only the HTTP status. online.php must print
+// neither the HTML head ($header), the <body> tag ($bg), nor the error box and button styles it gives a page that is
+// not an API call ($_GET['api'], includes/online.php's $isApiCall), or a refusal could no longer set its status.
+$header = 'nix';
+$bg = 'nix';
+$_GET['api'] = '1';
+include(__DIR__ . '/../includes/connect.php');
 $permission_key = 'kreditor.ordre';
 $permission_level = 'write';
-include("../includes/online.php");
-include("../includes/std_func.php");
-include("../includes/stdFunc/usDecimal.php");
+include(__DIR__ . '/../includes/online.php');
+include(__DIR__ . '/../includes/std_func.php');
+include(__DIR__ . '/../includes/stdFunc/usDecimal.php');
 
 // Input validation and sanitization
 $vare_id = isset($_POST["vare_id"]) ? (int)$_POST["vare_id"] : null;
