@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/saftCashRegisterCreator.php --- ver 5.1.1 --- 2026-11-13 ---
+// --- debitor/saftCashRegisterCreator.php --- ver 5.1.1 --- 2026-12-21 ---
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -25,6 +25,7 @@
 // ----------------------------------------------------------------------
 //
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261221 CL/MMR SST-1219 On a server whose PHP lacks the XML extension (php-xml) «Opret SAF-T fil» shows a message on the SAF-T page, instead of dying with "Class "DOMDocument" not found".
 @session_start();
 $s_id = session_id();
 $auditSender = false;
@@ -33,6 +34,7 @@ $permission_key = 'finans.regnskab';
 include("../includes/online.php");
 include("../includes/std_func.php");
 include("saftCashRegister.php");
+require_once __DIR__ . '/../includes/phpXmlSupport.php';
 
 $vatCodeDetail_count = if_isset($_POST['vatCodeDetail_count']);
 $vatCodeString = if_isset($_POST['vatCode']);
@@ -196,6 +198,11 @@ $timeCreated = date("H:i:s");
 $AuditFileDateTimeCreated = date("YmdHis");
 
 $AuditFileName = "SAF-T Cash Register_" . $companyIdent . "_" . $AuditFileDateTimeCreated . ".xml"; // Use cvr
+
+if (!phpXmlSupported()) {
+    echo phpXmlMissingAlert('SAF-T Cash Register', findtekst_utf8('9530|SAF-T-filen kan ikke laves, fordi serverens PHP mangler XML-udvidelsen (php-xml). Kontakt support.', $sprog_id));
+    exit;
+}
 
 $dom = new DOMDocument();
 

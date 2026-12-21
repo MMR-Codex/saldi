@@ -1,4 +1,5 @@
 <?php
+// 20261221 CL/MMR SST-1219 On a server whose PHP lacks the XML extension (php-xml) «Opret» shows a message and goes back to the SAF-T page, instead of dying with "Class "DOMDocument" not found".
 @session_start();
 $s_id = session_id();
 
@@ -7,6 +8,7 @@ $permission_key = 'finans.regnskab';
 include("../includes/online.php");
 include("../includes/std_func.php");
 include("saftCreatorUtil/address.php");
+require_once __DIR__ . '/../includes/phpXmlSupport.php';
 ob_start();
 include("saft.php");
 ob_end_clean();
@@ -63,6 +65,15 @@ $AuditFileDateCreated = date("Y-m-d");
 $AuditFileDateTimeCreated = date("YmdHis");
 
 $AuditFileName = "SAF-T Financial_" . $TaxRegistrationNumber . "_" . $AuditFileDateTimeCreated . ".xml";
+
+if (!phpXmlSupported()) {
+    $saftReturnUrl = 'saft.php?' . http_build_query(array(
+        'regnaar' => $regnaar, 'maaned_fra' => $maaned_fra, 'maaned_til' => $maaned_til, 'aar_fra' => $aar_fra, 'aar_til' => $aar_til,
+        'dato_fra' => $dato_fra, 'dato_til' => $dato_til, 'konto_fra' => $konto_fra, 'konto_til' => $konto_til, 'rapportart' => $rapportart,
+    ));
+    echo phpXmlMissingAlert('SAF-T Financial', findtekst_utf8('9530|SAF-T-filen kan ikke laves, fordi serverens PHP mangler XML-udvidelsen (php-xml). Kontakt support.', $sprog_id), $saftReturnUrl);
+    exit;
+}
 
 $dom = new DOMDocument();
 

@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- finans/rapport_includes/momsangivelse.php --ver 5.1.1 ----2026-11-13----
+// --- finans/rapport_includes/momsangivelse.php --ver 5.1.1 ----2026-12-21----
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -37,8 +37,11 @@
 // 20261113 CL/ASR The 'Momsindberetning' section (automatic VAT filing to SKAT) is shown only when the company's settings row vat/skat_submission_preview is 'on'.
 //                 It is built on a canned SKAT response (another company, deadlines in 2018) and its buttons do nothing, so users no longer see it; the code stays until SKAT supports the filing.
 //                 The heredoc's end marker sits at the block's indentation again, so the XML starts with its declaration and the preview parses without warnings.
+// 20261221 CL/MMR SST-1219 On a server whose PHP lacks the XML extension (php-xml) the 'Momsindberetning' preview shows a message instead of stopping the page with "Class "DOMDocument" not found".
+//                 The VAT report above it is shown as before.
 
 include_once(__DIR__ . "/../../includes/vatReportRange.php");
+include_once(__DIR__ . "/../../includes/phpXmlSupport.php");
 
 function momsangivelse($regnaar, $maaned_fra, $maaned_til, $aar_fra, $aar_til, $dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $ansat_fra, $ansat_til, $afd, $projekt_fra, $projekt_til, $simulering, $lagerbev)
 {
@@ -365,7 +368,12 @@ function momsangivelse($regnaar, $maaned_fra, $maaned_til, $aar_fra, $aar_til, $
 		// company's settings row var_grp 'vat', var_name 'skat_submission_preview' is 'on'. Without that row nobody sees it.
 		$qtxt = "select var_value from settings where var_grp = 'vat' and var_name = 'skat_submission_preview' and (user_id is null or user_id = 0) order by id desc limit 1";
 		$skatRow = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-		if ($skatRow && trim((string)$skatRow['var_value']) === 'on') {
+		$skatPreview = $skatRow && trim((string)$skatRow['var_value']) === 'on';
+		if ($skatPreview && !phpXmlSupported()) {
+			error_log("The VAT report's SKAT preview cannot be shown: PHP's XML extension (DOMDocument, package php-xml) is not loaded");
+			print "<tr><td colspan=\"6\" style=\"font-size: large;font-weight: lighter;padding: 15px 0;\">Momsindberetning</td></tr>";
+			print "<tr><td colspan=\"6\" style=\"padding-bottom:5px;\"><p>" . findtekst('9531|Momsindberetningen kan ikke vises, fordi serverens PHP mangler XML-udvidelsen (php-xml). Kontakt support.', $sprog_id) . "</p></td></tr>";
+		} elseif ($skatPreview) {
 			// This is a response from 'kalenderHent'
 			$kalenderResponse = <<<XML
 			<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
