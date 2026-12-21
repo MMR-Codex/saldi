@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/salesInvoicePosting.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- includes/salesInvoicePosting.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -29,9 +29,11 @@
 // 20261217 CL/MMR SST-1091 hmlog.log and bfweb.log are opened in temp/<db>/ found from this file's folder, so posting also works from the REST API.
 //                 A log that cannot be opened no longer stops the posting.
 // 20261218 CL/MMR SST-1091 Append to writable logs in read-only folders; the folder's permission only matters for a new log.
+// 20261221 CDX/NTR SST-1091 Open posting logs with the shared runtime file helper.
 
 require_once __DIR__ . '/invoicePosting.php';
 require_once __DIR__ . '/orderFuncIncludes/posPaymentType.php';
+require_once __DIR__ . '/sharedFile.php';
 
 /**
  * Post debtor invoices or POS batches with the existing caller-owned transaction.
@@ -338,9 +340,9 @@ function post_sales_invoice($id, $kilde) {
 	# (the REST API runs posting from restapi/endpoints/v1/...). A log that cannot be opened goes to memory, so it never stops the posting.
 	$postingLogDir = dirname(__DIR__) . "/temp/$db";
 	$openPostingLog = static function ($logFile) {
-		// An existing log only needs to be writable itself; a new one needs a writable folder.
+		// Leave an unwritable log alone instead of letting the shared opener repair its permissions.
 		$canWrite = file_exists($logFile) ? is_writable($logFile) : (is_dir(dirname($logFile)) && is_writable(dirname($logFile)));
-		$stream = $canWrite ? fopen($logFile, 'a') : false;
+		$stream = $canWrite ? sharedFileOpen($logFile, 'a') : false;
 		return $stream ?: fopen('php://memory', 'a');
 	};
 	$hmlog = $openPostingLog("$postingLogDir/hmlog.log");
