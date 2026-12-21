@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-07 ---
+// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -148,6 +148,7 @@
 // 20261116 CL/ASR Annuller on the Salgspris, Kostpris and Beskrivelse questions only puts the old value back (Kostpris also saved the card, before the answer with Saldi's message box), and the submit an Enter in the field or Gem's accesskey starts waits for the answer, also while Saldi's question is open.
 // 20261116 CL/ASR OK on the Salgspris, Kostpris and Beskrivelse questions clicks Gem only when it is on the card, so a user who may only read items gets no script error.
 // 20261207 CL/LH A variant's stock per warehouse is read from the rows lagerreguler() books (stock_rows_condition()), so a Gem that changes nothing books no stock out of a row saved with warehouse 0 or NULL (review #1199, Loe4g).
+// 20261221 CL/MMR SST-861 A set item (samlevare) shows its supplier lines and has the Leverandøropslag button, so a supplier can be added, changed and removed on the card instead of by SQL.
 ob_start(); //Starts output buffering
 
 @session_start();
@@ -2014,41 +2015,42 @@ if (!$varenr) {
     if (!isset($samlevare))
         $samlevare = NULL;
 
-    if ($samlevare != 'on') {
-        if ($id) {
-            $x = 0;
-            $vare_lev_id = array();
-            $query = db_select("select * from vare_lev where vare_id='$id' order by posnr", __FILE__ . " linje " . __LINE__);
-            while ($row = db_fetch_array($query)) {
-                $x++;
-                $vare_lev_id[$x] = $row['id'];
-                $lev_id[$x] = $row['lev_id'];
-                $lev_varenr[$x] = $row['lev_varenr'];
-                $kostpris[$x] = $row['kostpris'];
-                if ($x == 1 && !$lev_varenr[$x] && !$kostpris[$x]) {
-                    $lev_varenr[$x] = $varenr;
-                    $kostpris[$x] = $kostpris[0] * 1;
-                    # MB-65 the default is shown either way; only a user who may edit stores it
-                    if (!$noEdit) {
-                        $qtxt = "update vare_lev set lev_varenr='" . db_escape_string($lev_varenr[$x]) . "',kostpris='$kostpris[$x]' where id='$row[id]'";
-                        db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-                    }
+    # SST-861 the supplier lines are shown for a set item (samlevare) too: one bought ready-made
+    # from a supplier is ordered from the purchase proposal. A set item without suppliers shows none.
+    if ($id) {
+        $x = 0;
+        $vare_lev_id = array();
+        $query = db_select("select * from vare_lev where vare_id='$id' order by posnr", __FILE__ . " linje " . __LINE__);
+        while ($row = db_fetch_array($query)) {
+            $x++;
+            $vare_lev_id[$x] = $row['id'];
+            $lev_id[$x] = $row['lev_id'];
+            $lev_varenr[$x] = $row['lev_varenr'];
+            $kostpris[$x] = $row['kostpris'];
+            if ($x == 1 && !$lev_varenr[$x] && !$kostpris[$x]) {
+                $lev_varenr[$x] = $varenr;
+                $kostpris[$x] = $kostpris[0] * 1;
+                # MB-65 the default is shown either way; only a user who may edit stores it
+                if (!$noEdit) {
+                    $qtxt = "update vare_lev set lev_varenr='" . db_escape_string($lev_varenr[$x]) . "',kostpris='$kostpris[$x]' where id='$row[id]'";
+                    db_modify($qtxt, __FILE__ . " linje " . __LINE__);
                 }
             }
-            $lev_ant = $x;
-            if ($lev_ant) {
-                print "<input type = 'hidden' name=lev_antal value=$lev_ant>";
-                print "<tr><td colspan=3><table border=0 width=100%><tbody>";
-                print "<tr><td> Pos.</td><td> Leverand&oslash;r</td><td> Varenr.</td><td align='right'> Indkøbspris ($enhed)</td>";
-                if (($enhed2) && ($forhold > 0)) {
-                    print "<td align='right'> Indkøbspris ($enhed2)</td>";
-                }
-                print "</tr>";
-                for ($x = 1; $x <= $lev_ant; $x++) {
-                    $query = db_select("select kontonr, firmanavn from adresser where id='$lev_id[$x]'", __FILE__ . " linje " . __LINE__);
-                    $row = db_fetch_array($query);
-                    $y = dkdecimal($kostpris[$x], 2);
-                    print "
+        }
+        $lev_ant = $x;
+        if ($lev_ant) {
+            print "<input type = 'hidden' name=lev_antal value=$lev_ant>";
+            print "<tr><td colspan=3><table border=0 width=100%><tbody>";
+            print "<tr><td> Pos.</td><td> Leverand&oslash;r</td><td> Varenr.</td><td align='right'> Indkøbspris ($enhed)</td>";
+            if (($enhed2) && ($forhold > 0)) {
+                print "<td align='right'> Indkøbspris ($enhed2)</td>";
+            }
+            print "</tr>";
+            for ($x = 1; $x <= $lev_ant; $x++) {
+                $query = db_select("select kontonr, firmanavn from adresser where id='$lev_id[$x]'", __FILE__ . " linje " . __LINE__);
+                $row = db_fetch_array($query);
+                $y = dkdecimal($kostpris[$x], 2);
+                print "
 			<td>
 				<span title='Pos = minus sletter leverand&oslash;ren';>
 					<input class=\"inputbox\" type = 'text' size=1 name=lev_pos[$x] value=$x onchange=\"javascript:docChange = true;\">
@@ -2063,15 +2065,14 @@ if (!$varenr) {
 			<td style=text-align:right>
 				<input class=\"inputbox\" type = 'text' style=text-align:right size=9 name=kostpris[$x] value=\"$y\" onchange=\"javascript:docChange = true;\">
 			</td>";
-                    if (($enhed2) && ($forhold > 0)) {
-                        $y = dkdecimal($kostpris[$x] / $forhold, 2);
-                        print "<td><input class=\"inputbox\" type = 'text' style=text-align:right size=9 name=kostpris2[$x] value=\"$y\" onchange=\"javascript:docChange = true;\"></td>";
-                    }
-                    print "</td></tr>";
-                    print "<input class=\"inputbox\" type = 'hidden' name=vare_lev_id[$x] value=$vare_lev_id[$x]>";
+                if (($enhed2) && ($forhold > 0)) {
+                    $y = dkdecimal($kostpris[$x] / $forhold, 2);
+                    print "<td><input class=\"inputbox\" type = 'text' style=text-align:right size=9 name=kostpris2[$x] value=\"$y\" onchange=\"javascript:docChange = true;\"></td>";
                 }
-                print "</tbody></table>";
+                print "</td></tr>";
+                print "<input class=\"inputbox\" type = 'hidden' name=vare_lev_id[$x] value=$vare_lev_id[$x]>";
             }
+            print "</tbody></table>";
         }
     }
     print "</tr></tbody></table></td></tr>";
@@ -2230,6 +2231,9 @@ if ($varenr && $samlevare == 'on') {
     if (!$noEdit) {
     print "<td align = center><input class='button blue medium' style='width:150px;' type=submit accesskey='k' value='$txt1100' name='copy'></td>";
     print "<td align = center><input class='button blue medium' style='width:150px;' type=submit title='Inds&aelig;t varer i stykliste' accesskey=\"l\" value=\"Vareopslag\" name=\"submit\" onclick=\"javascript:docChange = false;\" $disabled></td>";
+    # SST-861 a set item can have suppliers as well
+    $txt2049 = findtekst('2049|Leverandøropslag', $sprog_id); //Leverandøropslag
+    print "<td align = center><input class='button blue medium' style='width:150px;' type=submit value='$txt2049' name='supplierLookUp' onclick='javascript:docChange = false;'></td>";
     }
 } elseif ($varenr) {
     $txt1100 = findtekst('1100|Kopier', $sprog_id); //Kopier
