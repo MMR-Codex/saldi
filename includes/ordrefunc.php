@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-08 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -210,6 +210,8 @@
 //                 The cast used to post the cost on account 1100; the base stopped on the database error.
 // 20261201 CL/MMR SST-1008 batchSalgAccountNumber() accepts «+1100» and «00000001100» like the database does, and «abc» is called invalid, not missing (Codex).
 // 20261208 CL/MMR SST-1008 bogfor() and batch_salg(): braces on the one-line bodies in the edited blocks, and the voucher include is anchored with __DIR__ (Codex).
+// 20261221 CL/MMR SST-1067 tekstopslag(): the edit-text link shows a pencil icon (ikoner/rename.png) instead of an empty 0x0 span, and its HTML nests correctly.
+//                 The footer includes use __DIR__.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -5179,9 +5181,7 @@ function tekstopslag($sort, $id)
 		print "	<!--tekst 491--><a href=\"ordre.php?id=$id&amp;tekst_id=$r[id]\">" . nl2br(orderTextLookupHtml((string) $r['tekst'], $db_encode)) . "</a>";
 		print "</td>\n";
 		print "<td title=\"Ret tekst\" align=\"right\">";
-		print "	<span style=\"width:16px; display:block;\"><a href=\"ret_tekst_ordre.php?id=$id&amp;tekst_id=$r[id]\">";
-		#		print "<!--Tekst 493--><img src=\"../img/cross_mark.png\"></a></td>\n";
-		print "	<span class=\"checkmark\"></span></span></a>";
+		print "	<a href=\"ret_tekst_ordre.php?id=$id&amp;tekst_id=$r[id]\"><img src=\"../ikoner/rename.png\" alt=\"Ret tekst\" style=\"border:0;\"></a>";
 		print "</td>\n";
 		print "<td title=\"" . findtekst(492, $sprog_id) . "\" align=\"left\"><!--tekst 492-->";
 		print "<a href=\"ordre.php?id=$id&amp;tekst_id=$r[id]&amp;slet_tekst=$r[id]\" onclick=\"return confirm('" . findtekst(493, $sprog_id) . "')\"><!--Tekst 493-->";
@@ -5229,9 +5229,9 @@ function tekstopslag($sort, $id)
 	print "</html>\n";
 
 	if ($menu == 'T') {
-		include_once '../includes/topmenu/footer.php';
+		include_once __DIR__ . '/topmenu/footer.php';
 	} else {
-		include_once '../includes/oldDesign/footer.php';
+		include_once __DIR__ . '/oldDesign/footer.php';
 	}
 
 	exit;
