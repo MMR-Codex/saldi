@@ -1,5 +1,7 @@
 <?php
 // 20261221 CL/MMR SST-1219 The SAF-T exports and the VAT report's SKAT preview give a message, not a fatal, when PHP lacks the XML extension.
+// 20261221 CL/MMR SST-1219 Codex round 1: the child process uses the real includes/std_func.php (if_isset() and the rest), not a stand-in.
+//                 Every field the form posts is posted, and the child must write nothing to stderr and log only the expected line.
 
 declare(strict_types=1);
 
@@ -84,13 +86,15 @@ final class phpXmlSupport extends TestCase
     }
 
     /**
-     * Copies a SAF-T creator into a folder layout of its own, with stand-ins for connect.php, online.php, std_func.php
-     * and the form page it includes, and runs «Opret» in a child PHP process on a server without the XML extension.
+     * Copies a SAF-T creator into a folder layout of its own, with stand-ins for connect.php, online.php and the form page
+     * it includes, and runs «Opret» in a child PHP process on a server without the XML extension. Its std_func.php loads the
+     * repository's real includes/std_func.php (if_isset() and the rest); only findtekst(), which needs the database, is the
+     * text's Danish default, as for a text not yet in the database.
      *
      * @param string $creator Repo path of the creator, e.g. 'finans/saftCreator.php'.
      * @param string $formPage The form page the creator includes from its own folder, e.g. 'saft.php'.
      * @param array<string, string> $post The posted form fields.
-     * @return array{exit: int, output: string, log: string, xmlFiles: array<int, string>}
+     * @return array{exit: int, output: string, errors: string, log: string, xmlFiles: array<int, string>}
      */
     private function runCreatorWithoutXml(string $creator, string $formPage, array $post): array
     {
@@ -102,16 +106,16 @@ final class phpXmlSupport extends TestCase
         if (is_file($repo . '/includes/phpXmlSupport.php')) {
             copy($repo . '/includes/phpXmlSupport.php', $this->dir . '/includes/phpXmlSupport.php');
         }
-        file_put_contents($this->dir . '/includes/connect.php', "<?php\n\$db = 'sst1219';\n");
+        file_put_contents($this->dir . '/includes/connect.php', "<?php\n\$db = 'sst1219';\n\$db_encode = 'UTF8';\n");
         file_put_contents($this->dir . '/includes/online.php', "<?php\n\$sprog_id = 1;\n");
         file_put_contents($this->dir . '/includes/std_func.php', <<<'PHP'
 <?php
 // The server without the XML extension
 $GLOBALS['phpXmlSupportedOverride'] = function () { return false; };
-function if_isset(&$value, $default = '') { return isset($value) ? $value : $default; } // by reference: no notice for a field the test does not post
+// The text's Danish default, as for a text not yet in the database; the real std_func.php keeps a findtekst() already defined
 function findtekst($textId, $languageId) { $at = strpos((string)$textId, '|'); return $at === false ? '#' . $textId : substr((string)$textId, $at + 1); }
-function findtekst_utf8($textId, $languageId) { return findtekst($textId, $languageId); }
-PHP);
+PHP
+            . 'require ' . var_export($repo . '/includes/std_func.php', true) . ";\n");
         file_put_contents($this->dir . '/' . $folder . '/saftCreatorUtil/address.php', "<?php\n");
         file_put_contents($this->dir . '/' . $folder . '/' . $formPage, "<?php\n\$Country = 'DK';\n\$taxRegistrationCountry = 'DK';\n\$TaxRegistrationNumber = '12345678';\n\$companyIdent = '12345678';\nprint '<html>form</html>';\n");
 
@@ -129,21 +133,72 @@ PHP);
 
         return array(
             'exit' => $exit,
-            'output' => $output . $errors,
+            'output' => $output,
+            'errors' => $errors,
             'log' => is_file($log) ? (string)file_get_contents($log) : '',
             'xmlFiles' => glob($this->dir . '/temp/sst1219/*/*.xml') ?: array(),
         );
+    }
+
+    /**
+     * The log's messages without their timestamps.
+     *
+     * @param string $log The child's PHP error log.
+     * @return array<int, string>
+     */
+    private function logMessages(string $log): array
+    {
+        $messages = array();
+        foreach (preg_split('/\R/', trim($log)) ?: array() as $line) {
+            if ($line !== '') {
+                $messages[] = (string)preg_replace('/^\[[^\]]*\] /', '', $line);
+            }
+        }
+        return $messages;
+    }
+
+    /**
+     * Every field the «Opret SAF-T fil» form in debitor/saftCashRegister.php posts (as the creator reads them): the period,
+     * the counts as 0 and the lists as serialized empty arrays, as for a period without sales.
+     *
+     * @return array<string, string>
+     */
+    private function cashRegisterPost(): array
+    {
+        $source = (string)file_get_contents(dirname(__DIR__, 2) . '/debitor/saftCashRegisterCreator.php');
+        $head = substr($source, 0, (int)strpos($source, 'new DOMDocument'));
+        preg_match_all("/\\\$_POST\\['([A-Za-z_]+)'\\]/", $head, $matches);
+        self::assertGreaterThan(70, count(array_unique($matches[1])), 'the creator reads the form fields before it builds the XML');
+        $post = array();
+        foreach (array_unique($matches[1]) as $name) {
+            if (substr($name, -6) === '_count') {
+                $post[$name] = '0';
+            } elseif ($name === 'startDatePeriod') {
+                $post[$name] = '2026-01-01';
+            } elseif ($name === 'endDatePeriod') {
+                $post[$name] = '2026-12-31';
+            } else {
+                $post[$name] = serialize(array());
+            }
+        }
+        return $post;
     }
 
     public function testSaftFinancialShowsTheMessageAndGoesBackInsteadOfAFatal(): void
     {
         $result = $this->runCreatorWithoutXml('finans/saftCreator.php', 'saft.php', array(
             'regnaar' => '3', 'maaned_fra' => '1', 'maaned_til' => '12', 'aar_fra' => '2026', 'aar_til' => '2026',
+            'startmaaned' => '1', 'slutmaaned' => '12',
             'dato_fra' => '1', 'dato_til' => '31', 'konto_fra' => '1000', 'konto_til' => '9999', 'rapportart' => 'saft',
+            'kontoantal' => '1', 'kontonrString' => serialize(array(1 => '1010')),
+            'kontobeskrivelseString' => serialize(array(1 => 'Salg af varer og ydelser')), 'kontotypeString' => serialize(array(1 => 'Indtægt')),
+            'openingDbCrString' => serialize(array(1 => '0.00')), 'closingDbCrString' => serialize(array(1 => '-100.00')),
+            'standardKontonrString' => serialize(array(1 => '1010')),
         ));
 
-        self::assertStringNotContainsString('Fatal error', $result['output'] . $result['log']);
+        self::assertSame('', $result['errors'], 'no warning or fatal on stderr');
         self::assertSame(0, $result['exit'], $result['output']);
+        self::assertSame(array("SAF-T Financial cannot be created: PHP's XML extension (DOMDocument, package php-xml) is not loaded"), $this->logMessages($result['log']));
         self::assertStringContainsString('alert(' . json_encode(self::SAFT_TEXT, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ');', $result['output']);
         self::assertStringContainsString('location.replace("saft.php?regnaar=3\\u0026maaned_fra=1\\u0026maaned_til=12\\u0026aar_fra=2026\\u0026aar_til=2026\\u0026dato_fra=1\\u0026dato_til=31\\u0026konto_fra=1000\\u0026konto_til=9999\\u0026rapportart=saft");', $result['output']);
         self::assertStringNotContainsString('form</html>', $result['output'], 'saft.php is only read for its variables, as before');
@@ -153,12 +208,11 @@ PHP);
 
     public function testSaftCashRegisterShowsTheMessageOnTheFormInsteadOfAFatal(): void
     {
-        $result = $this->runCreatorWithoutXml('debitor/saftCashRegisterCreator.php', 'saftCashRegister.php', array(
-            'startDatePeriod' => '2026-01-01', 'endDatePeriod' => '2026-12-31',
-        ));
+        $result = $this->runCreatorWithoutXml('debitor/saftCashRegisterCreator.php', 'saftCashRegister.php', $this->cashRegisterPost());
 
-        self::assertStringNotContainsString('Fatal error', $result['output'] . $result['log']);
+        self::assertSame('', $result['errors'], 'no warning or fatal on stderr');
         self::assertSame(0, $result['exit'], $result['output']);
+        self::assertSame(array("SAF-T Cash Register cannot be created: PHP's XML extension (DOMDocument, package php-xml) is not loaded"), $this->logMessages($result['log']));
         self::assertStringContainsString('<html>form</html><script>alert(' . json_encode(self::SAFT_TEXT, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ');</script>', $result['output']);
         self::assertStringNotContainsString('location.replace', $result['output'], 'the user stays on the form with the chosen period');
         self::assertStringContainsString('SAF-T Cash Register cannot be created', $result['log']);
