@@ -13,6 +13,7 @@
 //
 // History:
 // 20261221 CL/MMR SST-811 Created.
+// 20261221 CL/MMR SST-811 Codex round 2: a stored kontonr that is NULL, with a line quantity changed in the same Gem.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -93,6 +94,17 @@ final class OrderAccountNumberLinkTest extends CharacterizationTestCase
         return PageForm::fields($html, 'ordre');
     }
 
+    /** The form's line number x of the line with this id: the form posts it as linje_id[x]. */
+    private static function formLine(array $form, int $lineId): string
+    {
+        foreach ($form as $name => $value) {
+            if (preg_match('/^linje_id\[(\d+)\]$/', $name, $m) && (int)$value === $lineId) {
+                return $m[1];
+            }
+        }
+        self::fail("the form shows line $lineId");
+    }
+
     /** @return array{konto_id:string, kontonr:string, kundeordnr:string, status:string} */
     private static function stored(int $orderId): array
     {
@@ -134,6 +146,26 @@ final class OrderAccountNumberLinkTest extends CharacterizationTestCase
         $stored = self::stored($orderId);
         $this->assertSame((string)$this->customerB['id'], $stored['konto_id']);
         $this->assertSame($this->customerB['kontonr'], $stored['kontonr']);
+    }
+
+    public function test_a_stored_number_that_is_null_works_the_same_and_saves_the_rest_of_the_form(): void
+    {
+        $orderId = $this->order($this->customerA['id'], '0');
+        self::rows('UPDATE ordrer SET kontonr = NULL WHERE id = $1', [$orderId]);
+        $lineId = (int)self::one('SELECT id FROM ordrelinjer WHERE ordre_id = $1', [$orderId])['id'];
+        $form = $this->typedForm($this->openForm($orderId), $this->customerB['kontonr']);
+        $line = self::formLine($form, $lineId);
+        $form["dkan$line"] = '3';
+
+        $this->page($orderId, $form);
+
+        $stored = self::stored($orderId);
+        $this->assertSame((string)$this->customerB['id'], $stored['konto_id'], 'the order is linked to the customer whose number was typed');
+        $this->assertSame($this->customerB['kontonr'], $stored['kontonr']);
+        $this->assertSame(self::REFERENCE, $stored['kundeordnr'], 'the rest of the form is saved');
+        $this->assertSame('3', rtrim(rtrim(self::one('SELECT antal FROM ordrelinjer WHERE id = $1', [$lineId])['antal'], '0'), '.'), 'and the line');
+        $this->invoice($orderId);
+        $this->assertSame([$this->customerB['id']], self::receivableOwners($orderId), 'the invoice is posted to the customer the order shows');
     }
 
     public function test_a_number_typed_with_spaces_is_read_without_them(): void
