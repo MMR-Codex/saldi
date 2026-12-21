@@ -18,6 +18,8 @@
 //                The pool stores it as the document's snapshot (poolCapture.php); the return value is unchanged.
 // 20261124 CL/LH The service's invoice_date goes through poolExtractedDate(): "21 11 26" is read day-first, and a date read year-first (2021-11-26 for a receipt uploaded 2026-11-24) gets its day-first reading.
 // 20261128 LH Stop passing file mtime to poolExtractedDate(): valid year-first ISO dates are kept as read instead of swapped against the upload date.
+// 20261221 CL/MMR SST-921 A PHP without the XML extension (php-xml: DOMDocument/DOMXPath) no longer dies with "Class not found" on an XML invoice: extractUblInvoiceData() logs the cause and returns null.
+//                 invoiceExtractionErrorText() gives the user a clear message for it, and invoiceExtractionXmlSupported() can be overridden through the dependencies (tests).
 
 require_once __DIR__ . '/poolDateNormalizer.php';
 
@@ -93,6 +95,33 @@ function invoiceExtractionApiDependencies() {
 }
 
 /**
+ * Whether this PHP can read XML invoices: DOMDocument and DOMXPath come from PHP's XML extension
+ * (the php-xml package on Debian/Ubuntu). Without it, new DOMDocument() is a fatal "Class not found".
+ * The 'xml_supported' dependency (a callable returning bool) replaces the check in tests.
+ *
+ * @return bool
+ */
+function invoiceExtractionXmlSupported() {
+	$dependencies = invoiceExtractionApiDependencies();
+	if (isset($dependencies['xml_supported']) && is_callable($dependencies['xml_supported'])) {
+		return (bool)call_user_func($dependencies['xml_supported']);
+	}
+	return class_exists('DOMDocument', false) && class_exists('DOMXPath', false) && function_exists('libxml_use_internal_errors');
+}
+
+/**
+ * The message for the user when the last extractInvoiceData() call failed for a reason the user
+ * cannot fix in the document itself. Today that is only a server without PHP's XML extension.
+ *
+ * @param int $languageId Language id ($sprog_id).
+ * @return string|null UTF-8 text, or null when the caller's general message applies.
+ */
+function invoiceExtractionErrorText($languageId) {
+	if (($GLOBALS['invoiceExtractionLastError'] ?? null) !== 'xml_unsupported') return null;
+	return findtekst_utf8('9520|XML-fakturaen kan ikke læses, fordi serverens PHP mangler XML-udvidelsen (php-xml). Kontakt support.', $languageId);
+}
+
+/**
  * Extract standard invoice fields from an OIOUBL or Peppol UBL XML document.
  *
  * @param string $filePath Full path to the XML document.
@@ -108,9 +137,14 @@ function invoiceExtractionApiDependencies() {
  *   vendorBankReg: string|null,    FinancialInstitutionBranch/ID for a Danish reg.nr./kontonr. account.
  *   vendorBankKonto: string|null,  PayeeFinancialAccount/ID when it is not an IBAN.
  *   customerCvr: string|null       Buyer's CompanyID, so the caller can tell the two apart.
- * }|null SALDI invoice fields, or null when the XML is not a supported UBL invoice.
+ * }|null SALDI invoice fields, or null when the XML is not a supported UBL invoice or PHP lacks the XML extension.
  */
 function extractUblInvoiceData($filePath) {
+	if (!invoiceExtractionXmlSupported()) {
+		$GLOBALS['invoiceExtractionLastError'] = 'xml_unsupported';
+		error_log("UBL invoice XML cannot be read: PHP's XML extension (DOMDocument/DOMXPath, package php-xml) is not loaded: $filePath");
+		return null;
+	}
 	$xmlContent = file_get_contents($filePath);
 	if ($xmlContent === false || trim($xmlContent) === '') {
 		error_log("UBL invoice XML is empty or unreadable: $filePath");
@@ -252,6 +286,7 @@ function extractUblInvoiceData($filePath) {
  */
 function extractInvoiceData($filePath, $invoiceId = null) {
 	$GLOBALS['invoiceExtractionLastRaw'] = null;
+	$GLOBALS['invoiceExtractionLastError'] = null;
 	$fileExt = strtolower(pathinfo($filePath, PATHINFO_EXTENSION));
 	if ($fileExt === 'xml') {
 		$ublResult = extractUblInvoiceData($filePath);

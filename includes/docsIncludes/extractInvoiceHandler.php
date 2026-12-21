@@ -46,6 +46,7 @@
 // 20261130 CL/MMR SST-930 (CodeRabbit) With activeOnly=1, 'extract' answers archived: true for an archived document before it starts.
 // 20261208 CL/MMR SST-930 (Codex) action, poolFile and activeOnly are read with ifset().
 // 20261217 CL/SS SST-854 A save from a scan (vendorScan=1) tells poolMetadataSave() so, which keeps a subject that is the user's own file name.
+// 20261221 CL/MMR SST-921 'extract' on an XML invoice, on a server whose PHP lacks the XML extension, answers with a clear message (invoiceExtractionErrorText()) instead of the shutdown handler's "Serverfejl" (HTTP 500).
 //
 // Set JSON response header FIRST
 header('Content-Type: application/json');
@@ -317,7 +318,8 @@ if ($action === 'extract') {
 			]
 		], JSON_INVALID_UTF8_SUBSTITUTE);
 	} else {
-		echo json_encode(['success' => false, 'error' => 'Kunne ikke udtrække data fra fakturaen']);
+		$errorText = invoiceExtractionErrorText($sprog_id);
+		echo json_encode(['success' => false, 'error' => $errorText ?? 'Kunne ikke udtrække data fra fakturaen'], JSON_INVALID_UTF8_SUBSTITUTE);
 	}
 	exit;
 }

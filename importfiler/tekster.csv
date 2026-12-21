@@ -7745,3 +7745,4 @@
 9503	Filtypen er ikke tilladt: %s. Tilladte filtyper: %s.	File type not allowed: %s. Allowed file types: %s.	Filtypen er ikke tillatt: %s. Tillatte filtyper: %s.
 9510	Du er logget ud.	You are logged out.	Du er logget ut.
 9511	Åbn Mit salg igen	Open My sales again	Åpne Mitt salg igjen
+9520	XML-fakturaen kan ikke læses, fordi serverens PHP mangler XML-udvidelsen (php-xml). Kontakt support.	The XML invoice cannot be read because the server's PHP is missing the XML extension (php-xml). Contact support.	XML-fakturaen kan ikke leses fordi serverens PHP mangler XML-utvidelsen (php-xml). Kontakt support.
