@@ -21,7 +21,8 @@ if ($argc < 3) {
 }
 $sessionId = $argv[1];
 
-error_reporting(E_ERROR | E_PARSE); // the legacy page is warning-noisy; keep child output usable
+// Errors and warnings go to stderr, which the test keeps apart from the page's HTML on stdout.
+ini_set('display_errors', 'stderr');
 
 $page = 'indk' . "\u{00f8}" . 'b.php';
 $_SERVER['REQUEST_METHOD'] = 'GET';

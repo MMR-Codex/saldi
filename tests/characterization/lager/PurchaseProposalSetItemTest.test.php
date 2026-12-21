@@ -54,13 +54,17 @@ final class PurchaseProposalSetItemTest extends CharacterizationTestCase
     public static function tearDownAfterClass(): void
     {
         if (self::$tempMade !== null) {
-            foreach (glob(self::$tempMade . '/*') ?: [] as $file) {
-                if (is_file($file)) {
-                    unlink($file);
+            $dir = self::$tempMade;
+            self::$tempMade = null;
+            foreach (array_diff(scandir($dir) ?: [], ['.', '..']) as $name) {
+                $file = $dir . '/' . $name;
+                if (is_file($file) && !unlink($file)) {
+                    throw new RuntimeException("could not remove $file");
                 }
             }
-            @rmdir(self::$tempMade);
-            self::$tempMade = null;
+            if (!rmdir($dir)) {
+                throw new RuntimeException("could not remove $dir");
+            }
         }
         parent::tearDownAfterClass();
     }
