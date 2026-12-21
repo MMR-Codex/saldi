@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- kreditor/ordre.php --- ver 5.1.1 --- 2026-11-20 ---
+// --- kreditor/ordre.php --- ver 5.1.1 --- 2026-12-18 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -99,10 +99,31 @@
 //                  supplier's price per component for the same reason.
 // 20261030 CL/MJ SST-872 A supplier row whose price is 0 ("0.000" from the database) falls back to the item's cost price, on the typed line and in samlevare().
 // 20261103 CL/ASR QA round 2: opening the page with konto_id and no order id creates an order, so it needs write.
+// 20261105 CL/LH Ny, an item picked on the blank order and the first Gem no longer raise PHP warnings (testlab DEVY-7).
+//                ordreside() gives a new order afd, email, kundeordnr, udskriv_til, projekt and attachId, as an opened order has them.
+//                $bogfor starts as NULL, and an item picked before a supplier no longer reads the order that was not created.
+//                A supplier typed in Kontonr. takes its currency from its creditor group's row ($row['box3'], not $r['box3']).
+//                The save looks up the exchange rate after the supplier, so the header stores the rate of the currency it stores.
+//                A currency without a rate stores 0, as a rate of 0 does, instead of breaking the header update.
+//                An opened order reads $_GET['kontonr'] only when it is there.
+// 20261105 CL/LH Two users adding lines to one purchase order no longer give lines the same posnr (testlab concurrent-posting DEVY-1, same code as debitor/ordre.php).
+//                The form carries the ids of the lines it was drawn with (order_lines_drawn), and its save puts a new line after the lines it did not show and keeps those off the positions it writes (includes/stdFunc/orderLinePositions.php).
+//                A line moved in from another order keeps its id, and counts as one the form did not show.
 // 20261105 CL/MMR SST-951 Saving the order header stores the chosen language (sprog) when that language has forms, and a restordre keeps the order's language.
 //                 ordreside() reads ordrer.sprog, so the language select and the mail texts on the order show it.
 //                 In the edited POST block the three-argument if_isset() lookups are now ifset() with the same keys and defaults, and ordreside() includes its order parts with __DIR__.
+// 20261109 CL/SZ MB-136 The contact lookup link URL-encodes the name, so choosing Bo O'Neill no longer saves Bo O.
+//                The kontakt value from the URL is escaped and the order id cast before update ordrer, so an apostrophe no longer crashes the page.
+//                ordreside() takes $charset as a global, so openOrderData.php can escape the contact field in the install's charset.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261116 CL/MMR SST-1024 An item added to an approved purchase order (status 1 or more, or approved in the same save) is inserted with leveres = antal, as approval does for the lines already on the order.
+//                 The line used to get leveres NULL, so «Modtag» showed empty, and the next «Gem» (also Enter in any field) stored 0, so «Modtag» received 0 of it.
+//                 The choice is the new function newLineReceiveQuantity(), so the save branch only calls it.
+//                 The same applies to an item picked through «Opslag» (GET vare_id), which inserts its line separately.
+//                 newLineQuantity() gives an empty quantity on a credit note (KK) -1 instead of +1, so its «Returner» starts at 1 too (Codex round 1).
+// 20261117 CL/MMR SST-1024 After «Opslag» an empty «Antal» keeps the quantity the page showed (antaDefault<n>, new function opslagLineQuantities()), and «Modtag» follows «Antal» until the user changes it (Saul's review).
+//                 Gem or Enter used to post Antal 0 with Modtag 1, which cleared the line to 0 / 0, and Antal 5 kept Modtag 1.
+//                 The posted Antal is read with ifset(), so a credit note without the empty line 0 raises no undefined-key warning (Codex round 3).
 // 20261119 CL/MMR SST-1041 On a new order without a supplier, an item picked in the search list gets the item's supplier no. 1, as item number + Enter does.
 //                 A pick from the Lev. varenr. search takes that supplier row, with its number and price. An item with no supplier shows a message on both paths.
 //                 Review (CodeRabbit): the pick sends the supplier row id (vare_lev.id), and a vare_id without an order id needs write permission.
@@ -113,9 +134,48 @@
 //                Saving the header escapes postnr, bynavn, lev_postnr, lev_bynavn, cvrnr and kundeordnr, so an apostrophe in them no longer breaks update ordrer or insert into ordrer.
 //                postnr and bynavn are escaped where the SQL is built, so the account lookup still gets them unescaped; filling them from the supplier card no longer escapes bynavn early.
 //                Filling the header from the supplier card escapes cvrnr.
+// 20261126 CL/SZ MB-136 ansatopslag(): the sort is one of the four column links, and a contact without a name prints without a deprecation.
+// 20261130 CL/MMR MB-178 An item pick (vare_id) on an existing order needs write, as it adds an order line by GET.
+// 20261201 CL/MMR MB-178 Codex round 14: the permission lines read the request with ifset(); std_func.php is included before them.
+// 20261203 CL/MMR MB-178 Codex round 28: the serienummer()/batch() scripts and confirmclose.js are printed after online.php, so a refused item pick answers 403 also when PHP does not buffer output.
+// 20261204 CL/MMR MB-178 Codex round 30: connect.php and online.php are included with __DIR__ in the edited block before the page output.
+//                 The returside read right after the moved script block uses ifset() instead of if_isset(), same value.
+// 20261210 CL/MMR MB-178 Merge with master: the startup block moved above the scripts takes master's $bogfor initialisation and its include of includes/stdFunc/orderLinePositions.php.
+// 20261210 CL/MMR SST-1024 newLineReceiveQuantity() says in its comment why it returns SQL text: both insert paths put it straight into the values list (Lawrence's review).
+// 20261210 CL/MMR SST-1024 newLineReceiveQuantity() says in its comment why it returns SQL text: both insert paths put it straight into the values list (Lawrence's review).
+// 20261211 CL/SZ MB-136 ansatopslag() casts the order id, which the lookup takes from the address, before the query, the title and the sort links use it (CodeRabbit).
+// 20261218 CL/MMR Merged master into MB-178.
 @session_start();
 $s_id=session_id();
 
+$title="Kreditorordre";
+$css="../css/standard.css";
+$modulnr=7;
+// MB-178 std_func.php (ifset()) is loaded before the permission lines below, which read the request with it.
+include(__DIR__ . '/../includes/std_func.php');
+// A konto_id without an order id creates a purchase order from a GET link, so it needs write.
+// SST-1041 So does a vare_id without an order id: the item's supplier is looked up and the order created.
+// The order id is read as an integer, as the vare_id branch below reads it, so the check and the creation agree.
+// MB-178 An item pick on an existing order adds the item as an order line, so a vare_id needs write with or without an order id.
+$requestedOrderId = ifset($_GET, 'id');
+$requestedOrderId = is_scalar($requestedOrderId) ? (int) $requestedOrderId : 0;
+if ((!$requestedOrderId && ifset($_GET, 'konto_id')) || ifset($_GET, 'vare_id')) {
+	$permission_level = 'write';
+}
+
+$id=$konto_id=$debitor_id=$projekt=0;
+$bogfor=$hurtigfakt=$krediteret=$labelprint=$lev_adr=$momssum=$negativt_lager=$sort=$submit=NULL;
+$antal[0]=$beskrivelse[0]=$enhed[0]=$lev_varenr[0]=$pris[0]=$rabat[0]=NULL;
+$batch=array();
+$valg=NULL;
+include(__DIR__ . '/../includes/connect.php');
+include(__DIR__ . '/../includes/online.php');
+require_once __DIR__ . '/../includes/stdFunc/unlockRecord.php';
+require_once __DIR__ . '/../includes/stdFunc/orderLinePositions.php';
+// 20260923 SZ SST-755 (CodeRabbit): one random per-render token, reused by both sidehoved()'s
+// exit link and the unload beacon further down (see refresh_lock_token() in unlockRecord.php).
+$sessionLockToken = bin2hex(random_bytes(16));
+// MB-178 The page's scripts are printed after online.php, so a refusal from its permission gate can still answer 403.
 ?>
 <script type="text/javascript">
 	function serienummer(linje_id, antal) {
@@ -138,31 +198,8 @@ function fejltekst(tekst) {
 <script src="../javascript/confirmclose.js"></script>
 
 <?php
-$title="Kreditorordre";
-$css="../css/standard.css";
-$modulnr=7;
-// A konto_id without an order id creates a purchase order from a GET link, so it needs write.
-// SST-1041 So does a vare_id without an order id: the item's supplier is looked up and the order created.
-// The order id is read as an integer, as the vare_id branch below reads it, so the check and the creation agree.
-$requestedOrderId = (isset($_GET['id']) && is_scalar($_GET['id'])) ? (int) $_GET['id'] : 0;
-if (!$requestedOrderId && (!empty($_GET['konto_id']) || !empty($_GET['vare_id']))) {
-	$permission_level = 'write';
-}
 
-$id=$konto_id=$debitor_id=$projekt=0;
-$hurtigfakt=$krediteret=$labelprint=$lev_adr=$momssum=$negativt_lager=$sort=$submit=NULL;
-$antal[0]=$beskrivelse[0]=$enhed[0]=$lev_varenr[0]=$pris[0]=$rabat[0]=NULL;
-$batch=array();
-$valg=NULL;
-include("../includes/connect.php");
-include("../includes/online.php");
-include("../includes/std_func.php");
-require_once __DIR__ . '/../includes/stdFunc/unlockRecord.php';
-// 20260923 SZ SST-755 (CodeRabbit): one random per-render token, reused by both sidehoved()'s
-// exit link and the unload beacon further down (see refresh_lock_token() in unlockRecord.php).
-$sessionLockToken = bin2hex(random_bytes(16));
-
-$returside = if_isset($_GET,NULL,'returside');
+$returside = ifset($_GET, 'returside');
 ########
 if (isset($_COOKIE['valg'])) {
 	$valg = $_COOKIE['valg']; // coming from ordreliste
@@ -302,7 +339,7 @@ if (isset($_POST['create_creditor'])) {
 	exit;
 }
 if ( !empty($kontakt) && $id ) {
-	db_modify("update ordrer set kontakt='$kontakt' where id=$id",__FILE__ . " linje " . __LINE__);
+	db_modify("update ordrer set kontakt='" . db_escape_string($kontakt) . "' where id=" . (int) $id,__FILE__ . " linje " . __LINE__);
 }
 if(isset($_GET['vare_id']) && $_GET['vare_id']) { #20210716 
 	transaktion("begin");
@@ -310,7 +347,7 @@ if(isset($_GET['vare_id']) && $_GET['vare_id']) { #20210716
 	$vare_id[0]=db_escape_string($_GET['vare_id']);
 	$linjenr=0; # 20201021 changed from substr($fokus,4)*1;
 	if ($id) {
-		$query = db_select("select konto_id, kontonr, status,omvbet from ordrer where id = $id for update",__FILE__ . " linje " . __LINE__);
+		$query = db_select("select konto_id, kontonr, status, art, omvbet from ordrer where id = $id for update",__FILE__ . " linje " . __LINE__);
 		$row = db_fetch_array($query);
 		if (!$row || $row['status']>2) {
 			transaktion("rollback");
@@ -320,6 +357,8 @@ if(isset($_GET['vare_id']) && $_GET['vare_id']) { #20210716
 		}
 		$omlev=$row['omvbet'];
 		$konto_id=$row['konto_id'];
+		$opslagStatus = (int)$row['status']; # SST-1024
+		$opslagArt = $row['art'];
 		$query = db_select("select posnr from ordrelinjer where ordre_id = '$id' order by posnr desc",__FILE__ . " linje " . __LINE__);
 		if ($row = db_fetch_array($query)) $posnr[0]=$row['posnr']+1;
 		else $posnr[0]=1;
@@ -379,13 +418,14 @@ if(isset($_GET['vare_id']) && $_GET['vare_id']) { #20210716
 		$id = insertAccount($id, $konto_id, false);
 	}
 	$pris[0]=$pris[0]*1;
-	if(!$antal[0]) $antal[0]=1;
+	$antal[0] = newLineQuantity($antal[0], $opslagArt ?? ''); # SST-1024: -1 on a credit note
 	if (!$rabat) $rabat=0;
 
 	$r=db_fetch_array(db_select("select momssats,valuta,ordredate from ordrer where id='$id'",__FILE__ . " linje " . __LINE__));
-	$momssats=$r['momssats']; #20141107
-	$valuta=$r['valuta'];
-	$ordredate=$r['ordredate'];
+	# false when no order exists: an item picked on a blank order has no supplier, so insertAccount() created none
+	$momssats=$r['momssats'] ?? NULL; #20141107
+	$valuta=$r['valuta'] ?? NULL;
+	$ordredate=$r['ordredate'] ?? NULL;
 	if ($valuta && $valuta!='DKK') {
 		if ($r= db_fetch_array(db_select("select valuta.kurs from valuta, grupper where grupper.art='VK' and grupper.box1='$valuta' and valuta.gruppe=grupper.kodenr::INT and valuta.valdate <= '$ordredate' order by valuta.valdate desc",__FILE__ . " linje " . __LINE__))) {
 			$pris[0]=$pris[0]*100/$r['kurs'];
@@ -424,9 +464,10 @@ if(isset($_GET['vare_id']) && $_GET['vare_id']) { #20210716
 			} else {
 				($omlev && $omvare[0])?$omvbet[0]='on':$omvbet[0]='';
 				$lager = (int)$lager;
-				$qtxt = "insert into ordrelinjer (ordre_id,posnr,varenr,vare_id,beskrivelse,enhed,pris,lev_varenr,serienr,antal,momsfri,samlevare,omvbet,momssats,lager) values ";
+				$nyLeveres = newLineReceiveQuantity($opslagStatus ?? 0, $antal[0]); # SST-1024
+				$qtxt = "insert into ordrelinjer (ordre_id,posnr,varenr,vare_id,beskrivelse,enhed,pris,lev_varenr,serienr,antal,leveres,momsfri,samlevare,omvbet,momssats,lager) values ";
 				$qtxt.= "('$id','$posnr[0]','".db_escape_string($varenr[0])."','$vare_id[0]','".db_escape_string($beskrivelse[0])."',";
-				$qtxt.= "'$enhed[0]','$pris[0]','".db_escape_string($lev_varenr[0])."','".db_escape_string($serienr[0])."','$antal[0]',";
+				$qtxt.= "'$enhed[0]','$pris[0]','".db_escape_string($lev_varenr[0])."','".db_escape_string($serienr[0])."','$antal[0]',$nyLeveres,";
 				$qtxt.= "'$momsfri[0]','".db_escape_string($samlevare[0])."','$omvbet[0]','$varemomssats[0]','$lager')";
 				db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 			}
@@ -516,6 +557,7 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 		$sum = ifset($_POST, 'sum');
 		$linjeantal = ifset($_POST, 'linjeantal');
 		$linje_id = ifset($_POST, 'linje_id');
+		$linesDrawn = $_POST['order_lines_drawn'] ?? null; // the ids of the order's lines when the form was drawn
 		$kred_linje_id = ifset($_POST, 'kred_linje_id');
 		$vare_id = ifset($_POST, 'vare_id');
 		$posnr = ifset($_POST, 'posnr');
@@ -561,20 +603,6 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 			$r=db_fetch_array(db_select("select ordrenr from ordrer where id = '$kred_ord_id'",__FILE__ . " linje " . __LINE__));
 				$kred_ord_nr=$r['ordrenr'];
 			}
-		if ($valuta && $valuta!='DKK') {
-			$qtxt = "select kodenr from grupper where art = 'VK' and box1 = '$valuta'";
-			$r= db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-			$valutakode = $r['kodenr'];
-			$ordredato = dkdato($ordredate);
-			$qtxt = "select kurs from valuta where valdate <= '$ordredate' and gruppe = '$valutakode' ";
-			$qtxt.= "order by valuta.valdate limit 1";
-			if ($r= db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
-				$valutakurs=$r['kurs']*1; #20120814 *1 + naeste linje tilfojet.
-				if (!$valutakurs) print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $ordredato')\">";
-			} else {
-				print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $ordredato')\">";
-			}
-		} else $valutakurs=100;
 		if ($momssats > 0 && $konto_id) {
 			$r = db_fetch_array(db_select("select gruppe from adresser where id='$konto_id'",__FILE__ . " linje " . __LINE__));
 			$gruppe=$r['gruppe']*1;
@@ -642,13 +670,15 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 			$y="vare".$x;
 			$varenr[$x]=db_escape_string(trim($_POST[$y]));
 			$y="anta".$x;
-			$antal[$x]=$_POST[$y];
+			$antal[$x]=ifset($_POST, $y); # a credit note made with «Kreditér» has no empty line 0
+			$y="leve".$x;
+			$leveres[$x]=ifset($_POST, $y);
+			// SST-1024: the line «Opslag» just added keeps its shown quantity, and «Modtag» follows it.
+			list($antal[$x], $leveres[$x]) = opslagLineQuantities($antal[$x], $leveres[$x], ifset($_POST, "antaDefault$x"));
 			if ($antal[$x]){
 				$antal[$x]=usdecimal($antal[$x],2);
 				if ($art=='KK') $antal[$x]=$antal[$x]*-1;
 			}
-			$y="leve".$x;
-			$leveres[$x]=ifset($_POST, $y);
 			if ($leveres[$x]){
 				$leveres[$x]=usdecimal($leveres[$x],2);
 				if ($art=='KK') $leveres[$x]=$leveres[$x]*-1;
@@ -738,8 +768,8 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 				$row = db_fetch_array($query);
 				$omlev=$row['box9'];
 				if (substr($row['box1'],0,1)=='K') {
-	 				$tmp= substr($row['box1'],1,1)*1;
-					$valuta=$r['box3'];
+					$tmp= substr($row['box1'],1,1)*1;
+					$valuta=$row['box3'];
 					$qtxt = "select box2 from grupper where art='KM' and kodenr = '$tmp' and fiscal_year = '$regnaar'";
 					$query = db_select($qtxt,__FILE__ . " linje " . __LINE__);
 					$row = db_fetch_array($query);
@@ -778,10 +808,31 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 			include_once(__DIR__ . '/orderIncludes/insertAccount.php');
 			$id = insertAccount($id, $konto_id, false);
 		}
+		# The rate is looked up after the supplier lookup and insertAccount() above, which can give the order its
+		# creditor group's currency, so the header update below stores the rate of the currency it stores.
+		# This runs inside the save's transaction, where a failing query would abort the save: a currency without
+		# a VK group looks up group 0, and without a rate the order stores 0, as it does for a rate of 0.
+		if ($valuta && $valuta!='DKK') {
+			$qtxt = "select kodenr from grupper where art = 'VK' and box1 = '" . db_escape_string($valuta) . "'";
+			$r= db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
+			$valutakode = $r ? (int)$r['kodenr'] : 0;
+			$ordredato = dkdato($ordredate);
+			$qtxt = "select kurs from valuta where valdate <= '$ordredate' and gruppe = '$valutakode' ";
+			$qtxt.= "order by valuta.valdate limit 1";
+			if ($r= db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
+				$valutakurs=$r['kurs']*1; #20120814 *1 + naeste linje tilfojet.
+				if (!$valutakurs) print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $ordredato')\">";
+			} else {
+				$valutakurs=0;
+				print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $ordredato')\">";
+			}
+		} else $valutakurs=100;
 		if ( !$id && $konto_id && $firmanavn) {
 			include_once(__DIR__ . '/orderIncludes/insertAccount.php');
 			$id = insertAccount($id, $konto_id, false);
 		}	elseif(($konto_id)&&($firmanavn)) {
+			// Lines this form did not show (added by a colleague, or moved in). The order is locked, so a save that ran meanwhile has committed its lines.
+			$linesAddedSinceForm = order_lines_added_since($id, $linesDrawn, $linje_id);
 			$sum=0;
 			for($x=1; $x<=$linjeantal; $x++) {
 				if (!($antal[$x])) $antal[$x] = 0;
@@ -1009,6 +1060,8 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 #					if ((strpos($posnr_ny[$x], '+'))&&($id)) indsaet_linjer($id, $linje_id[$x], $posnr_ny[$x]);
 				}
 			}
+			// A new line put after every line the form showed also goes after the lines added since.
+			$posnr_ny[0] = order_line_new_position($id, $linesAddedSinceForm, $posnr_ny[0]);
 			if ( $posnr_ny[0] > 0 && $submit != 'lookup' ) {
 				if (!$varenr[0] && $lev_varenr[0] && $konto_id) {
 					$qtxt = "select varer.varenr from varer, vare_lev where vare_lev.lev_varenr = '$lev_varenr[0]' and vare_lev.lev_id = '$konto_id' and vare_lev.vare_id = varer.id";
@@ -1045,7 +1098,7 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 						if (!$beskrivelse[0]) $beskrivelse[0]=db_escape_string($r0['beskrivelse']);
 						if (!$enhed[0])$enhed[0]=db_escape_string($r0['enhed']);
 						if (!$rabat[0]) $rabat[0]=$r0['rabat'];
-						if (!$antal[0]) $antal[0]=1;
+						$antal[0] = newLineQuantity($antal[0], $art); # SST-1024: -1 on a credit note
 						if (!$rabat[0]) $rabat[0]=0;
 						if ($antal[0] > 99999999) {
 							alert ("Ulovlig værdi i \"Antal\" ($antal[0])");
@@ -1116,10 +1169,12 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 							samlevare($id,$art,$vare_id[0],$antal[0]);
 						} else {
 							($omlev && $omvare[0])?$omvbet[0]='on':$omvbet[0]=''; #20150415
+							// SST-1024: $status is already promoted here when «Godkend» is ticked in the same save.
+							$nyLeveres = newLineReceiveQuantity($status, $antal[0]);
 							$qtxt = "insert into ordrelinjer "; 
-							$qtxt.= "(ordre_id,posnr,varenr,vare_id,beskrivelse,enhed,antal,pris,";
+							$qtxt.= "(ordre_id,posnr,varenr,vare_id,beskrivelse,enhed,antal,leveres,pris,";
 							$qtxt.= "rabat,serienr,lev_varenr,momsfri,variant_id,samlevare,omvbet,momssats,lager) values ";
-							$qtxt.= "('$id','$posnr_ny[0]','$varenr[0]','$vare_id[0]','$beskrivelse[0]','$enhed[0]','$antal[0]',";
+							$qtxt.= "('$id','$posnr_ny[0]','$varenr[0]','$vare_id[0]','$beskrivelse[0]','$enhed[0]','$antal[0]',$nyLeveres,";
 							$qtxt.= "'$pris[0]','$rabat[0]','$serienr[0]','$lev_varenr[0]','$momsfri[0]','$variant_id[0]',";
 							$qtxt.= "'$samlevare[0]','$omvbet[0]',$varemomssats[0],'$lager')";
 							db_modify($qtxt,__FILE__ . " linje " . __LINE__);
@@ -1135,6 +1190,8 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 					if ($status==2) $status=1;
 				}
 			}
+			// The positions this form wrote may be those of lines it never showed.
+			order_lines_keep_added_apart($id, $linesAddedSinceForm);
 			if($submit != 'lookup' && $submit != 'split'){
 				$query = db_select("select tidspkt from ordrer where id=$id and (hvem='$brugernavn' or hvem='' or hvem is null)",__FILE__ . " linje " . __LINE__);
 				if ($row = db_fetch_array($query)) {
@@ -1361,6 +1418,11 @@ function ordreside($id) {
 	$addr1 = $addr2 = $betalingsbet = $bynavn = $cvrnr = $firmanavn = $kontakt = $kontonr = $land = '';
 	$lev_navn = $lev_addr1 = $lev_addr2 = $lev_bynavn = $lev_kontakt = $lev_postnr = $levdato = '';
 	$momssats = $omlev = $ordredato = $postnr = $ref = $valuta = $vis_projekt = '';
+	# Also read by orderIncludes/openOrder.php and openOrderData.php; only an opened order (if ($id) below) sets them.
+	$afd = $email = $kundeordnr = '';
+	$udskriv_til = 'PDF';
+	$projekt = array('');
+	$attachId = array();
 	$formularsprog = '';
 	
 	$antal = $posnr = $salgspris = array();
@@ -1372,6 +1434,8 @@ function ordreside($id) {
 	if (!$id) $fokus='kontonr';
 
 	print "<form name='ordre' action='ordre.php' method='post'>";
+	// Read before the lines are drawn, and printed before the fields each line repeats (max_input_vars).
+	if ($id) print "<input type='hidden' name='order_lines_drawn' value='" . order_lines_drawn($id) . "'>";
 	print "<script language=\"javascript\" type=\"text/javascript\" src=\"../javascript/confirmclose.js\"></script>";
 
 	if ($id) {
@@ -1431,7 +1495,7 @@ function ordreside($id) {
 		$lev_adr       = $r['lev_adr'];
 		$ordrenr       = $r['ordrenr'];
 		$kred_ord_id   = $r['kred_ord_id'];
-		$searchedAccountNr = $_GET['kontonr'];
+		$searchedAccountNr = $_GET['kontonr'] ?? NULL;
 		if($searchedAccountNr) $kontonr = $searchedAccountNr;
 		
 		if($r['ordredate']) $ordredato=dkdato($r['ordredate']);
@@ -1554,6 +1618,8 @@ function ansatopslag($sort, $fokus, $id){
 	global $memu;
 	global $sprog_id;
 
+	$id = (int)$id; // from the address on a lookup; it goes into the query, the title and the sort links
+
 	if ($menu=='T') {
 		include_once '../includes/top_header.php';
 		include_once '../includes/top_menu.php';
@@ -1582,8 +1648,9 @@ function ansatopslag($sort, $fokus, $id){
 	print" </tr>\n";
 
 
-	$sort = $_GET['sort'];
-	if (!$sort) $sort = "navn";
+	# one of the four columns the headings link to
+	$sort = $_GET['sort'] ?? '';
+	if (!in_array($sort, array('navn', 'tlf', 'mobil', 'email'), true)) $sort = "navn";
 	if (!$id) $id = '0'; # <- 2009.05.10
 
 	$query = db_select("select konto_id from ordrer where id = $id",__FILE__ . " linje " . __LINE__);
@@ -1595,7 +1662,7 @@ function ansatopslag($sort, $fokus, $id){
 		if ($linjebg!=$bgcolor){$linjebg=$bgcolor; $color='#000000';}
 		else {$linjebg=$bgcolor5; $color='#000000';}
 		print "<tr bgcolor=\"$linjebg\">";
-		print "<td><a href='ordre.php?fokus=$fokus&id=$id&kontakt=$row[navn]'>".htmlentities($row['navn'],ENT_COMPAT,$charset)."</a></td>";
+		print "<td><a href='ordre.php?fokus=$fokus&id=$id&kontakt=" . urlencode((string)$row['navn']) . "'>".htmlentities((string)$row['navn'],ENT_COMPAT,$charset)."</a></td>";
 		print "<td> $row[tlf]</td>";
 		print "<td> $row[mobil]</td>";
 		print "<td> $row[email]</td>";
@@ -1942,6 +2009,63 @@ function find_vare_id ($varenr) {
 	if ($r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
 		return ($r['id']);
 	}	else return (0);
+}
+######################################################################################################################################
+/**
+ * SST-1024: the «Modtag» quantity (ordrelinjer.leveres) a line added on a purchase order or credit note starts with,
+ * as an SQL literal for the insert.
+ *
+ * On an approved order (status 1 or more) the new line is ready to receive in full, like the lines approval set
+ * (leveres = antal), so «Modtag» shows the quantity and the next «Gem» keeps it. A draft (status 0) keeps NULL,
+ * because approval fills it in later.
+ *
+ * It returns SQL text because both insert paths (the typed line and the «Opslag» pick) put it straight into the
+ * INSERT's values list. $antal is cast to float, so only a number in quotes or NULL can come out.
+ *
+ * @param int|string $status the order status after any «Godkend» promotion in this save
+ * @param int|float|string $antal the line quantity from newLineQuantity(), so negative on a credit note
+ * @return string "'<antal>'" or "NULL"
+ */
+function newLineReceiveQuantity($status, $antal) {
+	return ((int)$status >= 1) ? "'" . (float)$antal . "'" : "NULL";
+}
+
+/**
+ * SST-1024: the quantity of a line added on a purchase order or credit note.
+ *
+ * A typed quantity is already parsed and, on a credit note (KK), negated by the line loop. An empty one defaults to
+ * one piece: 1 on a purchase order, -1 on a credit note, the sign every KK line is stored with (it used to be +1,
+ * which the page showed as -1 and the next save turned into -1 / Returner 0).
+ *
+ * @param int|float|string|null $antal the parsed quantity, empty when none was typed
+ * @param string|null $art the order art (KO or KK)
+ * @return int|float|string the quantity to store
+ */
+function newLineQuantity($antal, $art) {
+	if ($antal) return $antal;
+	return ($art == 'KK') ? -1 : 1;
+}
+
+/**
+ * SST-1024: the posted «Antal» and «Modtag» of the line «Opslag» just added, before they are parsed.
+ *
+ * After «Opslag» the page shows that line's «Antal» empty with the quantity as placeholder, and posts the quantity as
+ * antaDefault<n>. An empty «Antal» keeps that quantity, so «Gem» (also Enter) no longer turns it into 0. «Modtag»
+ * («Returner» on a credit note) was shown with the same quantity; while it still shows that, it follows «Antal», so
+ * typing 5 in «Antal» receives 5. A «Modtag» the user changed is kept. Every other line posts no antaDefault<n> and
+ * is returned unchanged. Both values stay as posted (Danish format, positive on a credit note); the caller parses them.
+ *
+ * @param string|null $anta the posted «Antal»
+ * @param string|null $leve the posted «Modtag», null or empty when the column is not shown (draft)
+ * @param string|null $antaDefault the posted antaDefault<n>, null or empty on every other line
+ * @return array{0: string|null, 1: string|null} [«Antal», «Modtag»] as posted strings
+ */
+function opslagLineQuantities($anta, $leve, $antaDefault) {
+	if ($antaDefault === null || trim($antaDefault) === '') return array($anta, $leve);
+	$modtagFollows = ($leve !== null && trim($leve) !== '' && usdecimal($leve, 2) == usdecimal($antaDefault, 2));
+	if ($anta === null || trim($anta) === '') $anta = $antaDefault;
+	if ($modtagFollows) $leve = $anta;
+	return array($anta, $leve);
 }
 ######################################################################################################################################
 /**
