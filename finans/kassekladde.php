@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- finans/kassekladde.php --- ver 5.1.1 --- 2026-12-17 ---
+// --- finans/kassekladde.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -298,8 +298,10 @@
 // 20261207 CL/MMR SST-1022 accountAutocomplete.js?v= bumped: picking an account in the lookup skips Moms and moves to the field Tab would reach.
 // 20261210 CL/LH The print view does not save a sort (kksort/kkdir) its URL carries, and prints a note "0" in its header (Codex on the PR #1243 merge).
 //                The print header escapes the note with htmlspecialchars() (a LATIN9 € no longer prints as ¤); a rejected amount leaves the balance line off the paper.
+// 20261216 CL/MMR SST-1047 accountAutocomplete.js?v= bumped to 4.1.21: "Opret kreditor" stays in the lookup panel when it shows the recent postings.
 // 20261217 CL/MMR MB-86 (Lawrence) A refused save loads every line's stored amount once, so an untouched 0.005 drawn as 0,01 counts 0.005 in the totals, as the save keeps it.
 //                 The print balance line is left off for a rejected amount only (belobAfvist), not for every amount a refused save draws as typed.
+// 20261221 CL/MMR MB-86 merged origin/master (SST-1047 #1385); only the header and history lines conflicted, both sides kept.
 
 
 require_once __DIR__ . '/kassekladde_includes/journalHistory.php';
@@ -792,7 +794,7 @@ print "<script>
 </script>";
 print "<script LANGUAGE='JavaScript' TYPE='text/javascript' SRC='../javascript/overlib.js'></script>";
 print '<link rel="stylesheet" type="text/css" href="../css/accountAutocomplete.css?v=4.1.7">';
-print '<script src="../javascript/accountAutocomplete.js?v=4.1.20" defer></script>';
+print '<script src="../javascript/accountAutocomplete.js?v=4.1.21" defer></script>';
 // SD-721: "Opret kreditor" in the lookup panel when a kreditor search finds nothing
 include_once("../includes/kreditorFromCvr.php");
 print kreditorCvrClientScript($sprog_id, '1');
