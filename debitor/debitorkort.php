@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-20 ---
+// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -159,6 +159,7 @@
 // 20261220 CL/MMR SST-1209 Gem on a company's first customer card no longer stops with «count(): ... null given».
 //                 Only adding or renaming a status writes the statuses, on the stored ones (debitorkortStatusPairs/SaveStatusName()).
 //                 An ordinary Gem leaves them alone, and a new or renamed status is escaped once, where it is written.
+// 20261221 CL/MMR SST-1209 A new status that cannot be saved because one status has two names on the company's status rows gives a message (debtor.card.status_conflict).
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -556,6 +557,9 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 				$alerttekst = findtekst('344|Kategorien $ny_kategori eksisterer allerede', $sprog_id);
 			} elseif ($savedStatus['result'] === 'missing') {
 				$alerttekst = findtekst('debtor.card.status_not_saved|Statussen er ikke gemt, fordi listen over statusser ikke kunne findes. Åbn kortet igen, og prøv igen.', $sprog_id);
+				print "<BODY onLoad=\"javascript:alert('" . htmlspecialchars(addslashes($alerttekst), ENT_QUOTES) . "')\">";
+			} elseif ($savedStatus['result'] === 'conflict') {
+				$alerttekst = findtekst('debtor.card.status_conflict|Statussen er ikke gemt, fordi en af firmaets statusser er gemt med to forskellige navne. Kontakt support.', $sprog_id);
 				print "<BODY onLoad=\"javascript:alert('" . htmlspecialchars(addslashes($alerttekst), ENT_QUOTES) . "')\">";
 			}
 		}

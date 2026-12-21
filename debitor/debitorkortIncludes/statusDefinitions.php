@@ -26,6 +26,7 @@
 //                 grupper art 'DebInfo' keeps the status ids in box3 and their names in box4, tab-separated and in the same order.
 //                 Without that row nothing is created or written, and only the row that was read is updated (Codex round 3).
 // 20261221 CL/MMR SST-1209 Review (PR #1561): every DebInfo row is locked and written, as the old code wrote them all, so the card and the status filters show the same statuses whichever row they read.
+//                 The statuses of every row are read and merged first, so no row's status is lost (Codex round 5); an id with two different names writes nothing.
 
 if (!function_exists('debitorkortStatusPairs')) {
 	/**
@@ -57,9 +58,10 @@ if (!function_exists('debitorkortSaveStatusName')) {
 	 * Adds a customer status, or renames one, on the statuses as they are stored when the card is saved.
 	 *
 	 * The company's DebInfo rows (made when a customer card is opened) are locked FOR UPDATE inside their own
-	 * transaction, so two cards adding at the same time queue on them and get different ids. The statuses are read
-	 * from the lowest-id row and written to every DebInfo row: two cards opened at once in a new company can each make
-	 * a row, and the card and the status filters read whichever row comes first. When there is no row nothing is
+	 * transaction, so two cards adding at the same time queue on them and get different ids. The statuses of every
+	 * row are merged (in id order) and written to every DebInfo row: two cards opened at once in a new company can
+	 * each make a row, and the card and the status filters read whichever row comes first. A status id that has two
+	 * different names on two rows is not guessed at: nothing is written. When there is no row nothing is
 	 * created or written here: the card asks the user to open it again, and opening it makes the row. An ordinary
 	 * save never calls this, so a card opened before another card changed the statuses leaves them alone. The names
 	 * are escaped once, where they are written.
@@ -70,8 +72,9 @@ if (!function_exists('debitorkortSaveStatusName')) {
 	 * @param string $name The new status's name, or the new name of the renamed status
 	 * @param mixed $renameId The id of the status to rename; NULL or '' adds a status
 	 * @return array{result: string, id: string|null} result 'added' or 'renamed' with the status id; 'duplicate'
-	 *         (an added name exists), 'unknown' (the status to rename does not exist), 'missing' (no DebInfo row) or
-	 *         'empty' (no name), each with id NULL
+	 *         (an added name exists), 'unknown' (the status to rename does not exist), 'missing' (no DebInfo row),
+	 *         'conflict' (one status id has two different names on two DebInfo rows) or 'empty' (no name), each with
+	 *         id NULL
 	 */
 	function debitorkortSaveStatusName(string $name, $renameId): array
 	{
@@ -81,12 +84,24 @@ if (!function_exists('debitorkortSaveStatusName')) {
 		}
 		$rename = ($renameId === null || trim((string) $renameId) === '') ? null : trim((string) $renameId);
 		transaktion('begin');
-		$row = db_fetch_array(db_select("select box3, box4 from grupper where art = 'DebInfo' order by id for update", __FILE__ . " linje " . __LINE__));
-		if (!$row) {
+		$q = db_select("select box3, box4 from grupper where art = 'DebInfo' order by id for update", __FILE__ . " linje " . __LINE__);
+		$rows = 0;
+		$pairs = array();
+		while ($row = db_fetch_array($q)) {
+			$rows++;
+			foreach (debitorkortStatusPairs($row['box3'], $row['box4']) as $id => $rowName) {
+				if (!array_key_exists($id, $pairs) || $pairs[$id] === '') {
+					$pairs[$id] = $rowName;
+				} elseif ($rowName !== '' && $rowName !== $pairs[$id]) {
+					transaktion('rollback');
+					return array('result' => 'conflict', 'id' => null);
+				}
+			}
+		}
+		if (!$rows) {
 			transaktion('rollback');
 			return array('result' => 'missing', 'id' => null);
 		}
-		$pairs = debitorkortStatusPairs($row['box3'], $row['box4']);
 		if ($rename !== null) {
 			if (!array_key_exists($rename, $pairs)) {
 				transaktion('rollback');

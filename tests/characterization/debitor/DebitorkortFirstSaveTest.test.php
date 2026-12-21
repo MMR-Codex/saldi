@@ -21,6 +21,7 @@
 //                 Codex round 2: both save orders, an old form after another writer's status, exact id/name pairs.
 //                 Codex round 3: no status is saved when the status row has gone; two adds waiting on the row get one id each.
 // 20261221 CL/MMR SST-1209 Review (PR #1561): with two DebInfo rows an added status is written to both.
+//                 Codex round 5: rows that differ are merged, in both row orders; a status only on the higher row can be renamed; an id with two names writes nothing and says so.
 //                 The two cards adding at the same time are two users saving two existing customers, so only the row lock makes one wait for the other (a new customer's save already waits on the customer-number lock, and one session's requests on the session file).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
@@ -137,6 +138,77 @@ final class DebitorkortFirstSaveTest extends CharacterizationTestCase
 	private static function customerStatus(string $name): string
 	{
 		return (string) self::one("SELECT status FROM adresser WHERE firmanavn = $1 AND art = 'D'", array($name))['status'];
+	}
+
+	/**
+	 * Replaces the DebInfo rows with these, made in this order (so with rising ids).
+	 *
+	 * @param list<array{0: string, 1: string}> $rows box3, box4 per row
+	 */
+	private static function withStatusRows(array $rows): void
+	{
+		self::rows("DELETE FROM grupper WHERE art = 'DebInfo'");
+		foreach ($rows as [$ids, $names]) {
+			self::rows("INSERT INTO grupper (beskrivelse, art, box3, box4) VALUES ('Div DebitorInfo', 'DebInfo', $1, $2)", array($ids, $names));
+		}
+	}
+
+	/** @return list<array{box3: ?string, box4: ?string}> every DebInfo row, in id order */
+	private static function statusRows(): array
+	{
+		return self::rows("SELECT box3, box4 FROM grupper WHERE art = 'DebInfo' ORDER BY id");
+	}
+
+	/**
+	 * The statuses a newly opened card offers, id => name, from its hidden status fields.
+	 *
+	 * @return array<string, string>
+	 */
+	private function cardStatuses(): array
+	{
+		$fields = $this->openEmptyCard();
+		$statuses = array();
+		for ($x = 0; isset($fields["status_id[$x]"]); $x++) {
+			if ($fields["status_id[$x]"] !== '') {
+				$statuses[$fields["status_id[$x]"]] = $fields["status_beskrivelse[$x]"] ?? '';
+			}
+		}
+		return $statuses;
+	}
+
+	/** An existing customer with this status; deleted in tearDown. @return string its firmanavn */
+	private function customerWithStatus(string $status): string
+	{
+		$name = 'Eksisterende SST ' . bin2hex(random_bytes(3));
+		$this->names[] = $name;
+		$id = self::$fx->debtor(array('firmanavn' => $name))['id'];
+		self::rows('UPDATE adresser SET status = $1 WHERE id = $2', array($status, $id));
+		return $name;
+	}
+
+	/**
+	 * Adds VIP on a company whose DebInfo rows are $rows and an existing customer has status 1; every row then holds
+	 * $box3/$box4, the new customer gets $newId and the existing customer keeps 1 with its name.
+	 *
+	 * @param list<array{0: string, 1: string}> $rows
+	 */
+	private function assertAddKeepsEveryRowsStatuses(array $rows, string $box3, string $box4, string $newId): void
+	{
+		self::withStatusRows($rows);
+		$existing = $this->customerWithStatus('1');
+
+		$saved = $this->createCustomer('Flettet status SST', null, array('ny_status' => 'VIP'));
+
+		$this->assertSame(array(), preg_grep('/Statussen/', $saved['alerts']), 'no status message');
+		$expected = array_fill(0, count($rows), array('box3' => $box3, 'box4' => $box4));
+		$this->assertSame($expected, self::statusRows(), 'every row holds the statuses of all rows and the new one');
+		$this->assertSame($newId, self::customerStatus($saved['name']), 'the new customer gets the next free id');
+		$this->assertSame('1', self::customerStatus($existing), 'the existing customer keeps its status id');
+		$this->assertSame(
+			array_combine(explode("\t", $box3), explode("\t", $box4)),
+			$this->cardStatuses(),
+			'a card opened afterwards offers them all'
+		);
 	}
 
 	private static function withStatuses(string $ids, string $names): void
@@ -280,6 +352,57 @@ final class DebitorkortFirstSaveTest extends CharacterizationTestCase
 			'the next status gets the next id on both rows'
 		);
 		$this->assertSame('2', self::customerStatus($next['name']));
+	}
+
+	public function test_an_added_status_keeps_the_statuses_of_a_lower_row(): void
+	{
+		$this->assertAddKeepsEveryRowsStatuses(array(array('1', 'Aktiv'), array('', '')), "1\t2", "Aktiv\tVIP", '2');
+	}
+
+	public function test_an_added_status_keeps_the_statuses_of_a_higher_row(): void
+	{
+		$this->assertAddKeepsEveryRowsStatuses(array(array('', ''), array('1', 'Aktiv')), "1\t2", "Aktiv\tVIP", '2');
+	}
+
+	public function test_an_added_status_keeps_the_statuses_of_both_rows(): void
+	{
+		$this->assertAddKeepsEveryRowsStatuses(array(array('1', 'Aktiv'), array("1\t2", "Aktiv\tPassiv")), "1\t2\t3", "Aktiv\tPassiv\tVIP", '3');
+	}
+
+	public function test_a_status_only_on_the_higher_row_can_be_renamed(): void
+	{
+		self::withStatusRows(array(array('', ''), array("1\t2", "Aktiv\tPassiv")));
+
+		$saved = $this->createCustomer('Omdøbt højere række SST', null, array('rename_status' => '2', 'ny_status' => "Pas'siv"));
+
+		$this->assertSame(array(), preg_grep('/Statussen/', $saved['alerts']), 'no status message');
+		$this->assertSame(
+			array(array('box3' => "1\t2", 'box4' => "Aktiv\tPas'siv"), array('box3' => "1\t2", 'box4' => "Aktiv\tPas'siv")),
+			self::statusRows()
+		);
+	}
+
+	public function test_a_status_with_two_names_on_two_rows_is_not_guessed(): void
+	{
+		$rows = array(array('1', 'Andet'), array('1', 'Aktiv'));
+		self::withStatusRows($rows);
+		$existing = $this->customerWithStatus('1');
+
+		$saved = $this->createCustomer('Navnekonflikt SST', null, array('ny_status' => 'VIP'));
+
+		$this->assertSame(
+			array(array('box3' => '1', 'box4' => 'Andet'), array('box3' => '1', 'box4' => 'Aktiv')),
+			self::statusRows(),
+			'both rows are left as they were'
+		);
+		$this->assertContains('Statussen er ikke gemt, fordi en af firmaets statusser er gemt med to forskellige navne. Kontakt support.', $saved['alerts'], 'the user is told');
+		$this->assertContains(self::customerStatus($saved['name']), array('', '0'), 'the new customer gets no status');
+		$this->assertSame('1', self::customerStatus($existing), 'the existing customer keeps its status');
+
+		$renamed = $this->createCustomer('Navnekonflikt omdøb SST', null, array('rename_status' => '1', 'ny_status' => 'Ny'));
+
+		$this->assertContains('Statussen er ikke gemt, fordi en af firmaets statusser er gemt med to forskellige navne. Kontakt support.', $renamed['alerts'], 'a rename is refused too');
+		$this->assertSame(array(array('box3' => '1', 'box4' => 'Andet'), array('box3' => '1', 'box4' => 'Aktiv')), self::statusRows());
 	}
 
 	public function test_two_cards_adding_a_status_at_the_same_time_get_one_each(): void
