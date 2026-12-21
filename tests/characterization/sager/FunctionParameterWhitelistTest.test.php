@@ -5,6 +5,7 @@
 //                 An unknown kassekladde value with «sort» stops the page before the staged line is touched (Codex round 3).
 // 20261125 CL/MMR MB-158 Every allowed view must be a function the page really declares; «kontrolskema» is only in a comment (Codex round 15).
 //                 The history now sits in the file header directly below the opening tag (CodeRabbit).
+// 20261220 CL/MMR SST-1077 ret_kunde is no longer a sager.php view: the old address redirects to the customer card before the views are checked.
 
 declare(strict_types=1);
 
@@ -43,7 +44,7 @@ final class FunctionParameterWhitelistTest extends TestCase
     private const ROOT = __DIR__ . '/../../..';
 
     private const SAGER_ROUTES = [
-        'sager' => ['sagsliste', 'opret_sag', 'ret_kunde', 'vis_sag', 'ret_opgave', 'ret_sag', 'kopi_ordre', 'sag_kontakt', 'akkordliste', 'ny_kunde'],
+        'sager' => ['sagsliste', 'opret_sag', 'vis_sag', 'ret_opgave', 'ret_sag', 'kopi_ordre', 'sag_kontakt', 'akkordliste', 'ny_kunde'],
         'kontrolskemaer' => ['kontrolskemaliste', 'vis_skema', 'vis_arbejdsseddel', 'vis_kontrolskema'],
     ];
 
