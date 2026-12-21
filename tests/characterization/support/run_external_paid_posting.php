@@ -29,6 +29,7 @@
 // 20261217 CL/MMR SST-1091 Created.
 // 20261218 CL/MMR SST-1091 Owns temp/<db>/ (refuses an existing one); one log read-only, and a read-only folder.
 // 20261220 CL/MMR SST-1091 A folder in the log's place ("log-folders", and for root instead of a read-only file).
+// 20261221 CDX/NTR SST-1091 Check the permissions of logs created under a permissive umask.
 
 if ($argc < 5) {
     fwrite(STDERR, "usage: php run_external_paid_posting.php <ordre_id> <tenant_db> <rest|remoteBooking> <present|readonly|hmlog-readonly|bfweb-readonly|dir-readonly|log-folders>\n");
@@ -107,6 +108,7 @@ $hadStrayTemp = is_dir($strayTemp);
 chdir($workDir);
 
 $out = ['cwd' => $cwdMode, 'temp' => $tempMode];
+$previousUmask = umask(0000);
 transaktion('begin');
 $out['levering'] = levering($ordreId, 'on', '', true);
 $out['bogfor'] = bogfor($ordreId, 'on', false, true);
@@ -115,13 +117,17 @@ if ((int)$row['status'] === 3) {
     $out['bogfor_nu'] = bogfor_nu($ordreId, 'webservice');
 }
 transaktion('commit');
+umask($previousUmask);
 
 $row = db_fetch_array(db_select("select status from ordrer where id='$ordreId'", __FILE__ . " linje " . __LINE__));
 $out['status'] = (int)$row['status'];
 $row = db_fetch_array(db_select("select count(*) as n from transaktioner where ordre_id='$ordreId'", __FILE__ . " linje " . __LINE__));
 $out['ledgerRows'] = (int)$row['n'];
 foreach (['hmlog' => 'hmlog.log', 'bfweb' => 'bfweb.log'] as $key => $logName) {
-    $content = is_file("$tempDir/$logName") ? (string)file_get_contents("$tempDir/$logName") : '';
+    $logPath = "$tempDir/$logName";
+    $isFile = is_file($logPath);
+    $content = $isFile ? (string)file_get_contents($logPath) : '';
+    $out[$key . 'Mode'] = $isFile ? fileperms($logPath) & 0777 : null;
     $seeded = isset($logModes[$tempMode][$logName]);
     if ($seeded && $logModes[$tempMode][$logName] === 'folder') {
         // Nothing can be appended to a folder; it must still be an empty folder afterwards.

@@ -98,6 +98,7 @@ opened file with the path, and truncate only when they match. Failed truncation
 closes the stream and reports failure. Special-file targets, including symlinks
 to FIFOs, are refused before opening.
 
-Other legacy temporary-file writers still need to be migrated to these helpers
-when changed; a setgid directory supplies group inheritance, but each writer's
-creation mask still determines group write access.
+Migrate legacy temporary-file writers to these helpers when changing them. A
+setgid directory supplies group inheritance, and each writer's creation mask
+still determines group write access. See the [runtime log file convention](ai/convention_runtime_log_files.md)
+when adding a log or fixing a log path or open failure.

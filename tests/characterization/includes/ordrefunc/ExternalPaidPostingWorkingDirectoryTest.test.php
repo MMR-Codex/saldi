@@ -12,6 +12,7 @@
 //                 The runner leaves a temp/<db>/ it did not create alone.
 // 20261220 CL/MMR SST-1091 A folder in the logs' place, which also stops root (CI runs PHPUnit as root).
 //                 Root may write a read-only file, so the runner then uses a folder instead.
+// 20261221 CDX/NTR SST-1091 Assert that new posting logs exclude access for other users.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -55,6 +56,8 @@ final class ExternalPaidPostingWorkingDirectoryTest extends CharacterizationTest
         self::assertPosted($out, $orderId);
         self::assertTrue($out['hmlog'], 'hmlog.log is written in temp/<db>/ at the root');
         self::assertTrue($out['bfweb'], 'bfweb.log is written in temp/<db>/ at the root');
+        self::assertSame(0, $out['hmlogMode'] & 0007, 'hmlog.log excludes other users');
+        self::assertSame(0, $out['bfwebMode'] & 0007, 'bfweb.log excludes other users');
         self::assertFalse($out['strayTemp'], 'no temp/ folder appears beside the endpoint');
     }
 
