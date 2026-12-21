@@ -9,27 +9,35 @@ use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../../../includes/std_func.php'; // ifset(), which the lifted createNewOrder() calls
 
-// 20261221 CL/MMR SST-1217 Pins that Bestil (lager/orderapi.php) puts the item on the creditor order whatever
-//                  position its supplier line has.
+// 20261221 CL/MMR SST-1217 Pins that Bestil (lager/orderapi.php) puts the item on the creditor order whatever position its supplier line has.
+
+// Bestil in the purchase proposal (lager/lister/indkøb.php) and on the product card (lager/varekort.php) post to
+// lager/orderapi.php. It chose the supplier and the price from the item's first supplier line (ORDER BY posnr), but
+// read the item's data for the order line from the line on position 1 only. An item whose only supplier line had
+// position 2 or none (vare_lev.posnr NULL) got a new order header without any line and HTTP 200, so both pages said
+// the order was made. Both callers read only the HTTP status, so a refused order must answer with an error status.
 //
-//                  Bestil in the purchase proposal (lager/lister/indkøb.php) and on the product card
-//                  (lager/varekort.php) post to lager/orderapi.php. It chose the supplier and the price
-//                  from the item's first supplier line (ORDER BY posnr), but read the item's data for the
-//                  order line from the line on position 1 only. An item whose only supplier line had
-//                  position 2 or none (vare_lev.posnr NULL) got a new order header without any line and
-//                  HTTP 200, so both pages said the order was made.
-//
-//                  lager/orderapi.php is an endpoint that opens a session and runs genbestil() on include,
-//                  so its functions are lifted out of the source and run against stub database functions
-//                  in this file's own namespace (as OrderApiSupplierPriceDecimalsTest does). The stubs keep
-//                  a small vare_lev table and answer the item query by the condition it carries: the line on
-//                  position 1, or the line with the given id. The supplier query sorts like Postgres does,
-//                  with a line without position last.
+// lager/orderapi.php is an endpoint that opens a session and runs genbestil() on include, so its functions are lifted
+// out of the source and run against stub database functions in this file's own namespace (as
+// OrderApiSupplierPriceDecimalsTest does). The stubs keep a small vare_lev table and answer the item query by the
+// condition it carries: the line on position 1, or the line with the given id. The supplier query sorts like Postgres
+// does, with a line without position last. http_response_code() is stubbed here too, so the status the lifted code
+// sets can be read (the CLI has no response).
 
 /** @var array<string, mixed> What the stubbed database answers with. */
 $GLOBALS['sst1217Db'] = [];
 /** @var array<int, string> Every INSERT/UPDATE the lifted code sent. */
 $GLOBALS['sst1217Writes'] = [];
+/** @var int|null The HTTP status the lifted code set, or null when it set none (200). */
+$GLOBALS['sst1217Status'] = null;
+
+function http_response_code($code = 0)
+{
+    if ($code) {
+        $GLOBALS['sst1217Status'] = (int)$code;
+    }
+    return $GLOBALS['sst1217Status'] ?? 200;
+}
 
 /**
  * The item's supplier lines in the order `SELECT * FROM vare_lev WHERE vare_id = … ORDER BY posnr` gives on Postgres.
@@ -163,13 +171,14 @@ final class OrderApiSupplierLineTest extends TestCase
      * @param array<int, array<string, string|null>> $lines The item's supplier lines.
      * @param array<string, mixed>                   $extra More answers for the stubbed database.
      * @return array{headers: array<int, string>, lines: array<int, array{ordre_id: string, lev_varenr: string, antal: string}>,
-     *               sum: string|null, printed: string}
+     *               sum: string|null, printed: string, status: int}
      */
     private function bestil(array $lines, array $extra = []): array
     {
         self::lift();
         $GLOBALS['sst1217Db'] = ['vare_lev' => $lines] + $extra;
         $GLOBALS['sst1217Writes'] = [];
+        $GLOBALS['sst1217Status'] = null;
         $GLOBALS['brugernavn'] = 'test';
         $GLOBALS['regnaar'] = 1;
         $GLOBALS['sprog_id'] = 1;
@@ -198,7 +207,8 @@ final class OrderApiSupplierLineTest extends TestCase
                 $sum = $m[1];
             }
         }
-        return ['headers' => $headers, 'lines' => $orderLines, 'sum' => $sum, 'printed' => $printed];
+        return ['headers' => $headers, 'lines' => $orderLines, 'sum' => $sum, 'printed' => $printed,
+                'status' => $GLOBALS['sst1217Status'] ?? 200];
     }
 
     /** @return array<string, array{0: string|null}> The position of the item's only supplier line. */
@@ -221,6 +231,7 @@ final class OrderApiSupplierLineTest extends TestCase
         self::assertSame(['ordre_id' => '501', 'lev_varenr' => 'L-A', 'antal' => '3'], $got['lines'][0]);
         self::assertSame(30.0, (float)$got['sum'], 'the order sum is not price x quantity');
         self::assertSame('', $got['printed']);
+        self::assertSame(200, $got['status']);
     }
 
     /** With no line on position 1, the first line by position decides both the supplier and the supplier's item number. */
@@ -260,6 +271,7 @@ final class OrderApiSupplierLineTest extends TestCase
         self::assertSame([], $got['headers'], 'an order without lines was opened');
         self::assertSame([], $got['lines']);
         self::assertNull($got['sum']);
+        self::assertSame(422, $got['status'], 'the callers would show the order as made');
     }
 
     /** The serial number check runs for a supplier line on position 2 too, and stops before an order is opened. */
@@ -269,5 +281,30 @@ final class OrderApiSupplierLineTest extends TestCase
         self::assertStringContainsString('registrerede serienr', $got['printed']);
         self::assertSame([], $got['headers'], 'an order was opened although the quantity was refused');
         self::assertSame([], $got['lines']);
+        self::assertSame(422, $got['status'], 'the callers would show the order as made');
+    }
+
+    /** As many pieces as registered serial numbers is still ordered, on any position. */
+    public function testASerialNumberItemWithinTheRegisteredCountIsOrdered(): void
+    {
+        $got = $this->bestil([self::line('91', '2', '7', 'L-A')], ['serienr' => 'on', 'serials' => '3']);
+        self::assertSame('', $got['printed']);
+        self::assertSame(['7'], $got['headers']);
+        self::assertCount(1, $got['lines']);
+        self::assertSame(200, $got['status']);
+    }
+
+    /**
+     * The endpoint is called with fetch() and judged by its status, so online.php must not print the page head first:
+     * with output_buffering off, the status could then no longer be sent.
+     */
+    public function testTheEndpointPrintsNoPageHeadBeforeItsStatus(): void
+    {
+        $src = (string)file_get_contents(self::ORDERAPI);
+        $online = strpos($src, 'include("../includes/online.php")');
+        self::assertNotFalse($online, 'lager/orderapi.php no longer includes online.php');
+        $top = substr($src, 0, $online);
+        self::assertMatchesRegularExpression('/^\$header = \'nix\';/m', $top, 'online.php would print the HTML head');
+        self::assertMatchesRegularExpression('/^\$bg = \'nix\';/m', $top, 'online.php would print the <body> tag');
     }
 }
