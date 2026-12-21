@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-20 ---
+// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -148,6 +148,13 @@
 // 20261116 CL/ASR Annuller on the Salgspris, Kostpris and Beskrivelse questions only puts the old value back (Kostpris also saved the card, before the answer with Saldi's message box), and the submit an Enter in the field or Gem's accesskey starts waits for the answer, also while Saldi's question is open.
 // 20261116 CL/ASR OK on the Salgspris, Kostpris and Beskrivelse questions clicks Gem only when it is on the card, so a user who may only read items gets no script error.
 // 20261207 CL/LH A variant's stock per warehouse is read from the rows lagerreguler() books (stock_rows_condition()), so a Gem that changes nothing books no stock out of a row saved with warehouse 0 or NULL (review #1199, Loe4g).
+// 20261207 CL/MMR SST-1074 Delete on the item card works in every language.
+//                 The check compared the button's value with the Danish text 'Slet', but the button shows the translated text, so an English or Norwegian user's delete was silently skipped.
+//                 It now reacts to the button being posted, whatever its label.
+// 20261208 CL/MMR SST-1074 (Codex r1) The delete checks again that nothing uses the item (the rules the card uses to show Delete), so an out-of-date open card cannot delete an item that has since got an order line, a supplier or a stykliste.
+//                 The id lookup in the delete block now uses ifset().
+// 20261208 CL/MMR SST-1074 (Codex r2) One rule, itemMayBeDeleted(), now decides both whether the card shows Delete and whether the delete runs.
+//                 Any stykliste row that refers to the item counts, whatever its samlevare/delvare flags say (SST-1087 treats unflagged parts as parts too), so a delete never leaves a stykliste pointing at a removed item.
 // 20261220 CL/MMR SST-1205 A stock field left empty or holding text keeps that warehouse's current stock when the card is saved.
 //                 It stopped the card with «Unsupported operand types» on PHP 8.
 //                 The total and the stock-change question count it with its current stock, and OK books nothing for it.
@@ -345,8 +352,18 @@ $deleteItem = if_isset($_POST, NULL, 'deleteItem');
 $saveItem = if_isset($_POST, NULL, 'saveItem');
 $submit = if_isset($_POST, NULL, 'submit');
 
-if ($deleteItem == 'Slet') {
-    $id = (int) if_isset($_POST, NULL, 'id');
+# SST-1074 the button's value is its translated label (Slet/Delete/Slett), so react to the button being posted.
+# The card offers Delete only for an item nothing refers to, but an open card can be out of date, so check again here.
+if ($deleteItem !== NULL) {
+    $id = (int) ifset($_POST, 'id');
+    if (!itemMayBeDeleted($id)) {
+        $r = db_fetch_array(db_select("select varenr from varer where id = $id", __FILE__ . " linje " . __LINE__));
+        $txt = sprintf(findtekst('6414|%s kan ikke slettes', $sprog_id), $r['varenr']);
+        $jsFlags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP;
+        print "<script>alert(" . json_encode($txt, $jsFlags) . ");";
+        print "location.href = " . json_encode("varekort.php?{$productNavigationQuery}id=$id", $jsFlags) . ";</script>";
+        exit;
+    }
     db_modify("delete from varer where id = $id", __FILE__ . " linje " . __LINE__);
     db_modify("delete from shop_varer where saldi_id = $id", __FILE__ . " linje " . __LINE__);
     db_modify("delete from vare_lev where vare_id = '$id'", __FILE__ . " linje " . __LINE__);
@@ -2246,8 +2263,8 @@ if ($varenr && $samlevare == 'on') {
 }
 if ($id && !$noEdit) {
     $txt1099 = findtekst('1099|Slet', $sprog_id); //Slet
-    $q = db_select("select distinct(id) from ordrelinjer where vare_id = $id", __FILE__ . " linje " . __LINE__);
-    if (!db_fetch_array($q) && $lev_ant < 1 && $ant_be_af < 1 && $ant_indg_i < 1) {
+    # SST-1074 the same rule the delete checks again on the server
+    if (itemMayBeDeleted($id)) {
         print "<td align=center><input style='width:150px;' class='button red medium' type=submit ";
         print "value=\"$txt1099\" name=\"deleteItem\" OnClick=\"return confirm('Slet varenr $varenr ?')\"></td>";
     }
@@ -2375,6 +2392,37 @@ function kategorier($x, $id, $kat_niveau, $kategori_antal, $kat_id, $kategori, $
     print "</tr>\n";
     print "<input type=\"hidden\" name=\"kat_id[$x]\" value=\"$kat_id\">\n";
 } # endfunc kategorier
+
+/**
+ * Whether the item card may delete an item. The card shows Delete only when this is true, and the delete checks it
+ * again, because an open card can be out of date. An item that no longer exists may be "deleted" (nothing is left).
+ *
+ * @param int $id varer.id
+ * @return bool True when no order line uses the item, it has no supplier rows (an assembled item's supplier rows do
+ *              not count, as before) and no stykliste row refers to it in either direction, whatever its
+ *              samlevare/delvare flags say (a row pointing at the item itself included, so nothing is left behind).
+ */
+function itemMayBeDeleted($id)
+{
+    $id = (int) $id;
+    $item = db_fetch_array(db_select("select samlevare from varer where id = $id", __FILE__ . " linje " . __LINE__));
+    if (!$item) {
+        return true;
+    }
+    $qtxt = array(
+        "select id from ordrelinjer where vare_id = $id limit 1",
+        "select id from styklister where vare_id = $id or indgaar_i = $id limit 1",
+    );
+    if ($item['samlevare'] != 'on') {
+        $qtxt[] = "select id from vare_lev where vare_id = $id limit 1";
+    }
+    foreach ($qtxt as $q) {
+        if (db_fetch_array(db_select($q, __FILE__ . " linje " . __LINE__))) {
+            return false;
+        }
+    }
+    return true;
+}
 
 function samletjek($id)
 {
