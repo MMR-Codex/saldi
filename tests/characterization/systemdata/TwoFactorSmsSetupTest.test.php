@@ -110,6 +110,29 @@ final class TwoFactorSmsSetupTest extends CharacterizationTestCase
 		$this->assertSame('sms869@example.invalid', $row['email'], 'the e-mail the code goes to is kept');
 	}
 
+	public function testPersonalSettingsDoNotLeaveTwoFactorWithNowhereToSendTheCode(): void
+	{
+		// E-mail removed and the phone number made too short: login could send the code nowhere, so nothing is saved
+		// and the next login still gets its code by e-mail.
+		$user = $this->createUser(self::PHONE, 'short869@example.invalid');
+		$jar = $this->login($user['name']);
+		self::rows('UPDATE brugere SET twofactor = $1 WHERE id = $2', ['t', $user['id']]);
+
+		$page = self::http('GET', '/systemdata/personalSettings.php?tab=profile', [], $jar);
+		$save = self::http('POST', '/systemdata/personalSettings.php?tab=profile', [
+			'csrf_token' => $this->csrf($page['body']), 'tab' => 'profile', 'email' => '', 'tlf' => '1234',
+			'confirm_kode' => self::$password,
+		], $jar);
+
+		$this->assertSame(302, $save['status']);
+		$row = self::one('SELECT email, tlf, twofactor FROM brugere WHERE id = $1', [$user['id']]);
+		$this->assertSame(['short869@example.invalid', self::PHONE, 't'], [$row['email'], $row['tlf'], $row['twofactor']], 'contact details kept, two-factor on');
+		$this->assertStringContainsString('tfa=missing', $save['location'], 'the page says a way to send the code is needed');
+
+		$login = self::http('POST', '/index/login.php', ['regnskab' => self::$account, 'brugernavn' => $user['name'], 'password' => self::$password], $this->newJar());
+		$this->assertStringContainsString('name="tfa_method" value="email"', $login['body'], 'the next login sends its code by e-mail');
+	}
+
 	public function testPersonalSettingsStillSwitchOnTwoFactorByEmail(): void
 	{
 		$user = $this->createUser(self::PHONE, 'mail869@example.invalid');
@@ -162,11 +185,17 @@ final class TwoFactorSmsSetupTest extends CharacterizationTestCase
 		return ['id' => $id, 'name' => $name, 'role' => $roleId];
 	}
 
-	/** @return string Cookie jar of a logged-in session. */
-	private function login(string $user): string
+	private function newJar(): string
 	{
 		$jar = tempnam(sys_get_temp_dir(), 'sms-jar-');
 		self::$jars[] = $jar;
+		return $jar;
+	}
+
+	/** @return string Cookie jar of a logged-in session. */
+	private function login(string $user): string
+	{
+		$jar = $this->newJar();
 		self::http('POST', '/index/login.php', ['regnskab' => self::$account, 'brugernavn' => $user, 'password' => self::$password], $jar);
 		$main = self::http('GET', '/index/main.php', [], $jar);
 		$this->assertStringNotContainsString('URL=../index/logud.php', $main['body'], 'the user is logged in');
