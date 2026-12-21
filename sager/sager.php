@@ -60,7 +60,7 @@
 // 20261218 CL/MMR SST-982 ret_sag(): «Opdatér» writes the case's Ansvarlig on its wage slips with one statement, and only on slips where it differs, instead of updating every slip once per slip.
 //                 The case, customer and contact ids and the contact position are read as integers before they reach the queries.
 //                 On MySQL the comparison is binary, so a correction of letter case or accents also reaches the slips.
-// 20261207 CL/MMR SST-1043 The case list and the copy-quote case list are paged in the database, so every page can be reached and the counter shows the real number of cases.
+// 20261221 CL/MMR SST-1043 The case list and the copy-quote case list are paged in the database, so every page can be reached and the counter shows the real number of cases.
 //                 «Vælg antal viste linjer» now sets the number of cases per page (default 50), and the sort order is checked against the sortable columns.
 //                 The advanced-search values are escaped before they go into the query.
 //                 The copy-quote list keeps the quote, case, customer account and status filter in its links and in the page-size form.
