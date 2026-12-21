@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-19 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -216,6 +216,9 @@
 //                 A VAT code without a VAT account stops the invoice through batchSalgStopInvoice() with the code's name instead of a PHP error.
 //                 The order id and fiscal year are cast, and the edited loop has braces on its one-line bodies (Codex).
 //                 The VAT account of a taxable line must be a whole account number in the year's chart, or the invoice stops (Codex).
+// 20261221 CL/MMR SST-1161 batch_salg(): a VAT-free line gets 0 % and is not stopped by the VAT account it never posts on (Codex).
+//                 It keeps the VAT account of the taxable lines on its sales account, which bogfor_nu() needs to add them together.
+//                 A line at rate 0 that momsupdat() gives the order's rate has its VAT account checked too (Codex).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -2132,7 +2135,9 @@ function batch_salg($id)
 		$row = db_fetch_array($q);
 		$ordre_linje_id = $row['id'];
 		$omvbet = ($row['omvbet'] && $art != 'PO'); # 20261119 a reverse-charge line on an invoice carries no VAT
-		$lineVatFree = ($row['momsfri'] == 'on'); # SST-1161 a VAT-free line takes no department VAT
+		$lineVatFree = ($row['momsfri'] == 'on'); # SST-1161 a VAT-free line carries no VAT, so its VAT account is never posted on
+		# SST-1161 momsupdat() gives an item line at rate 0 the order's rate, unless it is VAT-free, a reverse-charge line or the main line of a set.
+		$lineKeepsZeroRate = ($lineVatFree || $row['omvbet'] || ($row['samlevare'] == 'on' && $row['saet']));
 		$pris = $row['pris'] - ($row['pris'] * $row['rabat'] / 100);
 		if ($row['procent'] || $row['procent'] == '0') {
 			$pris *= $row['procent'] / 100; #20150817
@@ -2208,7 +2213,7 @@ function batch_salg($id)
 			$qtxt = "select moms from kontoplan where kontonr = '$bf_kto' and regnskabsaar = '$regnaar'";
 			$r2 = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 			$tmp = (int) substr($r2['moms'], 1);
-			if ($departmentVatCode && !$lineVatFree) {
+			if ($departmentVatCode) {
 				# Only a department VAT group with a VAT account is used, as opret_ordrelinje() takes the account from it. A blank
 				# or zero account leaves the line on its sales account's own VAT code; any other value is checked below.
 				$qtxt = "select box1 from grupper where art = 'SM' and kodenr = '$departmentVatCode' and fiscal_year = '" . (int) $regnaar . "'";
@@ -2229,14 +2234,23 @@ function batch_salg($id)
 				if ($omvbet) {
 					$varemomssats = 0;
 				}
-				# SST-1161 A taxable line's VAT is posted on this account: it must be a whole account number in the year's chart.
-				if ($varemomssats && !$vatAccount) {
-					if (preg_match('/^\+?0*$/', $vatAccountText)) {
-						return batchSalgStopInvoice("Momskode S$tmp mangler kontonummer for salgsmoms");
-					}
+				# SST-1161 A VAT-free line gets rate 0, as on the order page. It keeps the VAT account a taxable line on the same sales
+				# account gets: bogfor_nu() adds the lines of one sales account together only when their VAT accounts match.
+				if ($lineVatFree) {
+					$varemomssats = 0;
+				}
+				# SST-1161 The VAT of a taxable line is posted on this account: it must be a whole account number in the year's chart.
+				# A line at rate 0 is taxable too when momsupdat() gives it the order's rate later; with no account there, the posting
+				# takes the sales account's own VAT account as before.
+				$postedVatRate = ($varemomssats || $lineKeepsZeroRate) ? $varemomssats : (float) $momssats;
+				$vatAccountBlank = (bool) preg_match('/^\+?0*$/', $vatAccountText);
+				if ($varemomssats && $vatAccountBlank) {
+					return batchSalgStopInvoice("Momskode S$tmp mangler kontonummer for salgsmoms");
+				}
+				if ($postedVatRate && !$vatAccountBlank && !$vatAccount) {
 					return batchSalgStopInvoice("Momskode S$tmp har et ugyldigt kontonummer for salgsmoms");
 				}
-				if ($varemomssats) {
+				if ($postedVatRate && $vatAccount) {
 					$qtxt = "select id from kontoplan where kontonr = '$vatAccount' and regnskabsaar = '" . (int) $regnaar . "'";
 					if (!db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 						return batchSalgStopInvoice("Momskode S$tmp: kontonummer $vatAccount for salgsmoms findes ikke i kontoplanen for regnskabsaar " . (int) $regnaar);
