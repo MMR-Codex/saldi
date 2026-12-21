@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- systemdata/personalSettings.php --- ver 5.1.1 --- 2026.11.14 ---
+// ---- systemdata/personalSettings.php --- ver 5.1.1 --- 2026.12.21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -55,6 +55,8 @@
 // 20261114 ASR css/saldi-theme.css linked before the kit, so css/personalSettings.css's dark values have the theme's tokens to read; light unchanged.
 // 20261114 CL/ASR Profil has a card Skjulte spørgsmål: the questions this user answered with Vis ikke igen in Saldi's message box (settings var_grp 'dialogs'), each with Vis igen, saved with Gem (owner, 14 Nov 2026).
 // 20261114 CL/ASR Sikkerhed: two-factor login is one choice of Slået fra, Kode på SMS and Kode på e-mail (it was a tick box, and SMS won whenever there was a phone number). The choice is kept by includes/twoFactor.php.
+// 20261221 CL/MMR SST-869: on a server that cannot send text messages Kode på SMS cannot be chosen and says why (tfa=smsoff).
+//                 Two-factor is not switched on, and the e-mail of a two-factor user is not removed, when that leaves only a phone number there.
 /**
  * Injected by ../includes/connect.php and ../includes/online.php, included below:
  * @var string $brugernavn
@@ -253,6 +255,9 @@ function personal_settings_save(array $post, int $brugerId, string $brugernavn, 
 				if ($current['twofactor'] && $email === '' && $tlf === '') {
 					// login.php sends the second factor to brugere.email/tlf: without both it would skip it.
 					$out['tfa'] = 'missing';
+				} elseif ($current['twofactor'] && !$current['smsReady'] && twofactor_phone_ok($tlf) && !twofactor_email_ok($email)) {
+					// Only a phone number would be left, and this server cannot send a code by SMS (SST-869).
+					$out['tfa'] = 'smsoff';
 				} elseif (personal_settings_password_ok($brugerId, isset($post['confirm_kode']) ? (string) $post['confirm_kode'] : '')) {
 					db_modify("update brugere set email = '" . db_escape_string($email) . "', tlf = '" . db_escape_string(mb_substr($tlf, 0, 16)) . "' where id = $brugerId", __FILE__ . " linje " . __LINE__);
 					audit_log('user.contact', $brugernavn . ': e-mail/telefon ændret');
@@ -320,8 +325,10 @@ function personal_settings_save_security(array $post, int $brugerId, string $bru
 	if ($twofactor !== $current['twofactor'] || $methodChanged) {
 		$methods = $current['tfaMethods'];
 		if ($twofactor && ($chosen === 'auto' ? !$methods : !isset($methods[$chosen]))) {
-			// Nowhere to send the code that way: nothing is changed.
-			$out['tfa'] = ($chosen === 'sms') ? 'nosms' : (($chosen === 'email') ? 'noemail' : 'missing');
+			// Nowhere to send the code that way: nothing is changed. A phone number with no SMS on this server is its own
+			// message (SST-869): the number is there, the server cannot send to it.
+			$smsOff = (!$current['smsReady'] && twofactor_phone_ok($current['tlf']) && $chosen !== 'email');
+			$out['tfa'] = $smsOff ? 'smsoff' : (($chosen === 'sms') ? 'nosms' : (($chosen === 'email') ? 'noemail' : 'missing'));
 		} else {
 			if ($twofactor && $current['storedEmail'] === '' && isset($methods['email']) && ($chosen === 'email' || !isset($methods['sms']))) {
 				// The e-mail shown is the employee's: it is stored on the login as well, so the code keeps going there.
@@ -397,8 +404,10 @@ function personal_settings_load(int $brugerId, bool $isRevisor, string $brugerna
 	}
 	$twofactor = in_array($u['twofactor'], array('t', true, '1', 1), true);
 	// Where a two-factor code can go, and which way is used now: the user's own choice, else SMS when there is a
-	// number (includes/twoFactor.php, the rule index/login.php follows).
-	$tfaMethods = twofactor_methods($u['tlf'], $email);
+	// number (includes/twoFactor.php, the rule index/login.php follows). A server that cannot send text messages has
+	// no SMS way (SST-869).
+	$smsReady = twofactor_sms_ready();
+	$tfaMethods = twofactor_methods($u['tlf'], $email, $smsReady);
 	$tfaMethod = $twofactor ? twofactor_pick($tfaMethods, $isRevisor ? '' : twofactor_preferred($brugerId)) : '';
 
 	$uset = db_fetch_array(db_select("select box2 from grupper where art = 'USET' and kodenr = '$brugerId'", __FILE__ . " linje " . __LINE__));
@@ -451,6 +460,7 @@ function personal_settings_load(int $brugerId, bool $isRevisor, string $brugerna
 		'twofactor' => $twofactor,
 		'tfaMethods' => $tfaMethods,
 		'tfaMethod' => $tfaMethod,
+		'smsReady'  => $smsReady,
 		'language'  => max(1, (int) $sprog_id ?: (int) $u['language_id']),
 		'languages' => $languages,
 		'revisor'   => $isRevisor,
@@ -497,6 +507,8 @@ function personal_settings_flash(array $get, int $sprogId): array
 		$flash[] = array('type' => 'warn', 'text' => findtekst('personal.tfa.need_phone|Kode på SMS kræver et telefonnummer. Tilføj det under Profil først.', $sprogId));
 	} elseif (isset($get['tfa']) && $get['tfa'] === 'noemail') {
 		$flash[] = array('type' => 'warn', 'text' => findtekst('personal.tfa.need_email|Kode på e-mail kræver en e-mail. Tilføj den under Profil først.', $sprogId));
+	} elseif (isset($get['tfa']) && $get['tfa'] === 'smsoff') {
+		$flash[] = array('type' => 'warn', 'text' => findtekst('personal.tfa.sms_off|Denne server kan ikke sende SMS. Brug Kode på e-mail, og tilføj en e-mail under Profil, hvis den mangler.', $sprogId));
 	}
 	if (isset($get['err']) && $get['err'] === 'csrf') {
 		$flash[] = array('type' => 'err', 'text' => findtekst('7804|Siden var udløbet, så intet blev gemt. Prøv igen.', $sprogId));
@@ -757,7 +769,7 @@ function personal_settings_view_security(array $d, callable $h, callable $t, str
             </label>
             <label class="ps-check">
               <input type="radio" name="twofactor" value="sms" id="ps-twofactor-sms"<?= ($d['twofactor'] && $d['tfaMethod'] === 'sms') ? ' checked' : '' ?><?= $tfaSms === '' ? ' disabled' : '' ?>>
-              <span class="ps-check-txt"><b><?= $t('personal.tfa.sms|Kode på SMS') ?></b><span><?= $tfaSms !== '' ? sprintf($t('personal.tfa.sent_to|Sendes til %s'), $h($tfaSms)) : $t('personal.tfa.add_phone|Tilføj først et telefonnummer under Profil') ?></span></span>
+              <span class="ps-check-txt"><b><?= $t('personal.tfa.sms|Kode på SMS') ?></b><span><?= $tfaSms !== '' ? sprintf($t('personal.tfa.sent_to|Sendes til %s'), $h($tfaSms)) : (($d['smsReady'] || !twofactor_phone_ok($d['tlf'])) ? $t('personal.tfa.add_phone|Tilføj først et telefonnummer under Profil') : $t('personal.tfa.sms_off_help|Denne server kan ikke sende SMS')) ?></span></span>
             </label>
             <label class="ps-check">
               <input type="radio" name="twofactor" value="email" id="ps-twofactor-email"<?= ($d['twofactor'] && $d['tfaMethod'] === 'email') ? ' checked' : '' ?><?= $tfaEmail === '' ? ' disabled' : '' ?>>

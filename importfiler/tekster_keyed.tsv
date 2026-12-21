@@ -9963,9 +9963,11 @@ people.tfa_email_field	Koden sendes hertil. Det er samme e-mail som øverst på 
 people.tfa_help	SMS kræver et telefonnummer på brugeren, e-mail kræver en e-mail.	SMS needs a phone number on the user, email needs an email address.	SMS krever et telefonnummer på brukeren, e-post krever en e-postadresse.
 people.tfa_need_email	Tofaktor på e-mail kræver en e-mail på brugeren.	Two-factor by email needs an email address on the user.	Tofaktor på e-post krever en e-postadresse på brukeren.
 people.tfa_need_phone	Tofaktor på SMS kræver et telefonnummer på brugeren.	Two-factor by SMS needs a phone number on the user.	Tofaktor på SMS krever et telefonnummer på brukeren.
+people.tfa_no_sms	Denne server kan ikke sende SMS. Vælg Kode på e-mail, og udfyld brugerens e-mail.	This server cannot send SMS. Choose Code by email, and fill in the user's email.	Denne serveren kan ikke sende SMS. Velg Kode på e-post, og fyll inn brukerens e-post.
 people.tfa_off	Tofaktor er slået fra	Two-factor authentication is off	Tofaktor er slått av
 people.tfa_on	Tofaktor er slået til	Two-factor authentication is on	Tofaktor er slått på
 people.tfa_sms	Kode på SMS	Code by SMS	Kode på SMS
+people.tfa_sms_off	Denne server kan ikke sende SMS. Brug Kode på e-mail.	This server cannot send SMS. Use Code by email.	Denne serveren kan ikke sende SMS. Bruk Kode på e-post.
 personal.tfa.add_email	Tilføj først en e-mail under Profil	Add an email under Profile first	Legg først til en e-post under Profil
 personal.tfa.add_phone	Tilføj først et telefonnummer under Profil	Add a phone number under Profile first	Legg først til et telefonnummer under Profil
 personal.tfa.email	Kode på e-mail	Code by email	Kode på e-post
@@ -9976,6 +9978,8 @@ personal.tfa.off	Slået fra	Off	Slått av
 personal.tfa.off_help	Du logger ind med adgangskoden alene.	You log in with the password alone.	Du logger inn med passordet alene.
 personal.tfa.sent_to	Sendes til %s	Sent to %s	Sendes til %s
 personal.tfa.sms	Kode på SMS	Code by SMS	Kode på SMS
+personal.tfa.sms_off	Denne server kan ikke sende SMS. Brug Kode på e-mail, og tilføj en e-mail under Profil, hvis den mangler.	This server cannot send SMS. Use Code by email, and add an email under Profile if it is missing.	Denne serveren kan ikke sende SMS. Bruk Kode på e-post, og legg til en e-post under Profil hvis den mangler.
+personal.tfa.sms_off_help	Denne server kan ikke sende SMS	This server cannot send SMS	Denne serveren kan ikke sende SMS
 personal.tfa.title	Tofaktor-login	Two-factor login	Tofaktor-innlogging
 planning.save_failed	Datoerne kunne ikke gemmes. Planlægningen genindlæses.	The dates could not be saved. The schedule will reload.	Datoene kunne ikke lagres. Planleggingen lastes inn på nytt.
 pool.account_not_usable	kan ikke bruges i årets kontoplan. Ingen ændringer er gemt.	cannot be used in this year's chart of accounts. No changes were saved.	kan ikke brukes i årets kontoplan. Ingen endringer er lagret.

@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/loginThrottle.php --- ver 5.1.1 --- 2026-12-07 ---
+// --- includes/loginThrottle.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -26,6 +26,7 @@
 // 20261114 CL/ASR login_throttle_message() has the text for a user with two-factor login and nowhere to send the code ('tfa_nocontact').
 // 20261124 CL/ASR Comments state the current rule; no code change.
 // 20261207 CL/LH login_throttle_fail() counts under a named lock on the master database (db_lock()), so failures at the same moment are each counted and a key gets one row (review #1199, ZaynSaul).
+// 20261221 CL/MMR SST-869: login_throttle_message() has the text for a two-factor user with only a phone number on a server that cannot send text messages ('tfa_nosms').
 //
 // The first LOGIN_THROTTLE_TRIES wrong attempts for a user are answered at once. Then that user's login pauses for
 // 5 minutes, 15 minutes the next time and 1 hour after that. A temporary password from "Glemt adgangskode" still
@@ -211,7 +212,7 @@ if (!function_exists('login_throttle_pauses')) {
 	 * The text for the login page. It travels in the form field fejltxt, so it stays under 80 characters and uses
 	 * no quotes, semicolons or ampersands (sanitize_input() in index/login.php).
 	 *
-	 * @param string $kind       'wrong' (wrong user name or password), 'paused' or 'tfa_nocontact'.
+	 * @param string $kind       'wrong' (wrong user name or password), 'paused', 'tfa_nocontact' or 'tfa_nosms'.
 	 * @param mixed  $languageId 1 Danish, 2 English, 3 Norwegian; anything else is Danish.
 	 * @param int    $number     For 'wrong': attempts left (shown from 2 and down). For 'paused': when the pause ends.
 	 */
@@ -234,6 +235,15 @@ if (!function_exists('login_throttle_pauses')) {
 				3 => 'Tofaktor mangler mobilnummer eller e-post. Kontakt administratoren deres.',
 			);
 			return $none[$lang];
+		}
+		if ($kind === 'tfa_nosms') {
+			// Two-factor login is on, the user has only a phone number, and this server cannot send text messages (SST-869).
+			$noSms = array(
+				1 => 'Serveren kan ikke sende SMS, og e-mail mangler. Kontakt jeres administrator.',
+				2 => 'This server cannot send SMS and there is no email. Contact your administrator.',
+				3 => 'Serveren kan ikke sende SMS, og e-post mangler. Kontakt administratoren deres.',
+			);
+			return $noSms[$lang];
 		}
 		$text = $texts[$lang]['wrong'];
 		if ($number >= 1 && $number <= 2) {

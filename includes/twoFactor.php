@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/twoFactor.php --- ver 5.1.1 --- 2026-12-04 ---
+// --- includes/twoFactor.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -25,6 +25,8 @@
 // 20261114 CL/ASR Created. One place for the two-factor rules that index/login.php, personal settings and Brugere & roller share: which ways a code can reach a user, which one is used, and the code sent last.
 // 20261125 CL/ASR twofactor_send() reads its texts with findtekst_utf8(): on a LATIN9 ledger findtekst()'s text made send_sms()'s JSON fail and the e-mail arrive without the code.
 // 20261204 CL/LH twofactor_user(): a user row that cannot be read counts as two-factor, so the login is refused instead of let in without a code (as index/login.php decided before the merge of master, #1236).
+// 20261221 CL/MMR SST-869: a phone number is no way to send a code on a server that cannot send text messages (no master setting cpsms/apikey, twofactor_sms_ready()).
+//                 twofactor_methods() leaves SMS out there, and twofactor_user() tells login whether that is why no way is left, so a user with an e-mail gets the code by e-mail.
 //
 // A user with two-factor login (brugere.twofactor) gets a code by text message or by e-mail. Which of the two is the
 // user's own choice, kept in the ledger's settings table (var_grp '2fa', var_name 'method', user_id). Without a
@@ -64,12 +66,14 @@ if (!function_exists('twofactor_is_on')) {
 	/**
 	 * The ways a code can reach the user.
 	 *
+	 * @param bool $smsReady False when this server cannot send text messages (twofactor_sms_ready()): a phone number is
+	 *                       then no way to reach the user, and SMS is left out.
 	 * @return array<string, string> 'sms' and/or 'email' => where it goes. SMS first, the order used without a choice.
 	 */
-	function twofactor_methods($tlf, $email): array
+	function twofactor_methods($tlf, $email, bool $smsReady = true): array
 	{
 		$methods = array();
-		if (twofactor_phone_ok($tlf)) {
+		if ($smsReady && twofactor_phone_ok($tlf)) {
 			$methods['sms'] = trim((string) $tlf);
 		}
 		if (twofactor_email_ok($email)) {
@@ -161,6 +165,15 @@ if (!function_exists('twofactor_is_on')) {
 
 	// ------------------------------------------------------------------ database (the ledger's)
 
+	/**
+	 * True when this server can send text messages: the master setting send_sms() needs (var_grp 'cpsms', var_name
+	 * 'apikey') is there. Without it send_sms() only shows an alert and sends nothing (SST-869).
+	 */
+	function twofactor_sms_ready(): bool
+	{
+		return (string) get_settings_value('apikey', 'cpsms', '', NULL, NULL, true) !== '';
+	}
+
 	/** The user's own choice of 'sms' or 'email'; '' when none is made. */
 	function twofactor_preferred(int $userId): string
 	{
@@ -184,7 +197,10 @@ if (!function_exists('twofactor_is_on')) {
 	 * The e-mail is the login's own (brugere.email), else the employee's, else the user name when that is an address:
 	 * the same places Glemt adgangskode looks.
 	 *
-	 * @return array{on: bool, tlf: string, email: string, methods: array<string, string>, preferred: string}
+	 * A phone number counts only when this server can send text messages (twofactor_sms_ready()); 'smsReady' says
+	 * whether it can, so login can tell a user with only a phone number why no code can be sent.
+	 *
+	 * @return array{on: bool, tlf: string, email: string, methods: array<string, string>, preferred: string, smsReady: bool}
 	 */
 	function twofactor_user(int $userId): array
 	{
@@ -203,12 +219,14 @@ if (!function_exists('twofactor_is_on')) {
 		}
 		// A user row that cannot be read counts as two-factor (#1236): with no way to send a code, the login is refused.
 		$on = !$row || twofactor_is_on($u['twofactor']);
+		$smsReady = $on ? twofactor_sms_ready() : true;
 		return array(
 			'on'        => $on,
 			'tlf'       => trim((string) $u['tlf']),
 			'email'     => $email,
-			'methods'   => twofactor_methods($u['tlf'], $email),
+			'methods'   => twofactor_methods($u['tlf'], $email, $smsReady),
 			'preferred' => $on ? twofactor_preferred($userId) : '',
+			'smsReady'  => $smsReady,
 		);
 	}
 
