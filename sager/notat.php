@@ -40,6 +40,7 @@
 // 20261110 CDX/NTR SST-968 Restrict funktion to the page routes and ignore unknown request values.
 // 20261218 CL/MMR SST-1186 find_person() starts $s_navn/$s_email as empty arrays, so «Find person» opens when the own company has no employee to pick.
 //                 Its Ok (ret_note) reads mailvalg/e_mail with if_array(), so Ok with no one to tick or nothing ticked no longer stops the page; besked_til is escaped.
+// 20261218 CL/MMR SST-955 Load jquery.clearable.js in the head of every Dagbog view, because jquery.notat.js calls .clearable() on all of them.
 
 @session_start();
 $s_id = session_id();
@@ -92,7 +93,7 @@ print "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\" \"http:/
 		<link rel=\"stylesheet\" type=\"text/css\" href=\"../css/pajinate.css\">
 		<script type=\"text/javascript\" src=\"../javascript/jquery-1.8.0.min.js\"></script>
 		<script type=\"text/javascript\" src=\"../javascript/jquery.autocomplete.js\"></script>
-		<!--<script type=\"text/javascript\" src=\"../javascript/jquery.clearable.js\"></script>-->
+		<script type=\"text/javascript\" src=\"../javascript/jquery.clearable.js\"></script>
 		<script type=\"text/javascript\" src=\"../javascript/jquery.pajinate.js\"></script>
 		
 		<!--[if lt IE 9]>
