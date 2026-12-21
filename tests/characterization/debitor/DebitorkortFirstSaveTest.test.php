@@ -9,7 +9,9 @@
 //
 // Pins: with no DebInfo row a new customer is saved from the card without a PHP error or a warning about the status
 // fields and gets an account number; a company that has statuses keeps them; a card opened before another card added
-// a status does not clear it; a status can be added (also with an apostrophe), selected and renamed.
+// a status does not clear it; a status can be added (also with an apostrophe), selected and renamed; with more than one
+// DebInfo row (two cards opened at once in a new company) an added status is on every row, so the card shows it whichever
+// row it reads; two users adding a status at the same time get one id each.
 //
 // Requires the docker-compose stack - skips cleanly otherwise.
 //
@@ -18,6 +20,8 @@
 //                 Codex round 1: a card opened before another card added a status keeps that status; add, select and rename are pinned.
 //                 Codex round 2: both save orders, an old form after another writer's status, exact id/name pairs.
 //                 Codex round 3: no status is saved when the status row has gone; two adds waiting on the row get one id each.
+// 20261221 CL/MMR SST-1209 Review (PR #1561): with two DebInfo rows an added status is written to both.
+//                 The two cards adding at the same time are two users saving two existing customers, so only the row lock makes one wait for the other (a new customer's save already waits on the customer-number lock, and one session's requests on the session file).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -30,6 +34,8 @@ final class DebitorkortFirstSaveTest extends CharacterizationTestCase
 	private array $debInfo = array();
 	/** @var list<string> firmanavn of the customers a test made */
 	private array $names = array();
+	/** @var bool whether a test seeded a second user's session */
+	private bool $sessionB = false;
 
 	protected function setUp(): void
 	{
@@ -42,6 +48,12 @@ final class DebitorkortFirstSaveTest extends CharacterizationTestCase
 			self::rows("DELETE FROM adresser WHERE firmanavn = $1 AND art = 'D'", array($name));
 		}
 		$this->names = array();
+		if ($this->sessionB) {
+			$master = CharacterizationEnv::connect(CharacterizationEnv::masterDb());
+			CharacterizationEnv::rows($master, 'DELETE FROM online WHERE session_id = $1', array(self::sessionB()));
+			pg_close($master);
+			$this->sessionB = false;
+		}
 		self::rows("DELETE FROM grupper WHERE art = 'DebInfo'");
 		foreach ($this->debInfo as $row) {
 			self::rows(
@@ -52,9 +64,33 @@ final class DebitorkortFirstSaveTest extends CharacterizationTestCase
 	}
 
 	/** @return array{html:string, alerts:list<string>, warnings:list<string>, posted:list<string>} */
-	private function request(string $query, string $body): array
+	private function request(string $query, string $body, ?string $session = null): array
 	{
-		return $this->runChildJson('run_account_card_page.php', array(self::PAGE, $query, $body, CharacterizationEnv::sessionId()));
+		return $this->runChildJson('run_account_card_page.php', array(self::PAGE, $query, $body, $session ?? CharacterizationEnv::sessionId()));
+	}
+
+	/** A second user's session, B's: two requests of one session would wait for each other at session_start(). */
+	private function secondSession(): string
+	{
+		$master = CharacterizationEnv::connect(CharacterizationEnv::masterDb());
+		try {
+			CharacterizationEnv::rows($master, 'DELETE FROM online WHERE session_id = $1', array(self::sessionB()));
+			CharacterizationEnv::rows(
+				$master,
+				'INSERT INTO online (session_id, brugernavn, db, dbuser, rettigheder, regnskabsaar, logtime, revisor, language_id)
+				 SELECT $1, brugernavn, db, dbuser, rettigheder, regnskabsaar, $2, revisor, language_id FROM online WHERE session_id = $3',
+				array(self::sessionB(), (string) time(), CharacterizationEnv::sessionId())
+			);
+			$this->sessionB = true;
+		} finally {
+			pg_close($master);
+		}
+		return self::sessionB();
+	}
+
+	private static function sessionB(): string
+	{
+		return md5(CharacterizationEnv::sessionId() . ':SST-1209:B');
 	}
 
 	/**
@@ -62,9 +98,9 @@ final class DebitorkortFirstSaveTest extends CharacterizationTestCase
 	 *
 	 * @return array<string, string>
 	 */
-	private function openEmptyCard(): array
+	private function openEmptyCard(?string $session = null, string $query = ''): array
 	{
-		return PageForm::fields($this->request('', '')['html'], 'debitorkort');
+		return PageForm::fields($this->request($query, '', $session)['html'], 'debitorkort');
 	}
 
 	/**
@@ -220,26 +256,64 @@ final class DebitorkortFirstSaveTest extends CharacterizationTestCase
 		$this->assertContains(self::customerStatus($saved['name']), array('', '0'), 'the customer gets no status');
 	}
 
+	public function test_an_added_status_is_on_every_status_row(): void
+	{
+		// two cards opened at the same time in a new company can each make a DebInfo row
+		self::withStatuses('', '');
+		self::rows("INSERT INTO grupper (beskrivelse, art, box3, box4) VALUES ('Div DebitorInfo', 'DebInfo', '', '')");
+
+		$saved = $this->createCustomer('To statusrækker SST', null, array('ny_status' => 'VIP'));
+
+		$this->assertSame(
+			array(array('box3' => '1', 'box4' => 'VIP'), array('box3' => '1', 'box4' => 'VIP')),
+			self::rows("SELECT box3, box4 FROM grupper WHERE art = 'DebInfo' ORDER BY id"),
+			'both status rows have the new status'
+		);
+		$this->assertSame('1', self::customerStatus($saved['name']), 'and the customer has it');
+		$this->assertSame(2, (int) self::one("SELECT count(*) AS n FROM grupper WHERE art = 'DebInfo'")['n'], 'the save makes no row of its own');
+
+		$next = $this->createCustomer('To statusrækker igen SST', null, array('ny_status' => 'Guld'));
+
+		$this->assertSame(
+			array(array('box3' => "1\t2", 'box4' => "VIP\tGuld"), array('box3' => "1\t2", 'box4' => "VIP\tGuld")),
+			self::rows("SELECT box3, box4 FROM grupper WHERE art = 'DebInfo' ORDER BY id"),
+			'the next status gets the next id on both rows'
+		);
+		$this->assertSame('2', self::customerStatus($next['name']));
+	}
+
 	public function test_two_cards_adding_a_status_at_the_same_time_get_one_each(): void
 	{
 		self::withStatuses('', '');
-		$cardA = $this->openEmptyCard();
-		$cardB = $this->openEmptyCard();
+		// Two users each save an existing customer: a new customer's save would already wait on the customer-number
+		// lock, and two requests of one session on the session file, so here only the status row lock can order them.
 		$nameA = 'Samtidig A SST ' . bin2hex(random_bytes(3));
 		$nameB = 'Samtidig B SST ' . bin2hex(random_bytes(3));
 		$this->names[] = $nameA;
 		$this->names[] = $nameB;
+		$idA = self::$fx->debtor(array('firmanavn' => $nameA))['id'];
+		$idB = self::$fx->debtor(array('firmanavn' => $nameB))['id'];
+		// as the card stores them (opening a customer without a type sets it, and that would make the opened card stale)
+		self::rows("UPDATE adresser SET kontotype = 'erhverv' WHERE id IN ($1, $2)", array($idA, $idB));
+		$sessionB = $this->secondSession();
+		$cardA = $this->openEmptyCard(null, "id=$idA");
+		$cardB = $this->openEmptyCard($sessionB, "id=$idB");
+		$this->assertSame($nameA, $cardA['firmanavn'] ?? null, "A's card is open");
+		$this->assertSame($nameB, $cardB['firmanavn'] ?? null, "B's card is open");
 
 		// Another connection holds the status row while both saves start, so both wait for it
 		$lock = CharacterizationEnv::connect(CharacterizationEnv::testDb());
 		pg_query($lock, 'BEGIN');
 		pg_query($lock, "SELECT id FROM grupper WHERE art = 'DebInfo' FOR UPDATE");
 		$runs = array();
-		foreach (array(array($cardA, $nameA, 'Alpha'), array($cardB, $nameB, 'Beta')) as [$fields, $name, $status]) {
-			$fields['firmanavn'] = $name;
+		$cards = array(
+			array($cardA, $idA, 'Alpha', CharacterizationEnv::sessionId()),
+			array($cardB, $idB, 'Beta', $sessionB),
+		);
+		foreach ($cards as [$fields, $id, $status, $session]) {
 			$fields['submit'] = 'Gem/opdatér';
 			$fields['ny_status'] = $status;
-			$runs[] = $this->startRequest(http_build_query($fields));
+			$runs[] = $this->startRequest("id=$id", http_build_query($fields), $session);
 		}
 		usleep(1500000);
 		pg_query($lock, 'COMMIT');
@@ -258,11 +332,11 @@ final class DebitorkortFirstSaveTest extends CharacterizationTestCase
 	}
 
 	/** @return array{proc: resource, pipes: array<int, resource>} a POST of the card started in its own process */
-	private function startRequest(string $body): array
+	private function startRequest(string $query, string $body, string $session): array
 	{
 		$runner = CharacterizationEnv::repoRoot() . '/tests/characterization/support/run_account_card_page.php';
 		$proc = proc_open(
-			array(PHP_BINARY, $runner, self::PAGE, '', $body, CharacterizationEnv::sessionId()),
+			array(PHP_BINARY, $runner, self::PAGE, $query, $body, $session),
 			array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')),
 			$pipes
 		);
