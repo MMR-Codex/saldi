@@ -158,6 +158,8 @@
 //                 Only adding or renaming a status writes the statuses, on the stored ones (debitorkortStatusPairs/SaveStatusName()).
 //                 An ordinary Gem leaves them alone, and a new or renamed status is escaped once, where it is written.
 // 20261221 CL/MMR SST-1209 A new status that cannot be saved because one status has two names on the company's status rows gives a message (debtor.card.status_conflict).
+// 20261221 CL/MMR SST-1030 A date or range typed in Fakturaoversigt's date picker (01012026:17112026) + «Søg» searches the whole range instead of the first day only (javascript/dateRangeTyped.js).
+//                 An emptied field + «Søg» removes the filter.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -210,6 +212,7 @@ if ($packagingModuleEnabled) ensure_emballage_schema();
 print "<script LANGUAGE=\"JavaScript\" SRC=\"../javascript/jquery-3.6.4.min.js\"></script>";
 print "<script LANGUAGE=\"JavaScript\" SRC=\"../javascript/moment.min.js\"></script>";
 print "<script LANGUAGE=\"JavaScript\" SRC=\"../javascript/daterangepicker.min.js\" defer></script>";
+print "<script LANGUAGE=\"JavaScript\" SRC=\"../javascript/dateRangeTyped.js\" defer></script>";
 print '<link rel="stylesheet" type="text/css" href="../css/daterangepicker.css" />';
 
 $qtxt = "select id from settings where var_name = 'debitorId' and var_grp = 'debitor' and user_id = '$bruger_id'";
@@ -3437,6 +3440,8 @@ document.addEventListener('DOMContentLoaded', function() {
         });
         
         var picker = $(dateInput).data('daterangepicker');
+        // SST-1030: follow a typed date or range, so «Søg» searches what the field says
+        var typedRange = window.saldiDateRange.followTypedDateRange(dateInput, picker);
         
         // Set the chosenLabel AFTER initialization
         if (savedPreference && chosenLabel !== null && chosenLabel !== undefined && chosenLabel !== 'Clear') {
@@ -3457,6 +3462,11 @@ document.addEventListener('DOMContentLoaded', function() {
         
         // When user clicks "Søg" (Apply) button
         $(dateInput).on('apply.daterangepicker', function(ev, picker) {
+            // SST-1030: a field emptied by typing removes the filter, as Enter does
+            if (typedRange.typedEmpty()) {
+                picker.chosenLabel = 'Clear';
+            }
+
             if (picker.chosenLabel === 'Clear') {
                 $(this).val('');
                 
