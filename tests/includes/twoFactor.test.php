@@ -36,6 +36,18 @@ final class twoFactor extends TestCase
         $this->assertSame(array(), twofactor_methods(null, null));
     }
 
+    /**
+     * SST-869: on a server that cannot send text messages (no cpsms key) a phone number is no way to reach the user.
+     * A user with an e-mail gets the code there; a user with only a phone number has no way left, so login can say why.
+     */
+    public function testAServerThatCannotSendSmsHasNoSmsWay(): void
+    {
+        $this->assertSame(array('email' => 'a@example.dk'), twofactor_methods('12345678', 'a@example.dk', false));
+        $this->assertSame(array(), twofactor_methods('+4512345678', '', false));
+        $this->assertSame('email', twofactor_pick(twofactor_methods('12345678', 'a@example.dk', false), 'sms', 'sms'));
+        $this->assertSame(array('sms' => '12345678', 'email' => 'a@example.dk'), twofactor_methods('12345678', 'a@example.dk', true));
+    }
+
     public function testWithoutAChoiceSmsComesBeforeEmailAsItAlwaysDid(): void
     {
         $both = twofactor_methods('12345678', 'a@example.dk');

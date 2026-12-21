@@ -16,6 +16,9 @@
 // 20261204 CL/LH Merge of master into #1199: the two-factor step is the integration line's (includes/twoFactor.php), so a valid code is stored where it keeps it (settings 2fa/code) and the texts are its own.
 // 20261207 CL/LH The SMS step is not refused when the company has permission enforcement on deny (send_sms() ran online.php's page gate).
 //                The session assertions are unchanged.
+// 20261221 CL/MMR SST-869: the test stack has no SMS key, so SMS is no way to send a code there.
+//                 A user with only a phone number is told so on the login page (it got the alert SMS network not setup and a code step it could not pass), and a user with an e-mail gets the code by e-mail.
+//                 The tests skip when the master database has an SMS key, so no text message is ever sent.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once dirname(__DIR__, 2) . '/TestCredentials.php';
@@ -140,26 +143,57 @@ final class TwoFactorLoginSessionTest extends CharacterizationTestCase
 		$this->assertSessionRefused($jar);
 	}
 
-	public function testSmsStepStillReachesTheCompany(): void
+	public function testWithoutSmsOnTheServerAPhoneOnlyUserIsToldWhyAndNotLetIn(): void
 	{
-		// send_sms() includes online.php and finds the company through the login's (pending) row. The test stack
-		// has no SMS key, so the send stops after that lookup with its own message, not with "session expired".
+		// SST-869: the user has only a phone number and the server cannot send text messages. Before, the code step
+		// tried SMS, showed the alert SMS network not setup and could not be passed.
+		$this->requireNoSmsKey();
 		$user = $this->createUser(true, self::CODE . '|' . (time() - 10), false, '4512345678');
 		$jar = $this->newSession();
 
 		$login = self::http('POST', '/index/login.php', $this->loginFields($user), $jar);
 
-		$this->assertStringContainsString('SMS network not setup', $login['body'], 'send_sms() ran in the company');
-		$this->assertStringNotContainsString(self::EXPIRED, $login['body'], 'send_sms() found the login row');
-		$this->assertNull($this->onlineRow($jar), 'no session after the SMS step');
+		$this->assertStringContainsString('Serveren kan ikke sende SMS', $login['body'], 'the login page says why no code can be sent');
+		$this->assertStringNotContainsString('SMS network not setup', $login['body'], 'no SMS is tried');
+		$this->assertStringNotContainsString(self::CODE_FORM, $login['body'], 'no code step that cannot be passed');
+		$this->assertNull($this->onlineRow($jar, false), 'no session without a code');
 		$this->assertSame([], $this->onlineRowsOf($user), 'no row for the user is left under any key');
+		$this->assertSessionRefused($jar);
+		$this->assertAuditCount(1, 'login.2fa_failed', $user);
+		$this->assertAuditCount(0, 'login.success', $user);
+	}
+
+	public function testWithoutSmsOnTheServerTheCodeGoesByEmail(): void
+	{
+		// SST-869: phone number and e-mail, and the user chose SMS. The server cannot send text messages, so the code
+		// goes by e-mail (the stack's mail is captured) and the user still has to enter it.
+		$this->requireNoSmsKey();
+		$user = $this->createUser(true, self::CODE . '|' . (time() - 10), true, '4512345678');
+		$userId = self::one('SELECT id FROM brugere WHERE brugernavn = $1', [$user])['id'];
+		self::rows(
+			'INSERT INTO settings (var_name, var_grp, var_value, var_description, user_id) VALUES ($1, $2, $3, $4, $5)',
+			['method', '2fa', 'sms', 'Two-factor login: how the code is sent', $userId]
+		);
+		$jar = $this->newSession();
+
+		$login = self::http('POST', '/index/login.php', $this->loginFields($user), $jar);
+
+		$this->assertStringNotContainsString('SMS network not setup', $login['body'], 'no SMS is tried');
+		$this->assertStringContainsString(self::CODE_FORM, $login['body'], 'the code step is shown');
+		$this->assertStringContainsString('name="tfa_method" value="email"', $login['body'], 'the code step uses e-mail');
+		$this->assertStringNotContainsString('value="sms"', $login['body'], 'SMS is not offered');
+		// Where mail() works (the local stack captures it) the code went out by e-mail; else the page says it could not.
+		$this->assertMatchesRegularExpression('/sendt en kode p.{1,2} e-mail|Koden kunne ikke sendes/', $login['body']);
+		$this->assertNull($this->onlineRow($jar), 'no session before the code is entered');
 		$this->assertSessionRefused($jar);
 	}
 
-	public function testSmsStepIsNotRefusedWhenTheCompanyDeniesUnguardedPages(): void
+	public function testSmsLessServerIsNotRefusedWhenTheCompanyDeniesUnguardedPages(): void
 	{
 		// With permission enforcement on 'deny', a request whose page declares no permission is refused (403). The login
-		// page declares none, so the SMS step must not run the page gate: the send gets as far as the missing SMS key.
+		// page declares none; the two-factor step of a user with only a phone number on a server without SMS must still
+		// end on the login page with its own message.
+		$this->requireNoSmsKey();
 		$user = $this->createUser(true, self::CODE . '|' . (time() - 10), false, '4512345678');
 		$jar = $this->newSession();
 		self::rows("INSERT INTO settings (var_grp, var_name, var_value, var_description) VALUES ('permissions', 'enforce', 'deny', 'test')");
@@ -169,12 +203,11 @@ final class TwoFactorLoginSessionTest extends CharacterizationTestCase
 			self::rows("DELETE FROM settings WHERE var_grp = 'permissions' AND var_name = 'enforce'");
 		}
 
-		$this->assertNotSame(403, $login['status'], 'the SMS step is not refused by the page gate');
+		$this->assertNotSame(403, $login['status'], 'the step is not refused by the page gate');
 		$this->assertStringNotContainsString('Du har ikke adgang til denne funktion', $login['body']);
-		$this->assertStringContainsString('SMS network not setup', $login['body'], 'send_sms() read the master SMS key');
-		$this->assertStringContainsString(self::CODE_FORM, $login['body'], 'the code step is shown');
-		$this->assertNull($this->onlineRow($jar), 'no session after the SMS step');
+		$this->assertStringContainsString('Serveren kan ikke sende SMS', $login['body']);
 		$this->assertSame([], $this->onlineRowsOf($user), 'no row for the user is left under any key');
+		$this->assertSessionRefused($jar);
 	}
 
 	public function testTwoFactorUserWithoutPhoneOrEmailIsRefused(): void
@@ -216,6 +249,15 @@ final class TwoFactorLoginSessionTest extends CharacterizationTestCase
 		$this->assertStringEndsWith('/index/index.php', $legacy['location']);
 		$this->assertNull($this->onlineRow($jar, false), 'the legacy login page opens no session');
 		$this->assertSessionRefused($jar);
+	}
+
+	/** The tests below would send a real text message on a stack with an SMS key (master settings cpsms/apikey). */
+	private function requireNoSmsKey(): void
+	{
+		$key = CharacterizationEnv::one(self::$master, "SELECT var_value FROM settings WHERE var_grp = 'cpsms' AND var_name = 'apikey'", []);
+		if ($key !== null && (string) $key['var_value'] !== '') {
+			$this->markTestSkipped('the master database has an SMS key: no real text message is sent from a test');
+		}
 	}
 
 	private function createUser(bool $twoFactor, ?string $tmpCode, bool $withEmail = true, string $phone = ''): string

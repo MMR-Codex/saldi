@@ -23,6 +23,7 @@ final class loginThrottle extends TestCase
             }
             $messages[] = login_throttle_message('paused', $language, 1794660000);
             $messages[] = login_throttle_message('tfa_nocontact', $language);
+            $messages[] = login_throttle_message('tfa_nosms', $language);
         }
         return $messages;
     }
@@ -50,6 +51,13 @@ final class loginThrottle extends TestCase
         $this->assertSame('Fejl i brugernavn eller adgangskode. 2 forsøg tilbage.', login_throttle_message('wrong', 1, 2));
         $this->assertSame('Fejl i brugernavn eller adgangskode. 1 forsøg tilbage.', login_throttle_message('wrong', 1, 1));
         $this->assertSame('Wrong user name or password. 2 attempts left.', login_throttle_message('wrong', 2, 2));
+    }
+
+    /** SST-869: a two-factor user with only a phone number, on a server that cannot send SMS, is told why. */
+    public function testAServerWithoutSmsHasItsOwnMessage(): void
+    {
+        $this->assertSame('Serveren kan ikke sende SMS, og e-mail mangler. Kontakt jeres administrator.', login_throttle_message('tfa_nosms', 1));
+        $this->assertNotSame(login_throttle_message('tfa_nocontact', 2), login_throttle_message('tfa_nosms', 2));
     }
 
     public function testAnUnknownLanguageGetsDanish(): void

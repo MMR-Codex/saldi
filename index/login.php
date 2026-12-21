@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- index/login.php --- ver 5.1.1 --- 2026-12-04 ---
+// --- index/login.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -100,6 +100,8 @@
 // 20261204 CL/LH Merge of master into #1199: the two-factor step of 20261114 stays, and runs before the session's row in online is written.
 //                The row a text message needs while it is sent is written under the key no browser can send of 20261127.
 //                A user row that cannot be read counts as two-factor (includes/twoFactor.php), as in 20261127.
+// 20261221 CL/MMR SST-869: on a server that cannot send text messages the code goes by e-mail, and a two-factor user with only a phone number is told so on the login page (tfa_nosms).
+//                 Before, the code step tried SMS, showed the alert SMS network not setup and could not be passed.
 
 if (isset($_GET['invite'])) {
 	$inviteToken = preg_match('/^\d{1,9}-[a-f0-9]{48}$/', (string) $_GET['invite']) ? (string) $_GET['invite'] : '';
@@ -637,11 +639,14 @@ if ($userId && $db != $sqdb && (int) $db_id !== 1) {
 		$tfaLang = isset($throttleLang) ? $throttleLang : 1;
 		$tfaMethods = $tfaUser['methods'];
 		if (!$tfaMethods) {
-			// Two-factor is on, but the user has no phone number and no e-mail, so no code can be sent. The user is
-			// not let in without one: an administrator adds one under Brugere & roller.
-			login_audit('login.2fa_failed', (string) $brugernavn . ' (ingen telefon eller e-mail til koden)', (string) $userId);
+			// Two-factor is on, but no code can be sent: the user has no phone number and no e-mail, or only a phone
+			// number on a server that cannot send text messages (SST-869). The user is not let in without a code: an
+			// administrator adds an e-mail under Brugere & roller.
+			$tfaWhy = (!$tfaUser['smsReady'] && twofactor_phone_ok($tfaUser['tlf'])) ? 'tfa_nosms' : 'tfa_nocontact';
+			$tfaAuditNote = ($tfaWhy === 'tfa_nosms') ? ' (serveren kan ikke sende SMS, ingen e-mail til koden)' : ' (ingen telefon eller e-mail til koden)';
+			login_audit('login.2fa_failed', (string) $brugernavn . $tfaAuditNote, (string) $userId);
 			include("../includes/connect.php");
-			login($regnskab, $brugernavn, login_throttle_message('tfa_nocontact', $tfaLang));
+			login($regnskab, $brugernavn, login_throttle_message($tfaWhy, $tfaLang));
 			exit;
 		}
 		$tfaNow = time();

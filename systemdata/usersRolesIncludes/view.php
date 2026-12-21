@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- systemdata/usersRolesIncludes/view.php --- ver 5.1.1 --- 2026.11.14 ---
+// ---- systemdata/usersRolesIncludes/view.php --- ver 5.1.1 --- 2026.12.21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -67,6 +67,7 @@
 // 20261114 CL/ASR The type Fakturering og kreditering (data.invoiced, data.credited) and their names.
 // 20261114 CL/ASR The user card's Tofaktor offers Fra, Kode på SMS and Kode på e-mail, with what each needs under it; three messages for a choice with nowhere to send the code.
 // 20261114 CL/ASR Under Sikkerhed the field follows the choice: Telefon for SMS, and for e-mail the card's E-mail (an unnamed copy kept equal to the field at the top).
+// 20261221 CL/MMR SST-869: under Tofaktor the card says when this server cannot send SMS, and Gem with Kode på SMS then says so (msg=tfa_nosms).
 
 require_once __DIR__ . '/peopleAccess.php';
 
@@ -410,6 +411,9 @@ function ur_view_user_drawer(array $vm, callable $h, callable $t, callable $link
             <option value="email"<?= $tfaShown === 'email' ? ' selected' : '' ?>><?= $t('people.tfa_email|Kode på e-mail') ?></option>
           </select>
           <span class="sk-field-help"><?= $t('people.tfa_help|SMS kræver et telefonnummer på brugeren, e-mail kræver en e-mail.') ?></span>
+          <?php if (isset($u['smsReady']) && !$u['smsReady']) { ?>
+          <span class="sk-field-help"><?= $t('people.tfa_sms_off|Denne server kan ikke sende SMS. Brug Kode på e-mail.') ?></span>
+          <?php } ?>
         </div>
         <div class="sk-field">
           <label class="sk-field-lbl"><?= $t('5557|Status') ?></label>
@@ -1273,6 +1277,7 @@ function ur_flash(string $msg, int $sprog): ?array
 		'tfa_phone'   => array('err', 'people.tfa_need_phone|Tofaktor på SMS kræver et telefonnummer på brugeren.'),
 		'tfa_email'   => array('err', 'people.tfa_need_email|Tofaktor på e-mail kræver en e-mail på brugeren.'),
 		'tfa_contact' => array('err', '5516|Tofaktor-login kræver et telefonnummer eller en e-mail'),
+		'tfa_nosms'   => array('err', 'people.tfa_no_sms|Denne server kan ikke sende SMS. Vælg Kode på e-mail, og udfyld brugerens e-mail.'),
 	);
 	if (!isset($map[$msg])) {
 		return null;
