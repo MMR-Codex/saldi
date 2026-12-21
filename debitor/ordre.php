@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-17 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -251,6 +251,8 @@
 // 20261215 CDX/NTR Sort order lines with equal positions by ID, including when Kredit copies a posted invoice.
 // 20261217 CL/MMR SST-1159 Opening an order without a delivery address no longer stops with «column "shop_id" does not exist» on a database whose ordrer table has no shop_id column.
 //                 There no order counts as a webshop order, so the delivery fields are filled as on any other order.
+// 20261221 CL/MMR SST-811 Gem: an account number typed in the open Kontonr. field of an order already linked to a customer is looked up.
+//                 The order moves to that customer, or keeps its stored number when no customer has it, so kontonr and konto_id never name two customers.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -1481,8 +1483,32 @@ if ($b_submit) {
 	$konto_id = (int)$rb; #20210719
 	if ($id && $kontonr && !$konto_id) { #20150222
 		$r = db_fetch_array(db_select("select id from adresser where kontonr = '$kontonr' and art = 'D'", __FILE__ . " linje " . __LINE__));
-		if ($konto_id = $r['id']) db_modify("update ordrer set konto_id='$r[id]' where id='$id'", __FILE__ . " linje " . __LINE__);
-		else $kontonr = '0';
+		$konto_id = (int)ifset($r, 'id', 0);
+		if ($konto_id) {
+			db_modify("update ordrer set konto_id='$konto_id' where id='$id'", __FILE__ . " linje " . __LINE__);
+		} else {
+			$kontonr = '0';
+		}
+	} elseif ($id && $kontonr && $konto_id) { # SST-811
+		// The Kontonr. field is open when the order's kontonr is empty or 0, also on an order already linked to a customer.
+		// A number typed there must not be saved next to the old konto_id: the posting follows konto_id, so the invoice
+		// would go to the old customer while the order shows the typed account. Move the order to the typed account,
+		// or keep the stored number when no customer has it.
+		$orderId = (int)$id;
+		$typedKontonr = trim((string)ifset($_POST, 'kontonr', ''));
+		$storedOrder = db_fetch_array(db_select("select kontonr from ordrer where id = '$orderId'", __FILE__ . " linje " . __LINE__));
+		$linkedAccount = db_fetch_array(db_select("select kontonr from adresser where id = '$konto_id'", __FILE__ . " linje " . __LINE__));
+		$storedKontonr = (string)ifset($storedOrder, 'kontonr', '');
+		if ($storedOrder && $typedKontonr !== trim($storedKontonr) && $typedKontonr !== trim((string)ifset($linkedAccount, 'kontonr', ''))) {
+			$r = db_fetch_array(db_select("select id from adresser where kontonr = '$kontonr' and art = 'D'", __FILE__ . " linje " . __LINE__));
+			$typedAccountId = (int)ifset($r, 'id', 0);
+			if ($typedAccountId) {
+				$konto_id = $typedAccountId;
+				db_modify("update ordrer set konto_id='$konto_id' where id='$orderId'", __FILE__ . " linje " . __LINE__);
+			} else {
+				$kontonr = db_escape_string($storedKontonr);
+			}
+		}
 	}
 	$firmanavn = isset($_POST['firmanavn']) ? db_escape_string(trim($_POST['firmanavn'])) : '';
 	$addr1 = isset($_POST['addr1']) ? db_escape_string(trim($_POST['addr1'])) : '';
