@@ -22,6 +22,7 @@
 //                 Codex round 3: no status is saved when the status row has gone; two adds waiting on the row get one id each.
 // 20261221 CL/MMR SST-1209 Review (PR #1561): with two DebInfo rows an added status is written to both.
 //                 Codex round 5: rows that differ are merged, in both row orders; a status only on the higher row can be renamed; an id with two names writes nothing and says so.
+//                 Codex round 6: an id repeated within one row is merged the same way (blank name filled, exact repeat kept once, two names refused).
 //                 The two cards adding at the same time are two users saving two existing customers, so only the row lock makes one wait for the other (a new customer's save already waits on the customer-number lock, and one session's requests on the session file).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
@@ -382,27 +383,60 @@ final class DebitorkortFirstSaveTest extends CharacterizationTestCase
 		);
 	}
 
-	public function test_a_status_with_two_names_on_two_rows_is_not_guessed(): void
+	/**
+	 * With these DebInfo rows (one id with two names) neither an add nor a rename writes anything: the rows stay as
+	 * they were, the card says why, the new customer gets no status and an existing customer keeps its own.
+	 *
+	 * @param list<array{0: string, 1: string}> $rows
+	 */
+	private function assertTwoNamesAreNotGuessed(array $rows): void
 	{
-		$rows = array(array('1', 'Andet'), array('1', 'Aktiv'));
 		self::withStatusRows($rows);
+		$before = self::statusRows();
 		$existing = $this->customerWithStatus('1');
+		$message = 'Statussen er ikke gemt, fordi en af firmaets statusser er gemt med to forskellige navne. Kontakt support.';
 
 		$saved = $this->createCustomer('Navnekonflikt SST', null, array('ny_status' => 'VIP'));
 
-		$this->assertSame(
-			array(array('box3' => '1', 'box4' => 'Andet'), array('box3' => '1', 'box4' => 'Aktiv')),
-			self::statusRows(),
-			'both rows are left as they were'
-		);
-		$this->assertContains('Statussen er ikke gemt, fordi en af firmaets statusser er gemt med to forskellige navne. Kontakt support.', $saved['alerts'], 'the user is told');
+		$this->assertSame($before, self::statusRows(), 'the rows are left as they were');
+		$this->assertContains($message, $saved['alerts'], 'the user is told');
 		$this->assertContains(self::customerStatus($saved['name']), array('', '0'), 'the new customer gets no status');
 		$this->assertSame('1', self::customerStatus($existing), 'the existing customer keeps its status');
 
 		$renamed = $this->createCustomer('Navnekonflikt omdøb SST', null, array('rename_status' => '1', 'ny_status' => 'Ny'));
 
-		$this->assertContains('Statussen er ikke gemt, fordi en af firmaets statusser er gemt med to forskellige navne. Kontakt support.', $renamed['alerts'], 'a rename is refused too');
-		$this->assertSame(array(array('box3' => '1', 'box4' => 'Andet'), array('box3' => '1', 'box4' => 'Aktiv')), self::statusRows());
+		$this->assertContains($message, $renamed['alerts'], 'a rename is refused too');
+		$this->assertSame($before, self::statusRows());
+	}
+
+	public function test_a_status_with_two_names_on_two_rows_is_not_guessed(): void
+	{
+		$this->assertTwoNamesAreNotGuessed(array(array('1', 'Andet'), array('1', 'Aktiv')));
+	}
+
+	public function test_a_status_with_two_names_in_one_row_is_not_guessed(): void
+	{
+		$this->assertTwoNamesAreNotGuessed(array(array("1\t1", "Aktiv\tAndet")));
+	}
+
+	public function test_a_status_with_two_names_in_the_second_row_is_not_guessed(): void
+	{
+		$this->assertTwoNamesAreNotGuessed(array(array('1', 'Aktiv'), array("1\t1", "Aktiv\tAndet")));
+	}
+
+	public function test_a_repeated_status_with_a_blank_name_keeps_its_name(): void
+	{
+		$this->assertAddKeepsEveryRowsStatuses(array(array("1\t1", "\tAktiv")), "1\t2", "Aktiv\tVIP", '2');
+	}
+
+	public function test_a_repeated_status_with_its_name_first_keeps_it(): void
+	{
+		$this->assertAddKeepsEveryRowsStatuses(array(array("1\t1", "Aktiv\t")), "1\t2", "Aktiv\tVIP", '2');
+	}
+
+	public function test_an_exactly_repeated_status_is_kept_once(): void
+	{
+		$this->assertAddKeepsEveryRowsStatuses(array(array("1\t1", "Aktiv\tAktiv")), "1\t2", "Aktiv\tVIP", '2');
 	}
 
 	public function test_two_cards_adding_a_status_at_the_same_time_get_one_each(): void

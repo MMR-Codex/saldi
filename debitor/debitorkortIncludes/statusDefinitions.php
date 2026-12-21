@@ -27,26 +27,35 @@
 //                 Without that row nothing is created or written, and only the row that was read is updated (Codex round 3).
 // 20261221 CL/MMR SST-1209 Review (PR #1561): every DebInfo row is locked and written, as the old code wrote them all, so the card and the status filters show the same statuses whichever row they read.
 //                 The statuses of every row are read and merged first, so no row's status is lost (Codex round 5); an id with two different names writes nothing.
+//                 An id that occurs twice within one row goes through the same merge, so its second name is not dropped either (Codex round 6).
 
 if (!function_exists('debitorkortStatusPairs')) {
 	/**
-	 * The stored customer statuses as id => name, in their stored order, without blank placeholder ids.
+	 * Adds one row's stored customer statuses to $pairs (id => name, in first-seen order), without blank placeholder ids.
 	 *
+	 * Every occurrence of an id counts, also a repeat within the row: a blank name is filled from another occurrence and
+	 * an exact repeat is accepted, but two different names for one id are a conflict and give NULL.
 	 * PHP stores a decimal id such as "1" as the integer key 1, and any other id (such as "01") as a string key.
 	 *
 	 * @param string|null $ids grupper.box3 (tab-separated ids)
 	 * @param string|null $names grupper.box4 (tab-separated names, same order)
-	 * @return array<int|string, string>
+	 * @param array<int|string, string> $pairs the statuses merged so far (from earlier rows)
+	 * @return array<int|string, string>|null the merged statuses, or NULL when one id has two different names
 	 */
-	function debitorkortStatusPairs($ids, $names): array
+	function debitorkortStatusPairs($ids, $names, array $pairs = array()): ?array
 	{
 		$idList = ((string) $ids === '') ? array() : explode(chr(9), (string) $ids);
 		$nameList = ((string) $names === '') ? array() : explode(chr(9), (string) $names);
-		$pairs = array();
 		foreach ($idList as $i => $id) {
 			$id = trim($id);
-			if ($id !== '' && !array_key_exists($id, $pairs)) {
-				$pairs[$id] = (string) ifset($nameList, $i, '');
+			if ($id === '') {
+				continue;
+			}
+			$name = (string) ifset($nameList, $i, '');
+			if (!array_key_exists($id, $pairs) || $pairs[$id] === '') {
+				$pairs[$id] = $name;
+			} elseif ($name !== '' && $name !== $pairs[$id]) {
+				return null;
 			}
 		}
 		return $pairs;
@@ -61,7 +70,7 @@ if (!function_exists('debitorkortSaveStatusName')) {
 	 * transaction, so two cards adding at the same time queue on them and get different ids. The statuses of every
 	 * row are merged (in id order) and written to every DebInfo row: two cards opened at once in a new company can
 	 * each make a row, and the card and the status filters read whichever row comes first. A status id that has two
-	 * different names on two rows is not guessed at: nothing is written. When there is no row nothing is
+	 * different names (on two rows, or twice within one) is not guessed at: nothing is written. When there is no row nothing is
 	 * created or written here: the card asks the user to open it again, and opening it makes the row. An ordinary
 	 * save never calls this, so a card opened before another card changed the statuses leaves them alone. The names
 	 * are escaped once, where they are written.
@@ -73,7 +82,7 @@ if (!function_exists('debitorkortSaveStatusName')) {
 	 * @param mixed $renameId The id of the status to rename; NULL or '' adds a status
 	 * @return array{result: string, id: string|null} result 'added' or 'renamed' with the status id; 'duplicate'
 	 *         (an added name exists), 'unknown' (the status to rename does not exist), 'missing' (no DebInfo row),
-	 *         'conflict' (one status id has two different names on two DebInfo rows) or 'empty' (no name), each with
+	 *         'conflict' (one status id has two different names, on two rows or within one) or 'empty' (no name), each with
 	 *         id NULL
 	 */
 	function debitorkortSaveStatusName(string $name, $renameId): array
@@ -89,13 +98,10 @@ if (!function_exists('debitorkortSaveStatusName')) {
 		$pairs = array();
 		while ($row = db_fetch_array($q)) {
 			$rows++;
-			foreach (debitorkortStatusPairs($row['box3'], $row['box4']) as $id => $rowName) {
-				if (!array_key_exists($id, $pairs) || $pairs[$id] === '') {
-					$pairs[$id] = $rowName;
-				} elseif ($rowName !== '' && $rowName !== $pairs[$id]) {
-					transaktion('rollback');
-					return array('result' => 'conflict', 'id' => null);
-				}
+			$pairs = debitorkortStatusPairs($row['box3'], $row['box4'], $pairs);
+			if ($pairs === null) {
+				transaktion('rollback');
+				return array('result' => 'conflict', 'id' => null);
 			}
 		}
 		if (!$rows) {
