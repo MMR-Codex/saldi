@@ -57,6 +57,7 @@
 // 20261114 CL/ASR Sikkerhed: two-factor login is one choice of Slået fra, Kode på SMS and Kode på e-mail (it was a tick box, and SMS won whenever there was a phone number). The choice is kept by includes/twoFactor.php.
 // 20261221 CL/MMR SST-869: on a server that cannot send text messages Kode på SMS cannot be chosen and says why (tfa=smsoff).
 //                 Two-factor is not switched on, and the e-mail of a two-factor user is not removed, when that leaves only a phone number there.
+//                 Changed contact details of a two-factor user are checked as they would be stored (16 characters of the number): they are refused when login could send the code nowhere.
 /**
  * Injected by ../includes/connect.php and ../includes/online.php, included below:
  * @var string $brugernavn
@@ -255,9 +256,10 @@ function personal_settings_save(array $post, int $brugerId, string $brugernavn, 
 				if ($current['twofactor'] && $email === '' && $tlf === '') {
 					// login.php sends the second factor to brugere.email/tlf: without both it would skip it.
 					$out['tfa'] = 'missing';
-				} elseif ($current['twofactor'] && !$current['smsReady'] && twofactor_phone_ok($tlf) && !twofactor_email_ok($email)) {
-					// Only a phone number would be left, and this server cannot send a code by SMS (SST-869).
-					$out['tfa'] = 'smsoff';
+				} elseif ($current['twofactor'] && !twofactor_methods(mb_substr($tlf, 0, 16), $email !== '' ? $email : $current['fallbackEmail'], $current['smsReady'])) {
+					// The values as they would be stored leave login nowhere to send the code (SST-869): a number too
+					// short and no usable e-mail, or only a phone number on a server that cannot send SMS.
+					$out['tfa'] = (!$current['smsReady'] && twofactor_phone_ok(mb_substr($tlf, 0, 16))) ? 'smsoff' : 'missing';
 				} elseif (personal_settings_password_ok($brugerId, isset($post['confirm_kode']) ? (string) $post['confirm_kode'] : '')) {
 					db_modify("update brugere set email = '" . db_escape_string($email) . "', tlf = '" . db_escape_string(mb_substr($tlf, 0, 16)) . "' where id = $brugerId", __FILE__ . " linje " . __LINE__);
 					audit_log('user.contact', $brugernavn . ': e-mail/telefon ændret');
@@ -393,14 +395,23 @@ function personal_settings_load(int $brugerId, bool $isRevisor, string $brugerna
 	$u = ($u ?: array()) + array('brugernavn' => $brugernavn, 'email' => '', 'tlf' => '', 'twofactor' => 'f', 'language_id' => 1, 'ansat_id' => 0, 'role_id' => 0);
 	$name = trim((string) $u['brugernavn']);
 	$email = trim((string) $u['email']);
+	// The address login uses for a code when the login's own e-mail is empty: the employee's, else the user name
+	// when that is an address (twofactor_user() in includes/twoFactor.php).
+	$fallbackEmail = '';
 	if ((int) $u['ansat_id'] > 0) {
 		$a = db_fetch_array(db_select("select navn, email from ansatte where id = " . (int) $u['ansat_id'], __FILE__ . " linje " . __LINE__));
 		if ($a && trim((string) $a['navn']) !== '') {
 			$name = trim((string) $a['navn']);
 		}
+		if ($a) {
+			$fallbackEmail = trim((string) $a['email']);
+		}
 		if ($a && $email === '') {
 			$email = trim((string) $a['email']);
 		}
+	}
+	if ($fallbackEmail === '' && twofactor_email_ok($u['brugernavn'])) {
+		$fallbackEmail = trim((string) $u['brugernavn']);
 	}
 	$twofactor = in_array($u['twofactor'], array('t', true, '1', 1), true);
 	// Where a two-factor code can go, and which way is used now: the user's own choice, else SMS when there is a
@@ -461,6 +472,7 @@ function personal_settings_load(int $brugerId, bool $isRevisor, string $brugerna
 		'tfaMethods' => $tfaMethods,
 		'tfaMethod' => $tfaMethod,
 		'smsReady'  => $smsReady,
+		'fallbackEmail' => $fallbackEmail,
 		'language'  => max(1, (int) $sprog_id ?: (int) $u['language_id']),
 		'languages' => $languages,
 		'revisor'   => $isRevisor,

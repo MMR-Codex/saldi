@@ -645,7 +645,7 @@ if ($userId && $db != $sqdb && (int) $db_id !== 1) {
 			$tfaWhy = (!$tfaUser['smsReady'] && twofactor_phone_ok($tfaUser['tlf'])) ? 'tfa_nosms' : 'tfa_nocontact';
 			$tfaAuditNote = ($tfaWhy === 'tfa_nosms') ? ' (serveren kan ikke sende SMS, ingen e-mail til koden)' : ' (ingen telefon eller e-mail til koden)';
 			login_audit('login.2fa_failed', (string) $brugernavn . $tfaAuditNote, (string) $userId);
-			include("../includes/connect.php");
+			include(__DIR__ . "/../includes/connect.php");
 			login($regnskab, $brugernavn, login_throttle_message($tfaWhy, $tfaLang));
 			exit;
 		}
