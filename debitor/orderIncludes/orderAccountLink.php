@@ -25,6 +25,7 @@
 // ----------------------------------------------------------------------
 // 20261221 CL/MMR SST-811 Created: the customer (konto_id) and account number (kontonr) a Gem of debitor/ordre.php saves.
 //                 A number typed on an order already linked to a customer used to be saved next to the old konto_id, and the invoice went to the old customer.
+// 20261221 CL/MMR SST-811 Codex round 2: the guarded move also matches an order whose stored kontonr is NULL (kontonr is null).
 
 /**
  * The customer and account number a Gem of the sales order form (debitor/ordre.php) works on, from the posted Kontonr.
@@ -91,9 +92,10 @@ function orderAccountForPostedNumber(int $orderId, string $postedKontonr, int $p
 	}
 
 	$escapedFoundKontonr = db_escape_string((string)ifset($found, 'kontonr', ''));
-	$escapedStoredKontonr = db_escape_string($storedKontonr);
+	// The order's number as it was read: ordrer.kontonr may be NULL, which the page shows as the same open field as ''.
+	$storedKontonrGuard = ifset($order, 'kontonr') === null ? 'kontonr is null' : "kontonr = '" . db_escape_string($storedKontonr) . "'";
 	$qtxt = "update ordrer set konto_id = '$foundId', kontonr = '$escapedFoundKontonr' where id = '$orderId' ";
-	$qtxt .= "and konto_id = '$storedKontoId' and kontonr = '$escapedStoredKontonr' and status < 3";
+	$qtxt .= "and konto_id = '$storedKontoId' and $storedKontonrGuard and status < 3";
 	db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 	// Read back what the order now has: when it was invoiced or changed in between, the guarded update wrote nothing.
 	$order = db_fetch_array(db_select("select konto_id, kontonr from ordrer where id = '$orderId'", __FILE__ . " linje " . __LINE__));
