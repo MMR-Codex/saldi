@@ -45,6 +45,8 @@ crm.customer.busy	Kunden kunne ikke gemmes. Prøv igen.	The customer could not b
 crm.error.update_required	CRM afventer en systemopdatering. Log ind igen, eller kontakt administratoren.	CRM is waiting for a system update. Sign in again or contact your administrator.	CRM venter på en systemoppdatering. Logg inn igjen eller kontakt administratoren.
 crm.lead.guard	Denne kunde er et lead. Opret tilbud eller ordre fra CRM for at gøre kunden til debitor.	This customer is a lead. Create a quote or order from CRM to make them a debtor.	Denne kunden er et lead. Opprett tilbud eller ordre fra CRM for å gjøre kunden til debitor.
 crm.legacy.use_current	Denne gamle CRM-handling er udgået. Åbn CRM for at fortsætte.	This old CRM action has been retired. Open CRM to continue.	Denne gamle CRM-handlingen er utgått. Åpne CRM for å fortsette.
+dashboard.unpaid.number_heading	Fakturanr./Bilag	Invoice/Voucher	Fakturanr./Bilag
+dashboard.unpaid.voucher	Bilag %s	Voucher %s	Bilag %s
 debtor.card.changed_by_another_user	Kunden er ændret af en anden bruger, efter du åbnede kortet. Dine ændringer er ikke gemt. Kortet viser nu de gemte oplysninger, så indtast dine ændringer igen.	This customer was changed by another user after you opened the card. Your changes were not saved. The card now shows the saved data, so enter your changes again.	Kunden er endret av en annen bruker etter at du åpnet kortet. Endringene dine er ikke lagret. Kortet viser nå de lagrede opplysningene, så skriv inn endringene dine på nytt.
 debtor.order.serial_return_requires_credit_note	Serienumre tages retur på en kreditnota. Åbn fakturaen, varen er solgt på, og klik på Kredit.	Serial numbers are returned on a credit note. Open the invoice the item was sold on and click Credit.	Serienumre tas i retur på en kreditnota. Åpne fakturaen varen er solgt på, og klikk på Kredit.
 debtor.order.warehouse_removed	Lageret på linjen findes ikke længere. Vælg et aktivt lager i feltet Lager på linjen, og prøv igen:	The warehouse on the line no longer exists. Choose an active warehouse in the line's Inventory field and try again:	Lageret på linjen finnes ikke lenger. Velg et aktivt lager i feltet Lager på linjen, og prøv igjen:
@@ -186,11 +188,6 @@ help.ba.task.ba7.step3	Står bankens **Saldo** som 0,00 på alle linjer, er der 
 help.ba.task.ba7.step4	Er der en forskel allerede på første linje, så afstem primo og posteringerne før perioden.	If there is a difference already on the first line, reconcile the opening balance and the entries before the period.	Er det en forskjell allerede på første linje, avstemmer du primo og posteringene før perioden.
 help.ba.task.ba7.title	Find ud af, hvor saldoen afviger	Find where the balance differs	Finn ut hvor saldoen avviker
 help.ba.task.ba7.why	Et rødt beløb i parentes er forskellen mellem bankens saldo og saldoen i Saldi.	A red amount in brackets is the difference between the bank's balance and the balance in Saldi.	Et rødt beløp i parentes er forskjellen mellom bankens saldo og saldoen i Saldi.
-help.ba.task.ba8.show	Pil	Arrow	Pil
-help.ba.task.ba8.step1	Klik pilen op eller ned ud for posteringen til højre.	Click the up or down arrow next to the entry on the right.	Klikk pilen opp eller ned ved posteringen til høyre.
-help.ba.task.ba8.step2	Rækkefølgen gemmes på posteringerne i Saldi.	The order is saved on the entries in Saldi.	Rekkefølgen lagres på posteringene i Saldi.
-help.ba.task.ba8.title	Ret rækkefølgen af posteringer på samme dag	Change the order of entries on the same day	Endre rekkefølgen på posteringer samme dag
-help.ba.task.ba8.why	Saldoen sammenlignes linje for linje, så rækkefølgen på en dag har betydning.	The balance is compared line by line, so the order within a day matters.	Saldoen sammenlignes linje for linje, så rekkefølgen på en dag har betydning.
 help.ba.task.ba9.show	Fejl	Error	Feil
 help.ba.task.ba9.step1	Kontrollér, at det er den rigtige kolonne, der er valgt som **Dato**.	Check that the right column is chosen as **Date**.	Kontroller at det er riktig kolonne som er valgt som **Dato**.
 help.ba.task.ba9.step2	Datoerne skal ligge i et regnskabsår, der er oprettet i Saldi.	The dates must be in a financial year that exists in Saldi.	Datoene må ligge i et regnskapsår som er opprettet i Saldi.
@@ -10123,6 +10120,12 @@ statement.invoices_too_large	Ikke vedhæftet, fordi mailen ellers ville blive fo
 statement.no_open_invoices	Der var ingen åbne fakturaer i perioden at vedhæfte.	There were no open invoices in the period to attach.	Det var ingen åpne fakturaer i perioden å legge ved.
 statement.not_created_not_sent	Kontoudtoget til %s kunne ikke laves eller vedhæftes, så mailen er ikke sendt.	The statement to %s could not be created or attached, so the mail was not sent.	Kontoutskriften til %s kunne ikke lages eller legges ved, så e-posten er ikke sendt.
 statement.too_large_not_sent	Kontoudtoget til %s er ikke sendt, fordi det alene fylder mere end mailens grænse på %s MB.	The statement to %s was not sent because on its own it is larger than the mail limit of %s MB.	Kontoutskriften til %s er ikke sendt fordi den alene er større enn e-postens grense på %s MB.
+stillads.filter_count	Viser %s af %s	Showing %s of %s	Viser %s av %s
+stillads.filter_more	pil ned: forslag uden for listen	down arrow: suggestions outside the list	pil ned: forslag utenfor listen
+stillads.nav.main	Hovedmenu	Main menu	Hovedmeny
+stillads.show_fewer	Vis færre	Show fewer	Vis færre
+stillads.show_rows	Vis alle %s linjer	Show all %s lines	Vis alle %s linjer
+stillads.user.menu	Brugermenu	User menu	Brukermeny
 stock_count.nothing_to_post	Der er ingen optalte varer at bogføre.	There are no counted items to post.	Det er ingen opptalte varer å bokføre.
 users.error.save_failed	Brugeren kunne ikke gemmes. Ingen ændringer er gennemført. Prøv igen.	The user could not be saved. No changes were applied. Try again.	Brukeren kunne ikke lagres. Ingen endringer er gjennomført. Prøv igjen.
 view.gear_new	Tilpas visning: vælg hvad der vises	Customize view: choose what is shown	Tilpass visning: velg hva som vises

@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-15 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-18 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -169,6 +169,9 @@
 //                The rest of that return, and a return without a reference, gets a batch of its own at the line's cost.
 // 20261104 CL/MJ SST-883 levering() hands linjeopdat() the order's department warehouse, so a line on a removed warehouse goes there on Fakturér.
 // 20261106 CDX/NTR Use the shared file writer for momslog.log to apply shared runtime permissions.
+// 20261109 CL/SZ MB-136 ansatopslag(): the contact link URL-encodes the name and escapes its text, so choosing Bo O'Neill no longer saves Bo O.
+//                Without a sort it sorts by 'navn' instead of the bare constant navn, which stopped the lookup with a fatal error on PHP 8.
+//                $charset is now a global there for the escaping.
 // 20261110 CL/MJ SST-959 opret_ordrelinje(): a variant added without a price gets its own sales price, when it has one above 0, instead of the item's.
 // 20261112 CL/MJ SST-959 Not on an item with a quantity discount: m_rabat() only discounts lines at the item's price (CodeRabbit).
 // 20261112 CL/SS MB-49 bogfor_nu(): a POS sale with a card payment that posts nothing is refused instead of set to status 4.
@@ -210,6 +213,7 @@
 // 20261124 CDX/NTR Resolve the master merge by loading both extracted card payment and GLS modules.
 // 20261125 CL/SS MB-49 bogfor_nu(): which payment is a card comes from pos_payment_is_card(), so cash under its Swiss name ('Cash', 'Cash on amount') and a pending terminal row ('!') are not refused.
 // 20261125 CL/ASR Integration: bogfor_nu() counts the cash part of a sale with a Konto part (this line's posting of such a sale on its own) in MB-49's rows posted, as every other row it writes.
+// 20261126 CL/SZ MB-136 ansatopslag(): the sort is one of the four column links, the account id is cast, and a contact without a name prints without a deprecation.
 // 20261130 CDX/NTR Quote the default employee lookup sort column to avoid an undefined constant on PHP 8.
 // 20261201 CDX/NTR Retain the POS line total helper while moving MB-49 posting safeguards into the sales engine.
 // 20261201 CL/MMR SST-1008 batchSalgCostTransferLines(): the cost-transfer lines copy the invoice line's project inside the database (review).
@@ -224,6 +228,7 @@
 //                 The text line casts the order id and position to integers, and a failed INSERT answers with the error text instead of '0' (with $webservice set).
 //                 The branch is chosen on the cast values, so a position that is 0 as a number (such as '0.0') gets the missing-input answer and no row.
 // 20261208 CL/MMR SST-1008 bogfor() and batch_salg(): braces on the one-line bodies in the edited blocks, and the voucher include is anchored with __DIR__ (Codex).
+// 20261209 CL/SZ MB-136 ansatopslag(): the contact name in the link text keeps its readable part when it holds an invalid byte (ENT_SUBSTITUTE, as in the contact field).
 // 20261210 CDX/NTR Merge master while retaining the invoice posting adapters and reverse-charge handling.
 // 20261110 CL/MJ SST-960 A delivery or return of an item with batch control is counted once in lagerstatus, by linjeopdat().
 //                lagerstatus() and its calls in batch_salg_lev() and krediter() are removed.
@@ -232,10 +237,17 @@
 //                "Opret som indkøb" in the batch window gives a new batch.
 // 20261111 CL/MJ SST-924 krediter(): a typed return skips the batch of a purchase that is not received yet (rest NULL), where its units would be lost.
 // 20261112 CL/MJ SST-924 krediter(): a credited sale whose batch is not received yet (rest NULL) goes back on another batch of the item instead (CodeRabbit).
+// 20261211 CL/SZ MB-136 ansatopslag() casts the order id, which finans/ordre.php passes on from the address, before the query and the title use it (review).
 // 20261215 CL/MJ SST-883 krediter(): a credited sale's batch in a warehouse that was taken out of use is skipped, and the return takes a batch in the warehouse linjeopdat() posts it to (CodeRabbit).
 //                linjeopdat() does the same when a line's own delivery of an item without batch control is taken back.
 // 20261215 CL/SS SST-821 sidehoved() menu T: Tilbage follows the returside (e.g. Kassespor, popup luk.php) instead of always the order list; order-list and order targets keep the order list.
 //                The returside goes through nav_sanitize_returside() first: finans/ordre.php passes it straight from the request (review).
+// 20261217 CL/MMR SST-1171 batch_kob(): the order line's price is read with a quoted key, so PHP 8 no longer stops on the constant pris.
+//                 The stock lines take the order line's project, since batch_kob has no projekt column.
+//                 The unused reads of the missing serienr and batch_kob_id columns and the unused counter are gone, and $diff starts at 0.
+//                 Its ids and fiscal year are cast and its text values escaped before they go into SQL, and its one-line if bodies have braces (Codex).
+//                 The quantity is copied as stored; the price calculation is unchanged (Morten 17/12).
+// 20261218 CL/MMR SST-1171 batch_kob(): the text values read from the database are escaped with db_escape_string(..., false), so a LATIN9 ledger keeps their bytes (Saul's review on #1447).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -2424,40 +2436,45 @@ function batch_kob($id, $art)
 	global $valutakurs;
 	global $regnaar;
 
+	# 20261217 ids and the fiscal year are cast, text values escaped before they go into SQL; prices are computed as before (SST-1171)
+	# 20261218 every text value here is read from the database, so it is escaped with false: a LATIN9 ledger keeps its bytes (SST-1171, Saul's review on #1447)
+	$id = (int)$id;
+	$regnaarSql = (int)$regnaar;
+	$fakturadateSql = db_escape_string((string)$fakturadate, false);
+
 	$r = db_fetch_array(db_select("select box6 from grupper where art = 'DIV' and kodenr = '3'", __FILE__ . " linje " . __LINE__));
 	$fifo = $r['box6'];
 
+	$diff = 0; # 20261217 was undefined until a batch row had a price; the price calculation is otherwise as before (SST-1171)
 	$query = db_select("select * from batch_kob where ordre_id = '$id'", __FILE__ . " linje " . __LINE__);
 	while ($row = db_fetch_array($query)) {
-		$x++;
-		$batch_id = $row['id'];
-		$vare_id = $row['vare_id'];
-		$antal = $row['antal'];
-		$projekt = $row['projekt'];
-		$serienr = $row['serienr'];
-		$batch_kob_id = $row['batch_kob_id'];
-		$query2 = db_select("select id, pris, rabat, projekt, bogf_konto from ordrelinjer where id = $row[linje_id]", __FILE__ . " linje " . __LINE__);
+		$batch_id = (int)$row['id'];
+		$vare_id = (int)$row['vare_id'];
+		$antal = db_escape_string((string)$row['antal'], false); # copied as stored (numeric text), not through a float
+		$linje_id = (int)$row['linje_id'];
+		$query2 = db_select("select id, pris, rabat, projekt, bogf_konto from ordrelinjer where id = $linje_id", __FILE__ . " linje " . __LINE__);
 		$row2 = db_fetch_array($query2);
-		$ordre_linje_id = $row2['id'];
+		$ordre_linje_id = (int)$row2['id'];
 		$bogf_konto = $row2['bogf_konto'];
-		$pris = $row2[pris] - ($row2['pris'] * $row2['rabat'] / 100);
+		$projekt = db_escape_string((string)$row2['projekt'], false); # 20261217 batch_kob has no projekt column; only used in SQL (SST-1171)
+		$pris = $row2['pris'] - ($row2['pris'] * $row2['rabat'] / 100);
 		if ($row['pris']) {
 			$diff = $pris - $row['pris'];
 		}
-		db_modify("update batch_kob set pris=$pris, fakturadate='$fakturadate' where id=$batch_id", __FILE__ . " linje " . __LINE__);
+		db_modify("update batch_kob set pris=$pris, fakturadate='$fakturadateSql' where id=$batch_id", __FILE__ . " linje " . __LINE__);
 		$query2 = db_select("select gruppe from varer where id = $vare_id", __FILE__ . " linje " . __LINE__);
 		$row2 = db_fetch_array($query2);
-		$gruppe = $row2['gruppe'];
-		$query2 = db_select("select * from grupper where art='VG' and kodenr='$gruppe' and fiscal_year = '$regnaar'", __FILE__ . " linje " . __LINE__);
+		$gruppe = db_escape_string((string)$row2['gruppe'], false);
+		$query2 = db_select("select * from grupper where art='VG' and kodenr='$gruppe' and fiscal_year = '$regnaarSql'", __FILE__ . " linje " . __LINE__);
 		$row2 = db_fetch_array($query2);
 		$box1 = trim($row2['box1']);
-		$box2 = trim($row2['box2']);
-		$box3 = trim($row2['box3']);
+		$box2 = db_escape_string(trim($row2['box2']), false);
+		$box3 = db_escape_string(trim($row2['box3']), false);
 		$box4 = trim($row2['box4']);
 		$box8 = trim($row2['box8']);
 		$box9 = trim($row2['box9']);
 
-		$r = db_fetch_array(db_select("select box2 from grupper where kodenr='$regnaar' and art='RA'", __FILE__ . " linje " . __LINE__));
+		$r = db_fetch_array(db_select("select box2 from grupper where kodenr='$regnaarSql' and art='RA'", __FILE__ . " linje " . __LINE__));
 		($r['box2'] >= '2015') ? $aut_lager = 'on' : $aut_lager = NULL;
 		if (!$regnaar) {
 			/* echo "regnaar mangler"; */
@@ -2468,22 +2485,26 @@ function batch_kob($id, $art)
 			$box9 = '';
 		}
 
-		if ($bogf_konto)
+		if ($bogf_konto) {
 			$box4 = $bogf_konto;
-		db_modify("update ordrelinjer set bogf_konto=$box4 where id=$ordre_linje_id", __FILE__ . " linje " . __LINE__);
+		}
+		$box4 = db_escape_string((string)$box4, false);
+		db_modify("update ordrelinjer set bogf_konto='$box4' where id=$ordre_linje_id", __FILE__ . " linje " . __LINE__);
 		if ($box9 == 'on' && $box1 && $box2) { # Batchkontrol og lagerværdi føres.
 			$pris = $pris - $diff;
 			$pris = $pris * 1;
-			if ($valutakurs && $pris)
+			if ($valutakurs && $pris) {
 				$pris = $pris * 100 / $valutakurs;
+			}
 			db_modify("insert into ordrelinjer (posnr, antal, pris, rabat, ordre_id, bogf_konto,projekt,saet) values ('-1','$antal','$pris','0','$id','$box3','$projekt','0')", __FILE__ . " linje " . __LINE__);
 			$pris = $pris * -1;
 			db_modify("insert into ordrelinjer (posnr, antal, pris, rabat, ordre_id, bogf_konto,projekt,saet) values ('-1','$antal','$pris','0','$id','$box2','$projekt','0')", __FILE__ . " linje " . __LINE__);
 		} elseif ($box8 == 'on' && $box1 && $box2) { # lagerværdi føres. Tilføjet 20120613 lager blev kun reguleret ved kreditering hvis batch var aktiv  !!!  
 			$r = db_fetch_array(db_select("select kostpris from varer where id = $vare_id", __FILE__ . " linje " . __LINE__));
 			$kostpris = $r['kostpris'] * 1;
-			if ($valutakurs && $kostpris)
+			if ($valutakurs && $kostpris) {
 				$kostpris = $kostpris * 100 / $valutakurs;
+			}
 			db_modify("insert into ordrelinjer (posnr, antal, pris, rabat, ordre_id, bogf_konto,projekt,saet) values ('-1','$antal','$kostpris','0','$id','$box3','$projekt','0')", __FILE__ . " linje " . __LINE__);
 			$kostpris *= -1;
 			db_modify("insert into ordrelinjer (posnr, antal, pris, rabat, ordre_id, bogf_konto,projekt,saet) values ('-1','$antal','$kostpris','0','$id','$box2','$projekt','0')", __FILE__ . " linje " . __LINE__);
@@ -2978,6 +2999,7 @@ function ansatopslag($sort, $fokus, $id)
 {
 	global $bgcolor;
 	global $bgcolor5;
+	global $charset;
 
 	global $menu;
 
@@ -2991,11 +3013,12 @@ function ansatopslag($sort, $fokus, $id)
 
 	}
 
+	$id = (int)$id; // from the address on a lookup (finans/ordre.php)
 	if (!$id)
 		$id = '0';
 	$query = db_select("select konto_id from ordrer where id = $id", __FILE__ . " linje " . __LINE__);
 	$row = db_fetch_array($query);
-	$konto_id = $row['konto_id'];
+	$konto_id = (int)$row['konto_id'];
 
 	$fokus = $fokus . "&konto_id=" . $konto_id;
 
@@ -3009,8 +3032,9 @@ function ansatopslag($sort, $fokus, $id)
 	print " </tr>\n";
 
 
-	$sort = $_GET['sort'];
-	if (!$sort) {
+	# one of the four columns the headings link to
+	$sort = $_GET['sort'] ?? '';
+	if (!in_array($sort, array('navn', 'tlf', 'mobil', 'email'), true)) {
 		$sort = 'navn';
 	}
 
@@ -3027,7 +3051,7 @@ function ansatopslag($sort, $fokus, $id)
 			$color = '#000000';
 		}
 		print "<tr bgcolor=\"$linjebg\">";
-		print "<td><a href='ordre.php?fokus=$fokus&id=$id&kontakt=$row[navn]'>$row[navn]</a></td>";
+		print "<td><a href='ordre.php?fokus=$fokus&id=$id&kontakt=" . urlencode((string)$row['navn']) . "'>" . htmlspecialchars((string)$row['navn'], ENT_QUOTES | ENT_SUBSTITUTE, $charset) . "</a></td>";
 		print "<td> $row[tlf]</td>";
 		print "<td> $row[mobil]</td>";
 		print "<td> $row[email]</td>";

@@ -1,5 +1,5 @@
 <?php
-// --- includes/docsIncludes/poolUpload.php --- ver 5.1.1 --- 2026-12-17 ---
+// --- includes/docsIncludes/poolUpload.php --- ver 5.1.1 --- 2026-12-20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -30,6 +30,8 @@
 // 20261217 CL/SS SST-854 AI scan names an upload <vendor>_<date> only when the file's own name says nothing (poolFilenameIsGeneric()).
 //                Any other file keeps its name, and its subject is that name, not the vendor.
 //                CodeRabbit on PR #1433: the name is judged as the pool stores it (a scanner's encoding and a doubled .pdf removed).
+// 20261220 CL/MMR An upload that matches a pool document no longer reads pool_files.archived itself.
+//                 A company made at 5.1 has no such column, so the duplicate message became a database error.
 
 require_once __DIR__ . '/../std_func.php';
 require_once __DIR__ . '/FileReservation.php';
@@ -264,10 +266,8 @@ function poolUploadRestoreIfArchived($filename, $uploadedAs) {
 	if (!$available || !function_exists('poolArchiveRestoreOnArrival')) {
 		return;
 	}
-	$row = db_fetch_array(db_select("SELECT archived FROM pool_files WHERE filename = '" . db_escape_string($filename) . "'", __FILE__ . ' line ' . __LINE__));
-	if ($row && !empty($row['archived'])) {
-		poolArchiveRestoreOnArrival($filename, $uploadedAs, 'upload');
-	}
+	// It reads the row itself, and only when pool_files has the archive columns (poolArchiveReady()).
+	poolArchiveRestoreOnArrival($filename, $uploadedAs, 'upload');
 }
 
 /**
