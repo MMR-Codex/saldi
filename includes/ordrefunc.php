@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-19 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -246,6 +246,8 @@
 //                 batch() and batch_salg_lev() round the quantities they add and subtract to 3 decimals, so a split such as 0.1 + 0.7 matches 0.8 (Codex).
 //                 batch(): a follow-up delivery takes the quantity delivered now, at most what all earlier deliveries left (it read only the last one) (Codex).
 //                 batch_salg_lev() passes batch() the quantity it posts, as quick invoicing does not store it in ordrelinjer.leveres; batch() casts the line id (Codex).
+// 20261221 CL/MMR SST-1199 levering() adds up earlier deliveries and the total to 3 decimals, so 0.1 + 0.2 + 0.4 of a 0.7 line is no longer «Der er sat for meget til levering».
+//                 Braces on the edited if/else bodies in levering(), batch_salg_lev() and batch() (Codex).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -496,14 +498,16 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 			}
 			for ($x = 1; $x <= $linjeantal; $x++) {
 				$tidl_lev = 0;
-				$qtxt = "select antal from batch_salg where linje_id = $linje_id[$x]";
+				$qtxt = "select antal from batch_salg where linje_id = " . (int)$linje_id[$x];
 				$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+				// 20261221 CL/MMR SST-1199 Quantities have 3 decimals; rounding keeps e.g. 0.1 + 0.2 + 0.4 from adding up to just over 0.7.
 				while ($r = db_fetch_array($q)) {
-					$tidl_lev = $tidl_lev + $r['antal'];
+					$tidl_lev = round($tidl_lev + $r['antal'], 3);
 				}
-				if ($hurtigfakt == 'on')
-					$leveres[$x] = $antal[$x] - $tidl_lev;
-				if (($antal[$x] > 0) && ($antal[$x] < $leveres[$x] + $tidl_lev)) {
+				if ($hurtigfakt == 'on') {
+					$leveres[$x] = round($antal[$x] - $tidl_lev, 3);
+				}
+				if (($antal[$x] > 0) && ($antal[$x] < round($leveres[$x] + $tidl_lev, 3))) {
 					print "<BODY onLoad=\"javascript:alert('Der er sat for meget til levering (pos nr. $posnr[$x])')\">";
 					print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
 					exit;
@@ -973,8 +977,9 @@ function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $ant
 	$res_sum = 0;
 	$res_linje_antal = 0;
 
-	if (!db_fetch_array(db_select("select * from reservation where linje_id = $linje_id", __FILE__ . " linje " . __LINE__)))
+	if (!db_fetch_array(db_select("select * from reservation where linje_id = $linje_id", __FILE__ . " linje " . __LINE__))) {
 		batch($linje_id, $antal);  #Hvis der ikke manuelt er reserveret varer tages automatisk fra den ldste indkbsordre
+	}
 	$query = db_select("select * from reservation where linje_id = $linje_id", __FILE__ . " linje " . __LINE__); #Finder reserverede varer som er koebt hjem
 	while (($row = db_fetch_array($query)) && ($res_sum < $antal)) {
 		$x++;
@@ -1397,8 +1402,9 @@ function batch($linje_id, $qty = null)
 				$lager = $row['kodenr'] * 1;
 			}
 		}
-	} else
+	} else {
 		return; #20190315
+	}
 
 	// 20261219 CL/MMR SST-1199 A follow-up delivery picks what is delivered now, at most what all earlier deliveries of
 	// the line left undelivered. Only the last batch_salg row was read, so a delivery split over two batches counted half.

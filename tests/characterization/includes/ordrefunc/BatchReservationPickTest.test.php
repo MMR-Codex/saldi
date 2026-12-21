@@ -14,6 +14,7 @@
 // 20261219 CL/MMR SST-1199 Codex round 1: fractional splits around a reservation (0.1 + 0.7 = 0.8) and a 0.001 shortage.
 // 20261219 CL/MMR SST-1199 Codex round 2: follow-up and partial deliveries after a delivery split over two batches.
 // 20261219 CL/MMR SST-1199 Codex round 3: quick invoicing after a partial delivery (leveres not stored).
+// 20261221 CL/MMR SST-1199 Codex round 4: a fractional follow-up delivery after a split (0.1 + 0.2 + 0.4 = 0.7) and a 0.001 excess.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -349,6 +350,47 @@ final class BatchReservationPickTest extends CharacterizationTestCase
 
         $this->assertEqualsWithDelta(0.0, self::rest($b['X']), 0.001);
         $this->assertEqualsWithDelta(3.0, self::rest($b['Y']), 0.001);
+    }
+
+    /**
+     * Order A holds 0.2 of X's 0.3; order B of 0.7 is delivered 0.3 (0.1 X + 0.2 Y, two sale rows) and then 0.4. The
+     * earlier deliveries 0.1 + 0.2 plus 0.4 are just over 0.7 in floating point; the second delivery must still pass
+     * the «Der er sat for meget til levering» check, while 0.401 is still refused.
+     */
+    public function test_a_fractional_follow_up_delivery_after_a_split_is_delivered(): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 0.3, 'Y' => 0.6]);
+        [$orderA, $lineA] = $this->order($item, 0.2);
+        self::reserve($lineA, $item, $b['X'], 0.2);
+        [$orderB, $lineB] = $this->order($item, 0.7);
+
+        $this->deliver($orderB, 0.3);
+
+        $sold = self::soldFrom($lineB);
+        $this->assertCount(2, $sold, 'the first delivery is split over both batches');
+        $this->assertEqualsWithDelta(0.1, $sold[$b['X']] ?? 0, 0.0001, 'the free 0.1 on X');
+        $this->assertEqualsWithDelta(0.2, $sold[$b['Y']] ?? 0, 0.0001, '0.2 from Y');
+
+        $this->deliver($orderB, 0.401);
+
+        $this->assertEqualsWithDelta(0.3, array_sum(self::soldFrom($lineB)), 0.0001, '0.401 more than 0.7 is refused');
+        $this->assertEqualsWithDelta(0.3, (float)self::line($lineB)['leveret'], 0.0001);
+        $this->assertEqualsWithDelta(0.4, self::rest($b['Y']), 0.0001);
+
+        $this->deliver($orderB, 0.4);
+
+        $sold = self::soldFrom($lineB);
+        $this->assertEqualsWithDelta(0.1, $sold[$b['X']] ?? 0, 0.0001);
+        $this->assertEqualsWithDelta(0.6, $sold[$b['Y']] ?? 0, 0.0001, 'the last 0.4 from Y');
+        $this->assertEqualsWithDelta(0.7, (float)self::line($lineB)['leveret'], 0.0001, 'B is fully delivered');
+        $this->assertNull(self::one('SELECT linje_id FROM reservation WHERE linje_id = $1', [$lineB]), 'no reservation is left for B');
+        $this->assertEqualsWithDelta(0.0, self::rest($b['Y']), 0.0001);
+
+        $this->deliver($orderA, 0.2);
+
+        $this->assertEqualsWithDelta(0.2, self::soldFrom($lineA)[$b['X']] ?? 0, 0.0001, 'A still gets its 0.2 from X');
+        $this->assertEqualsWithDelta(0.0, self::rest($b['X']), 0.0001);
     }
 
     /** A line's own reservation is not counted as held by someone else. */
