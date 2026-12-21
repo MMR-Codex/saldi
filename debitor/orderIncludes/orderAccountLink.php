@@ -24,8 +24,7 @@
 // Copyright (c) 2026-2026 Danosoft ApS
 // ----------------------------------------------------------------------
 // 20261221 CL/MMR SST-811 Created: the customer (konto_id) and account number (kontonr) a Gem of debitor/ordre.php saves.
-//                 The order's own number used to be saved next to the old konto_id when it was typed on an order already
-//                 linked to a customer, and the invoice was posted to the old customer, because the posting follows konto_id.
+//                 A number typed on an order already linked to a customer used to be saved next to the old konto_id, and the invoice went to the old customer.
 
 /**
  * The customer and account number a Gem of the sales order form (debitor/ordre.php) works on, from the posted Kontonr.

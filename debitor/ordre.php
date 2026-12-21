@@ -252,8 +252,8 @@
 // 20261217 CL/MMR SST-1159 Opening an order without a delivery address no longer stops with «column "shop_id" does not exist» on a database whose ordrer table has no shop_id column.
 //                 There no order counts as a webshop order, so the delivery fields are filled as on any other order.
 // 20261221 CL/MMR SST-811 Gem: the posted Kontonr. and konto_id go through orderAccountForPostedNumber() (orderIncludes/orderAccountLink.php).
-//                 A number typed in the open Kontonr. field of an order already linked to a customer moves the order to that customer, or gives it its
-//                 own customer's number when no customer has it, so the saved kontonr never names another customer than konto_id (the posting follows konto_id).
+//                 A number typed in the open Kontonr. field of an order already linked to a customer moves the order to that customer, or gives it its own customer's number when no customer has it.
+//                 So the saved kontonr never names another customer than konto_id, which the posting follows.
 //                 The two request keys are read with ifset().
 
 /**
