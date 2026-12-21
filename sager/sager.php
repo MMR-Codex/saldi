@@ -64,6 +64,7 @@
 //                 «Vælg antal viste linjer» now sets the number of cases per page (default 50), and the sort order is checked against the sortable columns.
 //                 The advanced-search values are escaped before they go into the query.
 //                 The copy-quote list keeps the quote, case, customer account and status filter in its links and in the page-size form.
+//                 The copy-quote list's «Vis beregning» filter shows only cases with status Beregning (it showed every case).
 
 @session_start();	# Skal angives oeverst i filen??!!
 $s_id=session_id();
@@ -3663,7 +3664,8 @@ function kopi_ordre() {
 	$pr_side=($kopi_ordre_limit=='NULL')?0:(($kopi_ordre_limit)?(int)$kopi_ordre_limit:50);
 	
 	//if ($vis=='ordrebekraeftelse') $where="where status ='Ordrebekræftelse'"; 
-	if ($vis=='tilbud') $where="where status ='Tilbud' "; 
+	if ($vis=='beregning') $where="where status ='Beregning' "; // SST-1043: the left menu's «Vis beregning» filter, as in sagsliste()
+	elseif ($vis=='tilbud') $where="where status ='Tilbud' ";
 	elseif ($vis=='aktiv') $where="where status != 'Tilbud' and status != 'Afsluttet'"; #  status !='Ordrebekræftelse' and
 	elseif ($vis=='afsluttede') $where="where status ='Afsluttet'";
 	else $where='';
