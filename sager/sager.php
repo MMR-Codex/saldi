@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/sager.php --- ver 5.1.1 --- 2026-12-07 ---
+// --- sager/sager.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -55,10 +55,18 @@
 // 20261103 CL/MMR SD-799 Case and task statuses, "Opgave N", the datepicker and the search dropdown labels follow the user's language.
 //                 The piecework date filter's clear button shows its label again.
 // 20261104 CL/MMR SD-799 The datepicker clear-button text is passed to the script as UTF-8.
+// 20261105 CL/LH sagsliste() and ret_sag(): the Ansvarlig and Beregner lists start empty, so a tenant without case responsibles gets an empty dropdown instead of a count() TypeError.
+//                Without a user group with the create/edit-case right, the responsible query is skipped instead of failing in implode().
+// 20261120 CL/MMR MB-158 «funktion» only selects one of the page's own views; any other value shows the case list.
+// 20261125 CL/MMR MB-158 «kontrolskema» is not a view: its function is commented out, so the value shows the case list instead of a fatal error.
+// 20261214 CL/MMR SST-1077 Removed ret_kunde(), which included five debitor files that do not exist.
+//                 funktion=ret_kunde now redirects to the customer card in kunder.php.
+// 20261220 CL/MMR SST-1077 Merge of master (MB-158): the old address funktion=ret_kunde redirects before the list of allowed views, and ret_kunde is no longer in that list, as the page no longer declares it.
 // 20261207 CL/MMR SST-1043 The case list and the copy-quote case list are paged in the database, so every page can be reached and the counter shows the real number of cases.
 //                 «Vælg antal viste linjer» now sets the number of cases per page (default 50), and the sort order is checked against the sortable columns.
 //                 The advanced-search values are escaped before they go into the query.
 //                 The copy-quote list keeps the quote, case, customer account and status filter in its links and in the page-size form.
+// 20261221 CL/MMR SST-1043 Merge of master (MB-158, SST-1077); the case-list paging is unchanged.
 
 @session_start();	# Skal angives oeverst i filen??!!
 $s_id=session_id();
@@ -76,7 +84,7 @@ $s_id=session_id();
 	include("../includes/std_func.php");
 	include_once(__DIR__ . '/sagerIncludes/sagerTxt.php');
 
-	$funktion = if_isset($_GET['funktion']);
+	$funktion = ifset($_GET, 'funktion', null);
 	$sag_id   = if_isset($_GET['sag_id'],0);
 	$sort     = if_isset($_GET['sort']);
 	$nysort   = if_isset($_GET['nysort']);
@@ -86,8 +94,15 @@ $s_id=session_id();
 	$ordre_id = if_isset($_GET['ordre_id'],0);
 	#cho "returside: $returside";
 		
-	if (!$funktion) {
-		($sag_id)?$funktion='':$funktion='sagsliste';  
+	// SST-1077: the old address funktion=ret_kunde is not a view any more; it goes to the customer card before the views are checked.
+	if ($funktion == 'ret_kunde') {
+		redirect_to_customer_card((int)$konto_id, (int)$sag_id);
+	}
+	if (!in_array($funktion, ['sagsliste', 'opret_sag', 'vis_sag', 'ret_opgave', 'ret_sag', 'kopi_ordre', 'sag_kontakt', 'akkordliste', 'ny_kunde'], true)) {
+		$funktion = 'sagsliste';
+	}
+	if (is_string($funktion) && strcasecmp(ltrim($funktion, '\\'), 'redirect_to_customer_card') === 0) {
+		$funktion = 'sagsliste'; // an internal handler, not a view; PHP would also call it with a leading backslash or in another letter case
 	}
 	
 ini_set("display_errors", "0");
@@ -814,6 +829,7 @@ function sagsliste() {
 	
 	// Query til ansvarlig
 	$x=0;
+	$gruppeid=array();
 	$q=db_select("select * from grupper where art='brgrp'",__FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($q)) {
 		$x++;
@@ -823,14 +839,16 @@ function sagsliste() {
 		if($rettigheder[$x]==1) $gruppeid[$x]=$gruppe_id[$x]; // finder de gruppe_id'er som har rettighed til opret/ret sag
 	} 
 	
-	$in_str = "'".implode("', '", $gruppeid)."'"; // formatere '$gruppeid[]' til f.eks. '52','77' osv.
-	
 	$x=0;
-	$q=db_select("select * from ansatte where konto_id=1 and gruppe IN ($in_str) order by id",__FILE__ . " linje " . __LINE__);
-	while ($r=db_fetch_array($q)) {
-		$ansvarlig[$x]=htmlspecialchars($r['navn']);
-		$gruppe[$x]=$r['gruppe']; // gruppe_id fra 'grupper'
-		$x++;
+	$ansvarlig=array();
+	if ($gruppeid) {
+		$in_str = "'".implode("', '", $gruppeid)."'"; // formatere '$gruppeid[]' til f.eks. '52','77' osv.
+		$q=db_select("select * from ansatte where konto_id=1 and gruppe IN ($in_str) order by id",__FILE__ . " linje " . __LINE__);
+		while ($r=db_fetch_array($q)) {
+			$ansvarlig[$x]=htmlspecialchars($r['navn']);
+			$gruppe[$x]=$r['gruppe']; // gruppe_id fra 'grupper'
+			$x++;
+		}
 	}
 	
 /*
@@ -1238,28 +1256,24 @@ function opret_sag() {
 		</div><!-- end of pagin_content -->";
 }
 
-function ret_kunde() {
-
-	global $charset;
-	global $sprog_id;
-	
-	print "<div class=\"content\">";
-	include "../debitor/debkort_save.php";
-	print "	<form name=\"ret_kunde\" action=\"sager.php?funktion=ret_kunde\" method=\"post\">\n";
-	include "../debitor/debkort_load.php";
-	print "		<table border=\"0\"><tbody><tr><td><table><tbody>";
-	include "../debitor/debkort_1.php";
-	print "		</tbody></table></td><td><table><tbody>";
-	include "../debitor/debkort_2.php";
-	print "		</tbody></table></td><td><table><tbody>";
-	include "../debitor/debkort_3.php";
-	print "		</tbody></table></td><tr><tr><td colspan=\"3\"><table><tbody>";
-	include "../debitor/debkort_4.php";
-	print "		</tbody></table></td><tr><tr><td colspan=\"3\" align = \"center\">
-							<input type=\"submit\" accesskey=\"g\" value=\"".findtekst('471|Gem/opdatér', $sprog_id)."\" name=\"submit\" onclick=\"javascript:docChange = false;\">
-						</td></tr></tbody></table>";
-	print "	</form>";
-	print "</div>";
+/**
+ * Sends the old address sager.php?funktion=ret_kunde to the customer card in kunder.php, the same page as the
+ * case's «Til kunde» button, and ends the request.
+ * Uses a Location header, or a meta refresh when output has already started.
+ * Not a view: the page maps funktion=redirect_to_customer_card to the case list before it dispatches.
+ *
+ * @param int $kontoId The customer's adresser id (0 opens kunder.php's empty customer form).
+ * @param int $sagId   The case id, passed on so the customer card can link back to the case.
+ * @return never
+ */
+function redirect_to_customer_card(int $kontoId, int $sagId) {
+	$url = 'kunder.php?funktion=ret_kunde&konto_id=' . $kontoId . '&sag_id=' . $sagId;
+	if (headers_sent()) {
+		print "<meta http-equiv=\"refresh\" content=\"0;URL=" . htmlspecialchars($url) . "\">";
+	} else {
+		header('Location: ' . $url);
+	}
+	exit;
 }
 
 function vis_sag() {
@@ -2974,6 +2988,7 @@ function ret_sag() {
 	
 	// Query til ansvarlig
 	$x=0;
+	$gruppeid=array();
 	$q=db_select("select * from grupper where art='brgrp'",__FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($q)) {
 		$x++;
@@ -2982,13 +2997,15 @@ function ret_sag() {
 		if($rettigheder[$x]==1) $gruppeid[$x]=$gruppe_id[$x]; // finder de gruppe_id'er som har rettighed til opret/ret sag
 	} 
 	
-	$in_str = "'".implode("', '", $gruppeid)."'"; // formatere '$gruppeid[]' til f.eks. '52','77' osv.
-	
 	$x=0;
-	$q=db_select("select * from ansatte where konto_id=1 and gruppe IN ($in_str) order by id",__FILE__ . " linje " . __LINE__);
-	while ($r=db_fetch_array($q)) {
-		$ansvarlig[$x]=htmlspecialchars($r['navn']);
-		$x++;
+	$ansvarlig=array();
+	if ($gruppeid) {
+		$in_str = "'".implode("', '", $gruppeid)."'"; // formatere '$gruppeid[]' til f.eks. '52','77' osv.
+		$q=db_select("select * from ansatte where konto_id=1 and gruppe IN ($in_str) order by id",__FILE__ . " linje " . __LINE__);
+		while ($r=db_fetch_array($q)) {
+			$ansvarlig[$x]=htmlspecialchars($r['navn']);
+			$x++;
+		}
 	}
 	
 	// query til kunde-info

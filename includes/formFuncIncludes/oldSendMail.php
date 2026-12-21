@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/formFuncIncludes/sendMail.php --- patch 4.0.7 --- 2022-11-24 ---
+// --- includes/formFuncIncludes/oldSendMail.php --- ver 5.1.1 --- 2026-12-17 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -20,7 +20,7 @@
 // but WITHOUT ANY KIND OF CLAIM OR WARRANTY.
 // See GNU General Public License for more details.
 //
-// Copyright (c) 2003-2022 Saldi.dk ApS
+// Copyright (c) 2003-2026 Danosoft ApS
 // ----------------------------------------------------------------------
 //
 // 20211028 PHR moved this function rom ../formfunc,php  
@@ -32,7 +32,10 @@
 //                  callers show it regardless of which mailer is loaded.
 // 20260909 Sawaneh SST-759: Rejected recipient feedback names the offending character
 //                  and offers the ASCII suggestion via emailLookalike.php.
-	
+// 20261130 CL/MMR SST-1052 The FTP attachment is fetched with ncftpRun() (no shell) and renamed in PHP.
+// 20261217 CL/SZ MB-250 The 30-second repeat-send check is kept as data in temp/<db>/mailchk.json (mailRepeatCheck.php).
+//                It was written as PHP source to mailchk.php and included on the next send, so a subject could run as code.
+//
 /*if(!class_exists('phpmailer')) {
 	ini_set("include_path", ".:../phpmailer");
 	require_once("class.phpmailer.php");
@@ -164,13 +167,11 @@ print "<!--function send_mails start-->";
 			$mappe=$r['box4'];
 			$undermappe="ordrer";
 			$ftpfilnavn="bilag_".$ordre_id;
-			$fp=fopen("../temp/$db/ftpscript.$bruger_id","w");
-			if ($fp) {
-			fwrite ($fp, "cd $mappe\ncd $undermappe\nget $ftpfilnavn\nbye\n");
+			require_once(__DIR__ . '/../ncftpFunc.php');
+			ncftpRun($box1, $box2, $box3, array("cd $mappe", "cd $undermappe", "get $ftpfilnavn", "bye"), "../temp/$db", "ftplog");
+			if ($mailbilag && file_exists("../temp/$db/$ftpfilnavn")) {
+				rename("../temp/$db/$ftpfilnavn", "../temp/$db/$mailbilag");
 			}
-			fclose($fp);
-			$kommando="cd ../temp/$db\n$exec_path/ncftp ftp://".$box2.":".$box3."@".$box1." < ftpscript.$bruger_id > ftplog\nmv \"$ftpfilnavn\" \"$mailbilag\"\n";
-			system ($kommando);
 		}
 	}
 	
@@ -222,23 +223,13 @@ print "<!--function send_mails start-->";
 		}
 	}
 	$tidspkt=date('U');
-	if (file_exists("../temp/$db/mailchk.php")) {
-		include ("../temp/$db/mailchk.php");
-		if ($ordre_id == $chkOid && $email == $chkMail && $subjekt == $chkSubj && $filnavn == $chkFil && $tidspkt < $chkTid+30) {
-			alert("Vent 30 sekunder inden du sender samme mail igen");
-			return;
-			exit;
-		}
+	// MB-250: the repeat-send check is kept as data (temp/<db>/mailchk.json); it was PHP source that the next send included.
+	include_once(__DIR__ . "/mailRepeatCheck.php");
+	if (mailRepeatTooSoon("../temp/$db", $ordre_id, $email, $subjekt, $filnavn, $tidspkt)) {
+		alert("Vent 30 sekunder inden du sender samme mail igen");
+		return;
 	}
-	$chkfil=fopen("../temp/$db/mailchk.php",'w');
-	fwrite ($chkfil, "<?php\n");
-	fwrite ($chkfil, "$"."chkOid='$ordre_id';\n");
-	fwrite ($chkfil, "$"."chkMail='$email';\n");
-	fwrite ($chkfil, "$"."chkSubj='$subjekt';\n");
-	fwrite ($chkfil, "$"."chkTid='$tidspkt';\n");
-	fwrite ($chkfil, "$"."chkFil='$filnavn';\n");
-	fwrite ($chkfil, "?>\n");
-	fclose($chkfil);	
+	mailRepeatRemember("../temp/$db", $ordre_id, $email, $subjekt, $filnavn, $tidspkt);
 	
 	if ($charset=="UTF-8" || $webservice) {
 #		$subjekt=mb_convert_encoding($subjekt, 'ISO-8859-1', 'UTF-8');
