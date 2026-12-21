@@ -66,7 +66,6 @@
 //                 «Vælg antal viste linjer» now sets the number of cases per page (default 50), and the sort order is checked against the sortable columns.
 //                 The advanced-search values are escaped before they go into the query.
 //                 The copy-quote list keeps the quote, case, customer account and status filter in its links and in the page-size form.
-// 20261221 CL/MMR SST-1043 Merge of master (MB-158, SST-1077); the case-list paging is unchanged.
 
 @session_start();	# Skal angives oeverst i filen??!!
 $s_id=session_id();
