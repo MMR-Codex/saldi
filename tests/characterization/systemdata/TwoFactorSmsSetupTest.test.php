@@ -12,6 +12,7 @@
 //
 // History:
 // 20261221 CL/MMR Created for SST-869.
+// 20261222 CL/SZ Review of PR #1588: the user card offers and accepts the e-mail login falls back to (a user name that is an address).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once dirname(__DIR__, 2) . '/TestCredentials.php';
@@ -167,10 +168,46 @@ final class TwoFactorSmsSetupTest extends CharacterizationTestCase
 		$this->assertStringContainsString('Denne server kan ikke sende SMS', $card['body'], 'the card says the server cannot send SMS');
 	}
 
-	/** @return array{id: int, name: string, role: int} A user without two-factor, with the company's first role. */
-	private function createUser(string $phone, string $email): array
+	/** Review of PR #1588: Personlige indstillinger offers Kode på e-mail for a user name that is an address, as login uses it. */
+	public function testPersonalSettingsOfferTheEmailLoginFallsBackTo(): void
 	{
-		$name = 'sms' . bin2hex(random_bytes(4));
+		$name = 'sms' . bin2hex(random_bytes(4)) . '@example.com';
+		$user = $this->createUser(self::PHONE, '', $name);
+		$jar = $this->login($user['name']);
+
+		$page = self::http('GET', '/systemdata/personalSettings.php?tab=security', [], $jar);
+		$this->assertMatchesRegularExpression('/id="ps-twofactor-email"(?![^>]*disabled)[^>]*>/', $page['body'], 'Kode på e-mail can be chosen');
+		$this->assertStringContainsString($name, $page['body'], 'and says where the code goes');
+	}
+
+	/**
+	 * Review of PR #1588: a two-factor user without an e-mail of its own, whose user name is an address. Login sends the
+	 * code there (twofactor_user()), so the card shows Kode på e-mail, not SMS, and Gem saves without msg=tfa_nosms.
+	 */
+	public function testUserCardUsesTheEmailLoginFallsBackTo(): void
+	{
+		$admin = $this->createUser('', '');
+		$target = $this->createUser(self::PHONE, '', 'sms' . bin2hex(random_bytes(4)) . '@example.com');
+		self::rows("UPDATE brugere SET twofactor = 't' WHERE id = $1", [$target['id']]);
+		$jar = $this->login($admin['name']);
+
+		$card = self::http('GET', '/systemdata/usersRoles.php?tab=users&bruger=' . $target['id'], [], $jar);
+		$this->assertMatchesRegularExpression('/<option value="email" selected>/', $card['body'], 'the card shows Kode på e-mail, as login sends it');
+		$save = self::http('POST', '/systemdata/usersRoles.php', [
+			'csrf_token' => $this->csrf($card['body']), 'action' => 'save_user', 'id' => (string) $target['id'],
+			'brugernavn' => $target['name'], 'role_id' => (string) $target['role'], 'tlf' => self::PHONE, 'email' => '',
+			'twofactor' => 'email',
+		], $jar);
+
+		$this->assertSame(302, $save['status']);
+		$this->assertStringNotContainsString('msg=tfa_', $save['location'], 'Gem is not refused');
+		$this->assertSame('t', $this->twofactorOf($target['id']), 'two-factor stays on');
+	}
+
+	/** @return array{id: int, name: string, role: int} A user without two-factor, with the company's first role. */
+	private function createUser(string $phone, string $email, ?string $name = null): array
+	{
+		$name = $name ?? 'sms' . bin2hex(random_bytes(4));
 		$id = CharacterizationEnv::nextId(self::$tenant, 'brugere');
 		$role = self::one("SELECT to_regclass('roles') IS NOT NULL AS present")['present'] === 't'
 			? self::one('SELECT min(id) AS id FROM roles') : null;

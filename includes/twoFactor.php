@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/twoFactor.php --- ver 5.1.1 --- 2026-12-21 ---
+// --- includes/twoFactor.php --- ver 5.1.1 --- 2026-12-22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -27,6 +27,7 @@
 // 20261204 CL/LH twofactor_user(): a user row that cannot be read counts as two-factor, so the login is refused instead of let in without a code (as index/login.php decided before the merge of master, #1236).
 // 20261221 CL/MMR SST-869: a phone number is no way to send a code on a server that cannot send text messages (no master setting cpsms/apikey, twofactor_sms_ready()).
 //                 twofactor_methods() leaves SMS out there, and twofactor_user() tells login whether that is why no way is left, so a user with an e-mail gets the code by e-mail.
+// 20261222 CL/SZ SST-869 Review of PR #1588: twofactor_fallback_email(), the employee's e-mail or a user name that is an address, shared with the user card.
 //
 // A user with two-factor login (brugere.twofactor) gets a code by text message or by e-mail. Which of the two is the
 // user's own choice, kept in the ledger's settings table (var_grp '2fa', var_name 'method', user_id). Without a
@@ -208,14 +209,8 @@ if (!function_exists('twofactor_is_on')) {
 		$row = db_fetch_array(db_select("select * from brugere where id = $userId", __FILE__ . " linje " . __LINE__));
 		$u = ($row ?: array()) + array('brugernavn' => '', 'email' => '', 'tlf' => '', 'twofactor' => 'f', 'ansat_id' => 0);
 		$email = trim((string) $u['email']);
-		if ($email === '' && (int) $u['ansat_id'] > 0) {
-			$a = db_fetch_array(db_select("select email from ansatte where id = " . (int) $u['ansat_id'], __FILE__ . " linje " . __LINE__));
-			if ($a) {
-				$email = trim((string) $a['email']);
-			}
-		}
-		if ($email === '' && twofactor_email_ok($u['brugernavn'])) {
-			$email = trim((string) $u['brugernavn']);
+		if ($email === '') {
+			$email = twofactor_fallback_email((int) $u['ansat_id'], (string) $u['brugernavn']);
 		}
 		// A user row that cannot be read counts as two-factor (#1236): with no way to send a code, the login is refused.
 		$on = !$row || twofactor_is_on($u['twofactor']);
@@ -228,6 +223,22 @@ if (!function_exists('twofactor_is_on')) {
 			'preferred' => $on ? twofactor_preferred($userId) : '',
 			'smsReady'  => $smsReady,
 		);
+	}
+
+	/**
+	 * The address a code goes to when the login's own e-mail (brugere.email) is empty: the linked employee's e-mail, else
+	 * the user name when it is an address. Shared by login (twofactor_user()) and the user card (systemdata/usersRoles.php),
+	 * so the card offers and accepts the same ways login uses (review of PR #1588).
+	 */
+	function twofactor_fallback_email(int $ansatId, string $brugernavn): string
+	{
+		if ($ansatId > 0) {
+			$a = db_fetch_array(db_select("select email from ansatte where id = " . $ansatId, __FILE__ . " linje " . __LINE__));
+			if ($a && trim((string) $a['email']) !== '') {
+				return trim((string) $a['email']);
+			}
+		}
+		return twofactor_email_ok($brugernavn) ? trim($brugernavn) : '';
 	}
 
 	/** @return array{expire: int, code: string, method: string, sent: array{sms: int, email: int}} */
