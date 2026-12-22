@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/opdat_func/repairBatchStockStatus.php --- ver 5.1.1 --- 2026-12-20 ---
+// --- includes/opdat_func/repairBatchStockStatus.php --- ver 5.1.1 --- 2026-12-22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -35,6 +35,8 @@
 //                 Codex: the sales and purchases are read as sums per item, warehouse and variant, and the rows to move in pages of 500, so a long history fits in memory.
 //                 A quantity that is not a number (NaN) leaves the item's sales alone.
 //                 Codex: the items are read and repaired 1.000 at a time in the same snapshot, with counters and capped texts only, so 40.000 items fit in memory.
+// 20261222 CL/SZ SST-1029 Review (PR #1413): bought minus sold is checked against the batches' rest for every item, not only one with sales to move.
+//                An item that fails it keeps its lagerstatus too and is listed: the item card would count it back from the sales, and the flag would call it repaired.
 
 if (!function_exists('batchStockStatusKey')) {
 	/**
@@ -194,9 +196,10 @@ if (!function_exists('batchSaleWarehousePlan')) {
 	 * Decides for which items with batch control the batch_salg rows get the warehouse batchSaleWarehouseSql() gives
 	 * them, so the item card's recount agrees with the batches (review of PR #1413).
 	 *
-	 * Only for an item whose batches' rest equals varer.beholdning and that has rows to move, and only when afterwards
-	 * bought minus sold equals the batches' rest in every warehouse and variant; otherwise its rows are left alone and
-	 * the item is listed. A quantity that is not a number (PostgreSQL numeric accepts NaN, and a sum with one is NaN)
+	 * Only for an item whose batches' rest equals varer.beholdning, and only when afterwards bought minus sold equals
+	 * the batches' rest in every warehouse and variant; otherwise the item is listed, and repairBatchStockStatus()
+	 * leaves both its batch_salg rows and its lagerstatus alone. That check runs for every such item, also one with no
+	 * rows to move (review of PR #1413). A quantity that is not a number (PostgreSQL numeric accepts NaN, and a sum with one is NaN)
 	 * leaves the item's rows alone too. A row already counted in its batch's warehouse (0 and NULL count as 1) does not
 	 * move, so a second run moves nothing.
 	 *
@@ -218,9 +221,8 @@ if (!function_exists('batchSaleWarehousePlan')) {
 			foreach (if_array($sold, $vareId) as $group) {
 				$moving += (int) $group['moving'];
 			}
-			if (!$moving) {
-				continue;
-			}
+			// Review of PR #1413: checked for every item, not only those with rows to move. The item card recounts
+			// lagerstatus as bought minus sold, so a figure set from the rests where those disagree would not last.
 			$cardStock = batchStockStatusNumber($item['beholdning']);
 			$restTotal = 0.0;
 			$unreadable = $cardStock === null;
@@ -261,7 +263,9 @@ if (!function_exists('batchSaleWarehousePlan')) {
 					continue 2;
 				}
 			}
-			$moves[$vareId] = $moving;
+			if ($moving) {
+				$moves[$vareId] = $moving;
+			}
 		}
 		return array('moves' => $moves, 'listed' => $listed);
 	}
@@ -390,6 +394,14 @@ if (!function_exists('repairBatchStockStatus')) {
 				}
 				$plan = batchStockStatusPlan($items, $rests, $rows);
 				$salePlan = batchSaleWarehousePlan($items, $rests, $bought, $sold);
+				// Review of PR #1413: an item whose sales do not add up to its batches keeps its lagerstatus too; the item
+				// card would count it back from the sales, and the flag would call it repaired.
+				foreach ($salePlan['listed'] as $vareId => $reason) {
+					if (isset($plan['changes'][$vareId])) {
+						unset($plan['changes'][$vareId]);
+						$plan['listed'][$vareId] = "its sales do not add up to the batches' rest ($reason)";
+					}
+				}
 				foreach ($plan['changes'] as $vareId => $itemChanges) {
 					$set = $where = $done = array();
 					foreach ($itemChanges as $id => $change) {

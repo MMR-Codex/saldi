@@ -18,6 +18,8 @@
 // 20261220 CL/MMR SST-1029 Review (PR #1413): the sales get their batch's warehouse, so opening the item card keeps the repair; old credit notes too.
 //                 A quantity that is not a number (NaN) leaves the sales alone, and a long sales history fits a small memory limit (Codex).
 //                 40.000 items with batch control fit a small memory limit too; a failure on the last page rolls back the first (Codex).
+// 20261222 CL/SZ SST-1029 Review (PR #1413): an item whose sales disagree with its batches' rest per warehouse keeps its lagerstatus and is listed, also when no sale moves.
+//                batch() buys as many as its rest, so the fixture's batches add up, and the simulated transfer writes the batch_salg row lagerflyt.php writes.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -60,11 +62,14 @@ final class BatchStockStatusRepairTest extends CharacterizationTestCase
         return $item;
     }
 
-    /** A batch of the item with $rest left (null: a purchase not received yet). */
+    /**
+     * A batch of the item with $rest left (null: a purchase not received yet, with no antal either, as batch_salg() makes one
+     * for a reservation). It buys as many as are left, so with no sales bought minus sold is the rest, as the repair checks.
+     */
     private static function batch(array $item, ?float $rest, ?int $warehouse = 1, int $variant = 0): void
     {
-        self::rows('INSERT INTO batch_kob (vare_id, variant_id, lager, antal, rest, kobsdate) VALUES ($1, $2, $3, 10, $4, now())',
-            [$item['id'], $variant, $warehouse, $rest]);
+        self::rows('INSERT INTO batch_kob (vare_id, variant_id, lager, antal, rest, kobsdate) VALUES ($1, $2, $3, $4, $5, now())',
+            [$item['id'], $variant, $warehouse, $rest, $rest]);
     }
 
     /** A lagerstatus row of the item; returns its id. */
@@ -258,6 +263,8 @@ final class BatchStockStatusRepairTest extends CharacterizationTestCase
             CharacterizationEnv::rows($transfer, 'BEGIN');
             CharacterizationEnv::rows($transfer, 'LOCK TABLE lagerstatus IN ACCESS EXCLUSIVE MODE');
             CharacterizationEnv::rows($transfer, 'UPDATE batch_kob SET rest = rest - 1 WHERE id = $1', [$batchId]);
+            // lagerflyt.php also writes a batch_salg row without order or line for the units leaving.
+            CharacterizationEnv::rows($transfer, 'INSERT INTO batch_salg (batch_kob_id, vare_id, linje_id, ordre_id, salgsdate, antal, lager, variant_id) VALUES ($1, $2, 0, 0, now(), 1, 1, 0)', [$batchId, $item['id']]);
             CharacterizationEnv::rows($transfer, 'INSERT INTO batch_kob (vare_id, variant_id, lager, antal, rest, kobsdate) VALUES ($1, 0, 2, 1, 1, now())', [$item['id']]);
             CharacterizationEnv::rows($transfer, 'UPDATE lagerstatus SET beholdning = beholdning - 1 WHERE id = $1', [$statusId]);
             CharacterizationEnv::rows($transfer, 'INSERT INTO lagerstatus (vare_id, variant_id, lager, beholdning) VALUES ($1, 0, 2, 1)', [$item['id']]);
@@ -453,10 +460,44 @@ final class BatchStockStatusRepairTest extends CharacterizationTestCase
             $this->assertSame('done', $this->repair());
 
             $this->assertNull(self::one('SELECT lager FROM batch_salg WHERE linje_id = $1', [$saleLine])['lager'], 'the sale keeps its warehouse');
-            $this->assertEqualsWithDelta(5.0, self::stockOf($first), 0.001, 'lagerstatus is still repaired from the batches');
+            $this->assertEqualsWithDelta(-1.0, self::stockOf($first), 0.001, 'lagerstatus is left alone too: the item card would count it back from the sales');
+            $this->assertDoesNotMatchRegularExpression('/Repaired: (.*, )?' . preg_quote($item['varenr'], '/') . ' /', self::flagDescription(), 'not called repaired');
             $this->assertMatchesRegularExpression('/Left alone: (.*, )?' . preg_quote($item['varenr'], '/') . '/', self::flagDescription(), 'listed for a manual check');
             $this->assertMatchesRegularExpression('/item ' . preg_quote($item['varenr'], '/') . " \\(vare_id {$item['id']}\\) sales left alone: bought minus sold is not the batches' rest in warehouse 2/", (string)file_get_contents($this->log));
         }, 2.0);
+    }
+
+    /**
+     * Review of PR #1413: the sales are already on their batch's warehouse, so none moves, but the batches' rests (5/5)
+     * disagree with them (bought 10/10, sold 8/2). Setting lagerstatus to 5/5 would not last: the item card counts 2/8.
+     */
+    public function test_sales_on_their_own_warehouse_that_disagree_with_the_rests_leave_lagerstatus_alone(): void
+    {
+        $item = $this->batchItem(10.0);
+        $batch = [];
+        foreach ([1, 2] as $lager) {
+            $batch[$lager] = (int)self::one(
+                'INSERT INTO batch_kob (vare_id, variant_id, lager, antal, rest, kobsdate) VALUES ($1, 0, $2, 10, 5, now()) RETURNING id',
+                [$item['id'], $lager]
+            )['id'];
+        }
+        foreach ([1 => 8, 2 => 2] as $lager => $antal) {
+            self::rows(
+                'INSERT INTO batch_salg (batch_kob_id, vare_id, linje_id, ordre_id, salgsdate, antal, lager, variant_id) VALUES ($1, $2, 0, 0, now(), $3, $4, 0)',
+                [$batch[$lager], $item['id'], $antal, $lager]
+            );
+        }
+        $one = self::statusRow($item, 2.0, 1);
+        $two = self::statusRow($item, 8.0, 2);
+
+        $this->assertSame('done', $this->repair());
+
+        $this->assertEqualsWithDelta(2.0, self::stockOf($one), 0.001, 'warehouse 1 keeps the figure the sales give');
+        $this->assertEqualsWithDelta(8.0, self::stockOf($two), 0.001, 'warehouse 2 keeps the figure the sales give');
+        $flag = self::flagDescription();
+        $this->assertMatchesRegularExpression('/Left alone: (.*, )?' . preg_quote($item['varenr'], '/') . '/', $flag, 'listed for a manual check');
+        $this->assertDoesNotMatchRegularExpression('/Repaired: (.*, )?' . preg_quote($item['varenr'], '/') . ' /', $flag, 'not called repaired');
+        $this->assertMatchesRegularExpression('/item ' . preg_quote($item['varenr'], '/') . " \\(vare_id {$item['id']}\\) left alone: its sales do not add up/", (string)file_get_contents($this->log));
     }
 
     public function test_a_second_run_does_not_move_the_sales_again(): void
