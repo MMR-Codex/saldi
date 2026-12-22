@@ -107,13 +107,13 @@ foreach ($types_expected as $type => $expected) {
 // -------------------------------------------------------
 echo "\n--- Test 3: getKontaktEmail() - fallback chain ---\n";
 // -------------------------------------------------------
-// Request a type that doesn't exist - should fall back to first email
+// Request a type that doesn't exist - falls back to the main address (SST-1225)
 $got = getKontaktEmail($testCustomerId, 'nonexistent_type');
-check(!empty($got), "Fallback for unknown type returns something: '$got'");
+check($got === 'hoved@test.dk', "Fallback for unknown type returns the main address: '$got'");
 
-// Empty type - should return first email
+// Empty type - returns the main address
 $got = getKontaktEmail($testCustomerId, '');
-check(!empty($got), "Empty type returns first email: '$got'");
+check($got === 'hoved@test.dk', "Empty type returns the main address: '$got'");
 
 // Non-existent customer - should return empty
 $got = getKontaktEmail(999999999, 'faktura');
@@ -194,13 +194,12 @@ db_modify("INSERT INTO kontakt_emails (konto_id, email, email_type)
 db_modify("INSERT INTO kontakt_emails (konto_id, email, email_type)
            VALUES ('$testCustomerId', 'second@test.dk', 'faktura')", __FILE__);
 
-// Simulate the sync that debitorkort.php does on save
-$r_primary = db_fetch_array(db_select("SELECT email FROM kontakt_emails WHERE konto_id = '$testCustomerId' ORDER BY id LIMIT 1", __FILE__));
-$sync_email = $r_primary ? db_escape_string($r_primary['email']) : '';
-db_modify("UPDATE adresser SET email = '$sync_email' WHERE id = '$testCustomerId'", __FILE__);
+// The sync that debitorkort.php does on save (SST-1225: only the main address counts)
+include_once __DIR__ . '/../debitor/debitorkortIncludes/kontaktEmails.php';
+debitorkortSyncMainEmail((int)$testCustomerId, false);
 
 $r_check = db_fetch_array(db_select("SELECT email FROM adresser WHERE id = '$testCustomerId'", __FILE__));
-check($r_check['email'] === 'synced@test.dk', "adresser.email synced to first kontakt_email: '{$r_check['email']}'");
+check($r_check['email'] === 'synced@test.dk', "adresser.email synced to the main kontakt_email: '{$r_check['email']}'");
 
 // -------------------------------------------------------
 echo "\n--- Test 11: Email type mapping for formular numbers ---\n";

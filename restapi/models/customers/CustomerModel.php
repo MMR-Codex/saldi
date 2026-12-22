@@ -484,10 +484,14 @@ class CustomerModel
             }
         }
 
-        // Sync primary email back to adresser.email for backward compatibility
-        $r = db_fetch_array(db_select("SELECT email FROM kontakt_emails WHERE konto_id = '$this->id' ORDER BY id LIMIT 1", __FILE__ . " linje " . __LINE__));
-        $sync_email = $r ? db_escape_string($r['email']) : '';
-        db_modify("UPDATE adresser SET email = '$sync_email' WHERE id = '$this->id'", __FILE__ . " linje " . __LINE__);
+        // Sync the main address ('hoved', or no type) back to adresser.email for backward compatibility (SST-1225).
+        // A typed address such as 'ordre' never becomes the customer's email: without a main address,
+        // adresser.email keeps the value this save already wrote (the request's email, or the stored one).
+        $r = db_fetch_array(db_select("SELECT email FROM kontakt_emails WHERE konto_id = '$this->id' AND (email_type IS NULL OR trim(email_type) = '' OR lower(trim(email_type)) = 'hoved') ORDER BY id LIMIT 1", __FILE__ . " linje " . __LINE__));
+        if ($r) {
+            $sync_email = db_escape_string($r['email']);
+            db_modify("UPDATE adresser SET email = '$sync_email' WHERE id = '$this->id'", __FILE__ . " linje " . __LINE__);
+        }
     }
 
     // Getters

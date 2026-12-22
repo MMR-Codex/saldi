@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -156,6 +156,8 @@
 // 20261214 CL/SS SD-910 A customer with contacts and no kontotype gets Erhverv too, so the card shows its contacts, Hjemmeside and EAN-nr.
 // 20261215 CL/SS SD-910 That reload keeps returside, ordre_id and fokus, so Tilbage still goes back to the order.
 // 20261218 CL/MJ SST-1166 A printed invoice overview over several sheets no longer has the buttons on top of its last rows.
+// 20261222 CL/MMR SST-1225 The «E-mail» field only holds the main address ('hoved' or no type).
+//                 An address with a type such as 'ordre' is listed under «Ekstra e-mails» and is no longer saved to adresser.email (debitorkortIncludes/kontaktEmails.php).
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -201,6 +203,7 @@ include_once("../includes/emballage_schema.php");
 include_once(__DIR__ . '/debitorkortIncludes/einvoiceCvrBanner.php');
 include_once(__DIR__ . '/../includes/stdFunc/accountHasEntries.php');
 include_once(__DIR__ . '/debitorkortIncludes/staleSave.php');
+include_once(__DIR__ . '/debitorkortIncludes/kontaktEmails.php');
 $packagingModuleEnabled = (get_settings_value("packagingModuleEnabled", "items", "off") === "on");
 if ($packagingModuleEnabled) ensure_emballage_schema();
 # >> Date picker scripts 
@@ -868,10 +871,8 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 						}
 					}
 
-					// Sync primary email back to adresser.email for backward compatibility
-					$r_primary = db_fetch_array(db_select("SELECT email FROM kontakt_emails WHERE konto_id = '$id' ORDER BY id LIMIT 1", __FILE__ . " linje " . __LINE__));
-					$sync_email = $r_primary ? db_escape_string($r_primary['email']) : '';
-					db_modify("UPDATE adresser SET email = '$sync_email' WHERE id = '$id'", __FILE__ . " linje " . __LINE__);
+					// Sync the main address to adresser.email for backward compatibility; a typed address never counts.
+					debitorkortSyncMainEmail((int)$id, $ke_id && !$ke_val);
 				}
 
 				
@@ -1260,17 +1261,13 @@ if ($id > 0) {
 	(isset($r['stripe_fravalg']) && $r['stripe_fravalg']) ? $stripe_fravalg = 'checked' : $stripe_fravalg = '';
 
 	// Load kontakt_emails for this customer
-	$kontakt_email_ids = array();
-	$kontakt_email_vals = array();
-	$kontakt_email_types = array();
-	$kontakt_email_count = 0;
-	$q_emails = db_select("SELECT * FROM kontakt_emails WHERE konto_id = '$id' ORDER BY id", __FILE__ . " linje " . __LINE__);
-	while ($r_email = db_fetch_array($q_emails)) {
-		$kontakt_email_count++;
-		$kontakt_email_ids[$kontakt_email_count] = $r_email['id'];
-		$kontakt_email_vals[$kontakt_email_count] = htmlentities(trim($r_email['email']), ENT_COMPAT, $charset);
-		$kontakt_email_types[$kontakt_email_count] = htmlentities(trim($r_email['email_type']), ENT_COMPAT, $charset);
-	}
+	// Slot 1 is the main «E-mail» field and only holds the main address (debitorkortIncludes/kontaktEmails.php).
+	$ke_loaded = debitorkortLoadKontaktEmails((int)$id, (string)$charset);
+	$kontakt_email_ids = $ke_loaded['ids'];
+	$kontakt_email_vals = $ke_loaded['vals'];
+	$kontakt_email_types = $ke_loaded['types'];
+	$kontakt_email_count = $ke_loaded['count'];
+	$kontakt_email_rows = $ke_loaded['rows'];
 	##############Load delivery address
 	$delivery_addresses = [];
 	if ($id > 0) {
@@ -1658,16 +1655,18 @@ print "<tr gcolor=$bg><td>" . findtekst('364|Land', $sprog_id) . "<!--tekst 364-
 print "name='land' value=\"$land\" onchange=\"javascript:docChange = true;\"></td></tr>\n";
 // Primary email row
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
-$primary_email = '';
-if ($kontakt_email_count > 0) $primary_email = $kontakt_email_vals[1];
-if (!$primary_email && isset($email)) $primary_email = $email;
+$primary_email = $kontakt_email_vals[1] ?? '';
+// adresser.email is only a stand-in on a card that has no kontakt_emails rows at all (older
+// cards). Once typed rows exist, adresser.email may hold one of them copied there by the old
+// sync, and showing it here would save it back as the main address.
+if (!$primary_email && empty($kontakt_email_rows) && isset($email)) $primary_email = $email;
 if (!isset($mailfakt)) $mailfakt = '';
 if ($primary_email && $mailfakt) $mailfakt = "checked";
 
 print "<tr bgcolor=$bg><td>" . findtekst('365|E-mail', $sprog_id) . "<!--tekst 365--></td><td>";
 print "<input class='inputbox' type='text' size='22' name='kontakt_email_val[1]' value=\"$primary_email\" onchange=\"javascript:docChange = true;\">";
-$primary_id = ($kontakt_email_count > 0) ? $kontakt_email_ids[1] : '0';
-$primary_type = ($kontakt_email_count > 0) ? $kontakt_email_types[1] : 'hoved';
+$primary_id = $kontakt_email_ids[1] ?? '0';
+$primary_type = $kontakt_email_types[1] ?? 'hoved';
 print "<input type='hidden' name='kontakt_email_id[1]' value='$primary_id'>";
 print "<input type='hidden' name='kontakt_email_type[1]' value='$primary_type'>";
 print " <span title=\"" . findtekst('366|Afmærk her hvis modtageren skal modtage tilbud', $sprog_id) . "\"><!--tekst 366--><input class='inputbox' type=checkbox name='mailfakt' $mailfakt> brug mail</span>";
@@ -1727,6 +1726,8 @@ for ($em_i = 2; $em_i <= $kontakt_email_count; $em_i++) {
 	print "<div class='ekstra-email-row' style='margin-bottom:3px;' data-db-id='" . $kontakt_email_ids[$em_i] . "'>";
 	print "<select class='inputbox ke-type' onchange=\"docChange = true; updateEmailCount();\">";
 	$email_types = array('tilbud' => 'Tilbud', 'ordre' => 'Ordre', 'faktura' => 'Faktura/Kreditnota', 'kontoudtog' => 'Kontoudtog', 'rykker' => 'Rykker', 'andet' => 'Andet');
+	// A second main address lands here; keep its own type selected so Gem does not turn it into 'tilbud'.
+	if (!isset($email_types[$kontakt_email_types[$em_i]])) $email_types = array($kontakt_email_types[$em_i] => 'Hoved') + $email_types;
 	foreach ($email_types as $et_val => $et_label) {
 		$et_sel = ($kontakt_email_types[$em_i] == $et_val) ? ' selected' : '';
 		print "<option value='$et_val'$et_sel>$et_label</option>";
