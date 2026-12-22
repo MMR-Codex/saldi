@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/notat.php --- ver 5.1.0 -- 2026-11-10 --
+// --- sager/notat.php --- ver 5.1.1 -- 2026-12-18 --
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -22,7 +22,7 @@
 //
 // Copyright (c) 2009-2026 Danosoft ApS
 // --------------------------------------------------------------------------
-
+//
 // Har lagt javascript i en separat fil ved navn 'jquery.notat.js' 
 // Har rettet diverse html fejl
 // 20141803 email ved 'gem og afslut' er fjernet. søg 20141803-1
@@ -38,6 +38,9 @@
 // 20261104 CL/MMR SD-799 The project status, the "by" labels, the search suggestion labels and the list counter follow the user's language.
 // 20261104 LOE SST-940 Format datotid through datotidTilTekst(), so a text date cannot stop the report.
 // 20261110 CDX/NTR SST-968 Restrict funktion to the page routes and ignore unknown request values.
+// 20261218 CL/MMR SST-1186 find_person() starts $s_navn/$s_email as empty arrays, so «Find person» opens when the own company has no employee to pick.
+//                 Its Ok (ret_note) reads mailvalg/e_mail with if_array(), so Ok with no one to tick or nothing ticked no longer stops the page; besked_til is escaped.
+// 20261218 CL/MMR SST-955 Load jquery.clearable.js in the head of every Dagbog view, because jquery.notat.js calls .clearable() on all of them.
 
 @session_start();
 $s_id = session_id();
@@ -90,7 +93,7 @@ print "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\" \"http:/
 		<link rel=\"stylesheet\" type=\"text/css\" href=\"../css/pajinate.css\">
 		<script type=\"text/javascript\" src=\"../javascript/jquery-1.8.0.min.js\"></script>
 		<script type=\"text/javascript\" src=\"../javascript/jquery.autocomplete.js\"></script>
-		<!--<script type=\"text/javascript\" src=\"../javascript/jquery.clearable.js\"></script>-->
+		<script type=\"text/javascript\" src=\"../javascript/jquery.clearable.js\"></script>
 		<script type=\"text/javascript\" src=\"../javascript/jquery.pajinate.js\"></script>
 		
 		<!--[if lt IE 9]>
@@ -344,6 +347,8 @@ function find_person($id,$sag_id,$sag_fase) {
 	$konto_id = $r['id'] * 1;
 	// Finder egne ansatte 
 	$x = 0;
+	$s_navn  = array(); // SST-1186 stays empty without own employees; count() below needs an array
+	$s_email = array();
 	$q = db_select("select navn,email from ansatte where konto_id = '$konto_id' and email > '' and lukket < '0'",__FILE__ . " linje " . __LINE__); #20160107
 	while ($r = db_fetch_array($q)) {
 		$s_navn[$x]  = $r['navn'];
@@ -467,14 +472,14 @@ function ret_note($id,$sag_id,$sag_fase) {
 // kommer fra 'find_person', som indsætter email(s) i db
 	if (isset($_POST['mail_til']) && $_POST['mail_til']=='Ok'){
 		$besked_til = '';
-		$mailvalg   = $_POST['mailvalg'];
-		$e_mail     = $_POST['e_mail'];
+		$mailvalg   = if_array($_POST, 'mailvalg'); // SST-1186 absent when the picker had no one to tick
+		$e_mail     = if_array($_POST, 'e_mail');
 		for($x=0;$x<count($e_mail);$x++) {
-			if ($mailvalg[$x]=='on') {
+			if (ifset($mailvalg, $x) == 'on') {
 		($besked_til)?$besked_til.=";".$e_mail[$x]:$besked_til=$e_mail[$x];
 			}
 		}
-		if ($besked_til && $id) db_modify("update noter set besked_til='$besked_til' where id='$id'",__FILE__ . " linje " . __LINE__);
+		if ($besked_til && $id) db_modify("update noter set besked_til='" . db_escape_string($besked_til) . "' where id='" . (int)$id . "'",__FILE__ . " linje " . __LINE__);
 	}
 	if (!$sag_id && $sag_nr) { 
 		$r        = db_fetch_array(db_select("select id,status from sager where sagsnr='$sag_nr'",__FILE__ . " linje " . __LINE__));
