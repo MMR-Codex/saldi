@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -251,6 +251,8 @@
 // 20261215 CDX/NTR Sort order lines with equal positions by ID, including when Kredit copies a posted invoice.
 // 20261217 CL/MMR SST-1159 Opening an order without a delivery address no longer stops with «column "shop_id" does not exist» on a database whose ordrer table has no shop_id column.
 //                 There no order counts as a webshop order, so the delivery fields are filled as on any other order.
+// 20261218 CL/MMR SD-665 An empty, blank or text Pos. on an order line counts as 0 again (PHP 7 behaviour), so Gem and Opslag no longer stop with «Unsupported operand types: string * int»; the minus hint is read where it is shown, so it also appears for the first line.
+// 20261221 CL/MMR SD-665 The discount alert «Intet varenummer til kontering af øredifferencer ved rabat» reads its text where it is shown, so it is no longer empty (review of PR #1487).
 // 20261217 CL/MMR SST-1177 The Porto line on a new order escapes the item's description: opret_ordrelinje() stores an item line's description as given, so an apostrophe lost the line.
 //                 The Porto item number from the settings is escaped before the item lookup (Codex review).
 // 20261218 CL/MMR SST-1177 The Porto item number and the item's description are read from the database, so they are escaped with db_escape_string(..., false): a LATIN9 installation keeps their bytes (Saul's review).
@@ -1969,7 +1971,8 @@ if ($b_submit) {
 		$posnr_ny[$x] = trim(if_isset($_POST[$y], 0));
 		if ($posnr_ny[$x] != "-" && $posnr_ny[$x] != "->" && $posnr_ny[$x] != "<-" && !strpos($posnr_ny[$x], '+')) {
 			if ($posnr_ny[$x] == '0') $posnr_ny[$x] = "0,01";
-			$posnr_ny[$x] = afrund((100 * str_replace(",", ".", $posnr_ny[$x])), 0);
+			# SD-665 an empty, blank or text Pos. counts as 0 as on PHP 7; on PHP 8 the bare string made Gem and Opslag fatal
+			$posnr_ny[$x] = afrund((100 * (float)str_replace(",", ".", $posnr_ny[$x])), 0);
 			#      if ($x==0 && $posnr_ny[$x]) $posnr_ny[$x]*=100;  
 		}
 		$y = "vare" . $x;
@@ -2549,13 +2552,16 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 				if ((!strpos($posnr_ny[$x], '+')) && ($id)) {
 					$posnr_ny[$x] = afrund($posnr_ny[$x], 0);
 					if ($posnr_ny[$x] >= 1) {
-						$alert = str_replace("'", "`", findtekst('1841|Hint! Du skal sætte tegnet - (minus) i feltet Pos for at slette en varelinje.', $sprog_id));
 						#						if ($varenr[$x]==$rvnr) $posnr_ny[$x]+=1000;
 						// Only update if linje_id is not empty (to avoid SQL errors with empty id)
 						if ($linje_id[$x]) {
 							db_modify("update ordrelinjer set posnr='$posnr_ny[$x]' where id='$linje_id[$x]'", __FILE__ . " linje " . __LINE__);
 						}
-					} else print "<BODY onLoad=\"javascript:alert('$alert')\">\n";
+					} else {
+						# SD-665 the hint text is read here, so an empty Pos. on the first line shows it too
+						$posHint = str_replace("'", "`", findtekst('1841|Hint! Du skal sætte tegnet - (minus) i feltet \'Pos\' for at slette en varelinje.', $sprog_id));
+						print "<BODY onLoad=\"javascript:alert('$posHint')\">\n";
+					}
 				}
 				if (!isset($projekt[$x])) $projekt[$x] = 0;
 				if (!isset($kdo[$x])) $kdo[$x] = NULL;
@@ -3003,7 +3009,6 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 			db_modify("delete from ordrelinjer where vare_id='$rvid' and ordre_id='$id'", __FILE__ . " linje " . __LINE__);
 			$bruttosum = 0;
 			$bruttosaetsum = 0;
-			$alert = findtekst('1844|Intet varenummer til kontering af øredifferencer ved rabat', $sprog_id);
 			$q = db_select("select * from ordrelinjer where ordre_id = '$id' and varenr != '$rvnr'", __FILE__ . " linje " . __LINE__);
 			while ($r = db_fetch_array($q)) {
 				$ms = $r['momssats'];
@@ -3017,7 +3022,11 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 			}
 			$samlet_rabat = $bruttosum - $samlet_pris;
 			($bruttosum) ? $samlet_rabatpct = afrund(($samlet_rabat) * 100 / $bruttosum, 3) : $samlet_rabatpct = 0;
-		} else print "<BODY onLoad=\"javascript:alert('$alert')\">"; #fejl($id,'Intet varenummer "R" til kontering af øredifferencer ved rabat');
+		} else {
+			# SD-665 the 1844 text is read where it is shown; it was set only in the branch above, so the alert had no text
+			$alert = str_replace("'", "`", findtekst('1844|Intet varenummer til kontering af øredifferencer ved rabat', $sprog_id));
+			print "<BODY onLoad=\"javascript:alert('$alert')\">"; #fejl($id,'Intet varenummer "R" til kontering af øredifferencer ved rabat');
+		}
 		if ($bruttosaetsum == $samlet_pris) $samlet_rabatpct = 0;
 		if ($samlet_rabatpct) {
 			db_modify("update ordrelinjer set rabat=$samlet_rabatpct where ordre_id = '$id'", __FILE__ . " linje " . __LINE__);
