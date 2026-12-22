@@ -20,6 +20,7 @@
 //
 // History:
 // 20261221 CL/MMR SST-861 Created.
+// 20261222 CL/SZ SST-861 Review of PR #1579: the supplier lines' texts are HTML-escaped on the card and come back unchanged on Gem.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -187,6 +188,24 @@ final class PurchaseProposalSetItemTest extends CharacterizationTestCase
         $this->assertMatchesRegularExpression('/name=lev_varenr\[1\] value="L-setWithSupplier"/', $html, 'the supplier line is shown');
         $this->assertStringContainsString($this->supplier['kontonr'] . ':', $html, 'with the supplier account');
         $this->assertStringContainsString("name='supplierLookUp'", $html, 'the Leverandøropslag button is on the card');
+    }
+
+    /** Review of PR #1579: a quote or a tag in the supplier's item number or name is shown as text, and Gem keeps the value. */
+    public function testTheSupplierLineTextsAreEscapedOnTheCard(): void
+    {
+        $itemNo = 'X"><script>alert(861)</script>';
+        self::rows('UPDATE vare_lev SET lev_varenr = $2 WHERE vare_id = $1', [$this->items['setWithSupplier'], $itemNo]);
+        self::rows('UPDATE adresser SET firmanavn = $2 WHERE id = $1', [$this->supplier['id'], 'A&B <i>Lev</i>']);
+
+        $html = $this->card('setWithSupplier');
+        $this->assertStringNotContainsString('<script>alert(861)', $html, 'the item number cannot leave the attribute');
+        $this->assertStringContainsString('value="X&quot;&gt;&lt;script&gt;alert(861)&lt;/script&gt;"', $html);
+        $this->assertStringContainsString(':A&amp;B &lt;i&gt;Lev&lt;/i&gt;', $html, 'the supplier name is text');
+
+        $form = PageForm::fields($html, 'varekort');
+        $this->assertSame($itemNo, $form['lev_varenr[1]'] ?? null, 'the form carries the item number as it is');
+        $this->card('setWithSupplier', [], $form + ['saveItem' => 'Gem']);
+        $this->assertSame($itemNo, $this->supplierLines('setWithSupplier')[0]['lev_varenr'], 'Gem keeps it');
     }
 
     /** A set item without a supplier shows no supplier lines, as before, but can be given a supplier. */

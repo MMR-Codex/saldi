@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-21 ---
+// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -149,6 +149,7 @@
 // 20261116 CL/ASR OK on the Salgspris, Kostpris and Beskrivelse questions clicks Gem only when it is on the card, so a user who may only read items gets no script error.
 // 20261207 CL/LH A variant's stock per warehouse is read from the rows lagerreguler() books (stock_rows_condition()), so a Gem that changes nothing books no stock out of a row saved with warehouse 0 or NULL (review #1199, Loe4g).
 // 20261221 CL/MMR SST-861 A set item (samlevare) shows its supplier lines and has the Leverandøropslag button, so a supplier can be added, changed and removed on the card instead of by SQL.
+// 20261222 CL/SZ SST-861 Review of PR #1579: the supplier's account, name and item number in the supplier lines are HTML-escaped in the install's charset.
 ob_start(); //Starts output buffering
 
 @session_start();
@@ -2050,6 +2051,11 @@ if (!$varenr) {
                 $query = db_select("select kontonr, firmanavn from adresser where id='$lev_id[$x]'", __FILE__ . " linje " . __LINE__);
                 $row = db_fetch_array($query);
                 $y = dkdecimal($kostpris[$x], 2);
+                // the supplier's texts are shown on set cards too now: escaped in the install's charset, so a quote cannot leave the
+                // attribute and a Latin-1 name is not blanked (review of PR #1579)
+                $htmlCharset = !empty($GLOBALS['charset']) ? $GLOBALS['charset'] : ((ifset($GLOBALS, 'db_encode', '') == 'UTF8') ? 'UTF-8' : 'ISO-8859-1');   // as includes/online.php
+                $supplierText = htmlspecialchars((string) ifset($row, 'kontonr', '') . ':' . (string) ifset($row, 'firmanavn', ''), ENT_QUOTES | ENT_SUBSTITUTE, $htmlCharset);
+                $supplierItemNo = htmlspecialchars((string) $lev_varenr[$x], ENT_QUOTES | ENT_SUBSTITUTE, $htmlCharset);
                 print "
 			<td>
 				<span title='Pos = minus sletter leverand&oslash;ren';>
@@ -2057,10 +2063,10 @@ if (!$varenr) {
 				</span>
 			</td>
 			<td> 
-				$row[kontonr]:" . $row['firmanavn'] . "
+				$supplierText
 			</td>
 			<td>
-				<input class=\"inputbox\" type = 'text' style=text-align:right size=9 name=lev_varenr[$x] value=\"$lev_varenr[$x]\" onchange=\"javascript:docChange = true;\">
+				<input class=\"inputbox\" type = 'text' style=text-align:right size=9 name=lev_varenr[$x] value=\"$supplierItemNo\" onchange=\"javascript:docChange = true;\">
 			</td>
 			<td style=text-align:right>
 				<input class=\"inputbox\" type = 'text' style=text-align:right size=9 name=kostpris[$x] value=\"$y\" onchange=\"javascript:docChange = true;\">
