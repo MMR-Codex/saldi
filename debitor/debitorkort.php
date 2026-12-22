@@ -1659,7 +1659,8 @@ $primary_email = $kontakt_email_vals[1] ?? '';
 // main address; a typed address from kontakt_emails is never shown here (SST-1225).
 if (!$primary_email && isset($email)) $primary_email = $email;
 if (!isset($mailfakt)) $mailfakt = '';
-if ($primary_email && $mailfakt) $mailfakt = "checked";
+// «brug mail» stays ticked when the card has any address, also when the only ones are typed rows under «Ekstra e-mails» (SST-1225).
+if ($mailfakt && ($primary_email || $kontakt_email_count > 1)) $mailfakt = "checked";
 
 print "<tr bgcolor=$bg><td>" . findtekst('365|E-mail', $sprog_id) . "<!--tekst 365--></td><td>";
 print "<input class='inputbox' type='text' size='22' name='kontakt_email_val[1]' value=\"$primary_email\" onchange=\"javascript:docChange = true;\">";
@@ -1680,7 +1681,7 @@ $ke_chevron_class = 'chip-chevron';
 $ke_type_labels = array('tilbud' => 'Tilbud', 'ordre' => 'Ordre', 'faktura' => 'Faktura', 'kontoudtog' => 'Kontoudtog', 'rykker' => 'Rykker', 'andet' => 'Andet');
 $ke_type_counts = array();
 for ($ke_ci = 2; $ke_ci <= $kontakt_email_count; $ke_ci++) {
-	$ke_t = $kontakt_email_types[$ke_ci];
+	$ke_t = strtolower(trim(html_entity_decode($kontakt_email_types[$ke_ci], ENT_QUOTES, $charset)));
 	if (!isset($ke_type_counts[$ke_t])) $ke_type_counts[$ke_t] = 0;
 	$ke_type_counts[$ke_t]++;
 }
@@ -1724,10 +1725,17 @@ for ($em_i = 2; $em_i <= $kontakt_email_count; $em_i++) {
 	print "<div class='ekstra-email-row' style='margin-bottom:3px;' data-db-id='" . $kontakt_email_ids[$em_i] . "'>";
 	print "<select class='inputbox ke-type' onchange=\"docChange = true; updateEmailCount();\">";
 	$email_types = array('tilbud' => 'Tilbud', 'ordre' => 'Ordre', 'faktura' => 'Faktura/Kreditnota', 'kontoudtog' => 'Kontoudtog', 'rykker' => 'Rykker', 'andet' => 'Andet');
-	// A second main address lands here; keep its own type selected so Gem does not turn it into 'tilbud'.
-	if (!isset($email_types[$kontakt_email_types[$em_i]])) $email_types = array($kontakt_email_types[$em_i] => 'Hoved') + $email_types;
+	// Types match case-insensitively, as the recipient lookups do. A type outside the list (a second main
+	// address, or a custom value from an API) keeps its stored value as its own option, so Gem does not turn
+	// it into 'tilbud'; only a blank or 'hoved' type is labelled Hoved (SST-1225).
+	$et_raw = trim(html_entity_decode($kontakt_email_types[$em_i], ENT_QUOTES, $charset));
+	$et_cur = strtolower($et_raw);
+	if (!isset($email_types[$et_cur])) {
+		$et_label = ($et_cur === '' || $et_cur === 'hoved') ? 'Hoved' : htmlspecialchars($et_raw, ENT_QUOTES, $charset);
+		print "<option value='" . htmlspecialchars($et_raw, ENT_QUOTES, $charset) . "' selected>$et_label</option>";
+	}
 	foreach ($email_types as $et_val => $et_label) {
-		$et_sel = ($kontakt_email_types[$em_i] == $et_val) ? ' selected' : '';
+		$et_sel = ($et_cur === $et_val) ? ' selected' : '';
 		print "<option value='$et_val'$et_sel>$et_label</option>";
 	}
 	print "</select> ";

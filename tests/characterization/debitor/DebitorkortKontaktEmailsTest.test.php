@@ -98,5 +98,8 @@ final class DebitorkortKontaktEmailsTest extends TestCase
         self::assertStringNotContainsString("SELECT email FROM kontakt_emails WHERE konto_id = '\$id' ORDER BY id LIMIT 1", $page);
         self::assertStringNotContainsString("SELECT * FROM kontakt_emails WHERE konto_id = '\$id' ORDER BY id", $page);
         self::assertStringContainsString('if (!$primary_email && isset($email)) $primary_email = $email;', $page, 'adresser.email is the stand-in for an empty main slot');
+        self::assertStringContainsString('if ($mailfakt && ($primary_email || $kontakt_email_count > 1)) $mailfakt = "checked";', $page, '«brug mail» stays ticked on a card whose only addresses are typed rows');
+        self::assertStringContainsString('$et_cur = strtolower($et_raw);', $page, 'extra e-mail types match case-insensitively');
+        self::assertStringContainsString("\$et_label = (\$et_cur === '' || \$et_cur === 'hoved') ? 'Hoved' : htmlspecialchars(\$et_raw, ENT_QUOTES, \$charset);", $page, 'only a blank or hoved type is labelled Hoved');
     }
 }
