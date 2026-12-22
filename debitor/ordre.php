@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-21 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -257,6 +257,8 @@
 //                 A number typed in the open Kontonr. field of an order already linked to a customer moves the order to that customer, or gives it its own customer's number when no customer has it.
 //                 So the saved kontonr never names another customer than konto_id, which the posting follows.
 //                 The two request keys are read with ifset().
+// 20261222 CL/SZ SST-811 Review of PR #1590: the typed customer is only looked up at the start of the POST; only Gem moves the order, and not a case order.
+//                A moved order reads that customer's card (header, group, terms; a closed customer is refused), and konto_id and kontonr are written together before anything else is saved.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -1486,10 +1488,13 @@ if ($b_submit) {
 	// Don't cast kontonr to int, until tables are all updated such that no values like; 002343, 0048322, etc. which are currently valid, but would be changed if cast to int.
 	$postedKontonr = (string)ifset($_POST, 'kontonr', 0);
 	$konto_id = (int)ifset($_POST, 'konto_id', 0); #20210719
+	$accountMove = null;
 	if ($id && $postedKontonr) { # SST-811: the number saved below always belongs to konto_id, the customer the posting follows
-		$account = orderAccountForPostedNumber((int)$id, $postedKontonr, $konto_id);
+		// Only Gem moves an order to the customer whose number was typed, and never a case order (its customer is the case's).
+		$account = orderAccountForPostedNumber((int)$id, $postedKontonr, $konto_id, $b_submit === 'Gem' && !$sag_workflow_case_id);
 		$konto_id = $account['konto_id'];
 		$postedKontonr = $account['kontonr'];
+		$accountMove = $account['move'];   // written below, once that customer's card is read (orderAccountMove())
 	}
 	$kontonr = db_escape_string($postedKontonr); # SD-639: was raw request input reaching the SQL below unescaped
 	$firmanavn = isset($_POST['firmanavn']) ? db_escape_string(trim($_POST['firmanavn'])) : '';
@@ -2237,6 +2242,10 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 			$mail_fakt = $wf_case_card['mailfakt'];
 		}
 		unset($wf_case_card);
+	} elseif ($accountMove) {
+		// SST-811 (review of PR #1590): the order moves to another customer, so it takes that customer's header, group and
+		// terms, and a closed customer is refused, before anything is written.
+		$order_customer = db_fetch_array(db_select("select * from adresser where id = '" . (int)$konto_id . "' and art='D'", __FILE__ . " linje " . __LINE__));
 	} elseif ($kontonr && !$firmanavn) {
 		$order_customer = db_fetch_array(db_select("select * from adresser where kontonr = '$kontonr' and art='D'", __FILE__ . " linje " . __LINE__));
 	}
@@ -2325,7 +2334,18 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 			exit;
 		}
 	}
+	if ($accountMove) {
+		$lev_navn = $lev_firmanavn;   // SST-811: an existing order saves its delivery name as lev_navn, with the delivery address above
+	}
 	unset($order_customer);
+	if ($accountMove && $id) {
+		// SST-811: konto_id and kontonr move together, before the lines and the header are saved; an order invoiced or
+		// changed since the form was drawn is shown again as it is now, and its lines and header are not saved.
+		if (!orderAccountMove((int)$id, $accountMove, (int)$konto_id, (string)$postedKontonr)) {
+			print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">\n";
+			exit;
+		}
+	}
 	if (!$id && !$gl_id && $konto_id && $firmanavn) {  # Opretter ny ordre fra konto id
 		$phone = str_replace('', '', $phone);
 		if (strlen($phone) > 15) {
