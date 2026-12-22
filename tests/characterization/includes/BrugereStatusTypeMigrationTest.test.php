@@ -46,7 +46,7 @@ final class BrugereStatusTypeMigrationTest extends TestCase
         // (pg_send_query/pg_get_result report the error without a PHP warning, as the deliberate failure test expects one).
         eval('
             function db_select($q, $where = "", $global = false) {
-                if (str_contains($q, "pg_advisory_lock(") && isset($GLOBALS["__bst_on_lock"])) {
+                if (str_contains($q, "pg_try_advisory_lock(") && isset($GLOBALS["__bst_on_lock"])) {
                     ($GLOBALS["__bst_on_lock"])();
                 }
                 pg_send_query($GLOBALS["__bst_conn"], $q);
@@ -59,6 +59,7 @@ final class BrugereStatusTypeMigrationTest extends TestCase
             }
             function db_modify($q, $where = "", $global = false) { return db_select($q, $where); }
             function db_fetch_array($r) { return pg_fetch_array($r); }
+            function db_escape_string($value) { return pg_escape_string($GLOBALS["__bst_conn"], $value); }
         ');
         require_once dirname(__DIR__, 3) . '/includes/opdat_func/databaseDialect.php';
         self::exec('SET search_path TO pg_temp');
@@ -75,6 +76,7 @@ final class BrugereStatusTypeMigrationTest extends TestCase
     /** Runs the migration block of includes/betweenUpdates.php with the variables that file sets before it. */
     private static function runBlock(): void
     {
+        global $db_type;
         $src = (string) file_get_contents(dirname(__DIR__, 3) . '/includes/betweenUpdates.php');
         $start = strpos($src, '// 20261214 CL/MMR SST-1141 Older PostgreSQL ledgers');
         self::assertNotFalse($start, 'the brugere.status block is missing from includes/betweenUpdates.php');
@@ -211,11 +213,11 @@ final class BrugereStatusTypeMigrationTest extends TestCase
         self::assertSame(array('closed' => 'false', 'open' => 'true'), self::statuses());
     }
 
-    public function testALoginThatWaitedForTheLockFindsTheColumnConvertedAndDoesNotConvertAgain(): void
+    public function testTheTypeIsRecheckedAfterAcquiringTheLock(): void
     {
         self::exec("CREATE TEMP TABLE brugere (id integer PRIMARY KEY, brugernavn text, status varchar DEFAULT '1')");
         self::exec("INSERT INTO brugere (id, brugernavn, status) VALUES (1, 'closed', 'false'), (2, 'open', 't')");
-        // While this login waits for the lock, another login converts the column (as the block does) and releases the lock.
+        // Simulate another login completing the conversion just before this login acquires the lock.
         $GLOBALS['__bst_on_lock'] = function (): void {
             unset($GLOBALS['__bst_on_lock']);
             self::exec("ALTER TABLE brugere ALTER COLUMN status DROP DEFAULT, ALTER COLUMN status TYPE boolean USING CASE WHEN status::text IN ('f', '0', 'false') THEN false WHEN lower(trim(status::text)) IN ('t', 'true', '1', 'on') THEN true END");
@@ -234,6 +236,32 @@ final class BrugereStatusTypeMigrationTest extends TestCase
         self::assertSame($GLOBALS['__bst_relfilenode'], self::relfilenode(), 'no second rewrite once the type is read again under the lock');
         self::assertSame('boolean', self::columnType());
         self::assertSame(array('closed' => 'false', 'open' => 'true'), self::statuses());
+        self::assertSame(0, self::advisoryLocksHeld());
+    }
+
+    public function testTheConversionSkipsABusyAdvisoryLockAndCanRetry(): void
+    {
+        self::exec('CREATE TEMP TABLE brugere (status smallint DEFAULT 1)');
+        $other = TestDatabase::connect(TestDatabase::sqlFixture(static::class)->name());
+        $key = "hashtext('saldi_brugere_status_type')";
+        try {
+            self::assertSame('t', pg_fetch_result(pg_query($other, "SELECT pg_try_advisory_lock($key)"), 0, 0));
+            self::exec("SET statement_timeout = '2s'");
+
+            self::runBlock();
+
+            self::assertSame('smallint', self::columnType());
+            self::assertSame('1', self::columnDefault());
+            self::assertSame(0, self::advisoryLocksHeld());
+            self::assertSame('t', pg_fetch_result(pg_query($other, "SELECT pg_advisory_unlock($key)"), 0, 0));
+        } finally {
+            pg_close($other);
+            self::exec('SET statement_timeout = 0');
+        }
+
+        self::runBlock();
+
+        self::assertSame('boolean', self::columnType());
         self::assertSame(0, self::advisoryLocksHeld());
     }
 

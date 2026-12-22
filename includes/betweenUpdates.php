@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.20
+// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.22
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -89,6 +89,7 @@
 // 20261215 CL/MMR SST-1141 Review (PR #1344): the closed values are read without case and surrounding spaces too, so 'False' or ' f' stays closed.
 // 20261218 CL/MMR SST-1141 Merge of master: the brugere.status conversion stays the last entry, after SD-816's accountant-panel schema step.
 // 20261220 CL/MMR SST-1141 Review (PR #1344): the brugere.status conversion waits at most 3 seconds for the table lock (lock_timeout), so a long transaction such as a backup cannot hold every login of the ledger.
+// 20261222 CDX/NTR SST-1141 Skip the brugere.status conversion when another session holds its advisory lock.
 
 /**
  * Injected by includes/connect.php via the entry page that includes this file:
@@ -1095,8 +1096,9 @@ if (isset($GLOBALS['db'], $GLOBALS['sqdb'])) {
 // The column becomes boolean once, read without case and surrounding spaces: 'f' and '0' (closed at the login) and 'false'
 // (closed in varchar) become false, so 'False' or ' f' is not opened again; 't', 'true', '1' and 'on' become true, anything else NULL (active, as the login has always let such a user in; the
 // user count of the subscription and Assist then treat them as active too). MySQL/MariaDB are left as they are.
-// No step above reads brugere.status in SQL. One login at a time converts (a session lock); a login that waited reads the type
-// again and finds it boolean. Dropping the default and changing the type is one statement, so a failure (e.g. a view on the
+// No step above reads brugere.status in SQL. A login skips the conversion if another session holds the advisory lock.
+// After acquiring the lock, recheck the type in case another session already converted it.
+// Dropping the default and changing the type is one statement, so a failure (e.g. a view on the
 // column) leaves type and default as they were. The statement is sent with pg_send_query() on the company connection, so a
 // rejection gives PostgreSQL's reason for the error log instead of a PHP warning from db_modify(); the login goes on and the
 // next login tries again. (DDL has no activity log, so nothing of db_modify() is missed.)
@@ -1105,10 +1107,10 @@ if (isset($GLOBALS['db'], $GLOBALS['sqdb'])) {
 // such as pg_dump during a backup, makes this login and every other reader of brugere wait until it ends; with it, the login
 // logs the timeout and goes on, and a later login converts the column.
 if (!$sawanehMysql) {
+	require_once __DIR__ . '/database/compatibility.php';
 	$qtxt = "SELECT data_type AS data_type FROM information_schema.columns WHERE table_name='brugere' and column_name='status'" . $sawanehSchema;
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-	if ($r && strtolower((string) $r['data_type']) !== 'boolean') {
-		db_select("SELECT pg_advisory_lock(hashtext('saldi_brugere_status_type'))", __FILE__ . " linje " . __LINE__);
+	if ($r && strtolower((string) $r['data_type']) !== 'boolean' && db_lock('saldi_brugere_status_type', 0)) {
 		try {
 			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 			if ($r && strtolower((string) $r['data_type']) !== 'boolean') {
@@ -1124,7 +1126,7 @@ if (!$sawanehMysql) {
 				}
 			}
 		} finally {
-			db_select("SELECT pg_advisory_unlock(hashtext('saldi_brugere_status_type'))", __FILE__ . " linje " . __LINE__);
+			db_unlock('saldi_brugere_status_type');
 		}
 	}
 }
