@@ -156,7 +156,7 @@
 // 20261214 CL/SS SD-910 A customer with contacts and no kontotype gets Erhverv too, so the card shows its contacts, Hjemmeside and EAN-nr.
 // 20261215 CL/SS SD-910 That reload keeps returside, ordre_id and fokus, so Tilbage still goes back to the order.
 // 20261218 CL/MJ SST-1166 A printed invoice overview over several sheets no longer has the buttons on top of its last rows.
-// 20261222 CL/MMR SST-1225 The «E-mail» field only holds the main address ('hoved' or no type).
+// 20261222 CL/MMR SST-1225 The «E-mail» field only holds the main address ('hoved' or no type), or adresser.email when there is none.
 //                 An address with a type such as 'ordre' is listed under «Ekstra e-mails» and is no longer saved to adresser.email (debitorkortIncludes/kontaktEmails.php).
 
 /**
@@ -872,7 +872,7 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 					}
 
 					// Sync the main address to adresser.email for backward compatibility; a typed address never counts.
-					debitorkortSyncMainEmail((int)$id, $ke_id && !$ke_val);
+					debitorkortSyncMainEmail((int)$id);
 				}
 
 				
@@ -1267,7 +1267,6 @@ if ($id > 0) {
 	$kontakt_email_vals = $ke_loaded['vals'];
 	$kontakt_email_types = $ke_loaded['types'];
 	$kontakt_email_count = $ke_loaded['count'];
-	$kontakt_email_rows = $ke_loaded['rows'];
 	##############Load delivery address
 	$delivery_addresses = [];
 	if ($id > 0) {
@@ -1656,10 +1655,9 @@ print "name='land' value=\"$land\" onchange=\"javascript:docChange = true;\"></t
 // Primary email row
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
 $primary_email = $kontakt_email_vals[1] ?? '';
-// adresser.email is only a stand-in on a card that has no kontakt_emails rows at all (older
-// cards). Once typed rows exist, adresser.email may hold one of them copied there by the old
-// sync, and showing it here would save it back as the main address.
-if (!$primary_email && empty($kontakt_email_rows) && isset($email)) $primary_email = $email;
+// Without a main address the field shows adresser.email (id 0, type 'hoved'), so Gem saves it as the
+// main address; a typed address from kontakt_emails is never shown here (SST-1225).
+if (!$primary_email && isset($email)) $primary_email = $email;
 if (!isset($mailfakt)) $mailfakt = '';
 if ($primary_email && $mailfakt) $mailfakt = "checked";
 

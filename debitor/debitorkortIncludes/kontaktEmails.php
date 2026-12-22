@@ -21,7 +21,7 @@
 // GNU General Public License for more details.
 //
 // Copyright (c) 2026 Danosoft ApS
-// 20261222 CL/MMR SST-1225 Created. The card's main «E-mail» field only holds the main address ('hoved', or a row without a type).
+// 20261222 CL/MMR SST-1225 Created. The card's main «E-mail» field only holds the main address ('hoved', or a row without a type), or adresser.email when there is none.
 //                 A typed address (for example 'ordre' for order confirmations) is listed under «Ekstra e-mails» and is never shown, saved or synced to adresser.email as the customer's e-mail.
 
 /**
@@ -36,7 +36,7 @@ function debitorkortMainEmailCondition(): string
  * Loads the customer's addresses for the card. Slot 1 is the main address, or an empty slot with
  * id 0 and type 'hoved' when there is none; every other row follows from slot 2 in id order.
  *
- * @return array{ids: array<int, int|string>, vals: array<int, string>, types: array<int, string>, count: int, rows: int}
+ * @return array{ids: array<int, int|string>, vals: array<int, string>, types: array<int, string>, count: int}
  */
 function debitorkortLoadKontaktEmails(int $id, string $charset): array
 {
@@ -44,13 +44,11 @@ function debitorkortLoadKontaktEmails(int $id, string $charset): array
 	$vals = array(1 => '');
 	$types = array(1 => 'hoved');
 	$count = 1;
-	$rows = 0;
 	if ($id <= 0) {
-		return array('ids' => $ids, 'vals' => $vals, 'types' => $types, 'count' => $count, 'rows' => $rows);
+		return array('ids' => $ids, 'vals' => $vals, 'types' => $types, 'count' => $count);
 	}
 	$q = db_select("SELECT id, email, email_type FROM kontakt_emails WHERE konto_id = '$id' ORDER BY id", __FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($q)) {
-		$rows++;
 		$type = trim((string)$r['email_type']);
 		if (!$ids[1] && ($type === '' || strtolower($type) === 'hoved')) {
 			$slot = 1;
@@ -61,22 +59,19 @@ function debitorkortLoadKontaktEmails(int $id, string $charset): array
 		$vals[$slot] = htmlentities(trim((string)$r['email']), ENT_COMPAT, $charset);
 		$types[$slot] = htmlentities($type, ENT_COMPAT, $charset);
 	}
-	return array('ids' => $ids, 'vals' => $vals, 'types' => $types, 'count' => $count, 'rows' => $rows);
+	return array('ids' => $ids, 'vals' => $vals, 'types' => $types, 'count' => $count);
 }
 
 /**
- * Copies the main address to adresser.email after a save. With no main address left,
- * adresser.email is cleared only when this save removed the main address, and otherwise
- * left as it is, so a typed address never becomes the customer's e-mail.
+ * Copies the main address to adresser.email after a save, or clears adresser.email when the card
+ * has no main address left. The card shows adresser.email in the empty main slot and saves it as
+ * the main address, so a card without a main address after the save had an empty «E-mail» field.
+ * A typed address never becomes the customer's e-mail.
  */
-function debitorkortSyncMainEmail(int $id, bool $mainRemoved): void
+function debitorkortSyncMainEmail(int $id): void
 {
 	if ($id <= 0) return;
 	$r = db_fetch_array(db_select("SELECT email FROM kontakt_emails WHERE konto_id = '$id' AND " . debitorkortMainEmailCondition() . " ORDER BY id LIMIT 1", __FILE__ . " linje " . __LINE__));
-	if ($r) {
-		$email = db_escape_string((string)$r['email']);
-		db_modify("UPDATE adresser SET email = '$email' WHERE id = '$id'", __FILE__ . " linje " . __LINE__);
-	} elseif ($mainRemoved) {
-		db_modify("UPDATE adresser SET email = '' WHERE id = '$id'", __FILE__ . " linje " . __LINE__);
-	}
+	$email = $r ? db_escape_string((string)$r['email']) : '';
+	db_modify("UPDATE adresser SET email = '$email' WHERE id = '$id'", __FILE__ . " linje " . __LINE__);
 }

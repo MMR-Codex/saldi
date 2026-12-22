@@ -20,7 +20,7 @@
 // Retrieves email(s) from kontakt_emails table by konto_id and optional email_type.
 // Falls back to adresser.email if no matching kontakt_emails record found.
 // 20260611 MJ Normalize email_type matching so purpose-specific emails are not skipped.
-// 20261222 CL/MMR SST-1225 Both lookups fall back to the main address, never to an address of another type, and use adresser.email only for a customer without kontakt_emails rows.
+// 20261222 CL/MMR SST-1225 Both lookups fall back to the main address and then adresser.email, never to an address of another type.
 
 /**
  * Get customer email by type from kontakt_emails table.
@@ -40,33 +40,24 @@ function getKontaktEmail($konto_id, $email_type = '') {
 		if ($r && trim($r['email'])) return trim($r['email']);
 	}
 
-	// Fallback: the main address, never an address of another type (SST-1225)
-	$main = kontaktEmailMainFallback($konto_id);
-	return $main ? $main[0] : '';
+	// Fallback: the main address, then adresser.email; never an address of another type (SST-1225)
+	return kontaktEmailMainFallback($konto_id);
 }
 
 /**
- * The fallback when no address of the requested type exists: the customer's main address(es)
- * ('hoved', or rows without a type). adresser.email is only used for a customer with no
- * kontakt_emails rows at all (older cards); once rows exist it may hold a typed address copied
- * there by an earlier card save, so an 'ordre' address never becomes the invoice e-mail.
+ * The fallback when no address of the requested type exists: the customer's main address
+ * ('hoved', or a row without a type), then adresser.email. An address of another type
+ * (for example 'ordre') is never picked from kontakt_emails as a stand-in.
  * @param int $konto_id  Customer ID (adresser.id), already an int
- * @return array<int, string>  Addresses in id order (the first is the main address), or an empty array
+ * @return string  Email address or empty string
  */
 function kontaktEmailMainFallback($konto_id) {
-	$emails = array();
-	$rows = 0;
-	$q = db_select("SELECT email, email_type FROM kontakt_emails WHERE konto_id = '$konto_id' ORDER BY id", __FILE__ . " linje " . __LINE__);
-	while ($r = db_fetch_array($q)) {
-		$rows++;
-		$type = strtolower(trim((string)$r['email_type']));
-		if (($type === '' || $type === 'hoved') && trim($r['email'])) $emails[] = trim($r['email']);
-	}
-	if ($emails || $rows) return $emails;
+	$r = db_fetch_array(db_select("SELECT email FROM kontakt_emails WHERE konto_id = '$konto_id' AND (email_type IS NULL OR trim(email_type) = '' OR lower(trim(email_type)) = 'hoved') AND trim(email) <> '' ORDER BY id LIMIT 1", __FILE__ . " linje " . __LINE__));
+	if ($r) return trim($r['email']);
 
 	$r = db_fetch_array(db_select("SELECT email FROM adresser WHERE id = '$konto_id'", __FILE__ . " linje " . __LINE__));
-	if ($r && trim($r['email'])) return array(trim($r['email']));
-	return array();
+	if ($r && trim((string)$r['email'])) return trim($r['email']);
+	return '';
 }
 
 /**
@@ -94,8 +85,7 @@ function getAllKontaktEmails($konto_id, $email_type = '') {
 
 	if (count($emails)) return implode(';', $emails);
 
-	// Fallback: the main address, or adresser.email on a customer without kontakt_emails rows (SST-1225)
-	$main = kontaktEmailMainFallback($konto_id);
-	return $main ? $main[0] : '';
+	// Fallback: the main address, then adresser.email (SST-1225)
+	return kontaktEmailMainFallback($konto_id);
 }
 ?>

@@ -196,7 +196,7 @@ db_modify("INSERT INTO kontakt_emails (konto_id, email, email_type)
 
 // The sync that debitorkort.php does on save (SST-1225: only the main address counts)
 include_once __DIR__ . '/../debitor/debitorkortIncludes/kontaktEmails.php';
-debitorkortSyncMainEmail((int)$testCustomerId, false);
+debitorkortSyncMainEmail((int)$testCustomerId);
 
 $r_check = db_fetch_array(db_select("SELECT email FROM adresser WHERE id = '$testCustomerId'", __FILE__));
 check($r_check['email'] === 'synced@test.dk', "adresser.email synced to the main kontakt_email: '{$r_check['email']}'");

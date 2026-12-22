@@ -55,9 +55,9 @@ try {
 	$card = debitorkortLoadKontaktEmails(1, 'UTF-8');
 	check($card['ids'][1] === 0 && $card['vals'][1] === '' && $card['types'][1] === 'hoved',
 		'A card with only an ordre address shows an empty «E-mail» field');
-	check($card['count'] === 2 && $card['vals'][2] === 'ordre@lager.test' && $card['types'][2] === 'ordre' && $card['rows'] === 1,
+	check($card['count'] === 2 && $card['vals'][2] === 'ordre@lager.test' && $card['types'][2] === 'ordre',
 		'The ordre address is listed under «Ekstra e-mails» with its own type');
-	debitorkortSyncMainEmail(1, false);
+	debitorkortSyncMainEmail(1);
 	check(cardEmail(1) === '', 'Saving that card does not make the ordre address the customer\'s e-mail');
 	check(getKontaktEmail(1, 'faktura') === '' && getKontaktEmail(1, 'kontoudtog') === '' && getKontaktEmail(1, '') === '',
 		'The ordre address is not used for invoices, statements or as the general e-mail');
@@ -66,33 +66,32 @@ try {
 	// Typing a main address on that card inserts a new main row (slot 1 had id 0); the ordre row stays.
 	run("INSERT INTO kontakt_emails (konto_id,email,email_type) VALUES (1,'faktura@kunde.test','hoved')");
 	$card = debitorkortLoadKontaktEmails(1, 'UTF-8');
-	debitorkortSyncMainEmail(1, false);
+	debitorkortSyncMainEmail(1);
 	check($card['vals'][1] === 'faktura@kunde.test' && $card['vals'][2] === 'ordre@lager.test' && cardEmail(1) === 'faktura@kunde.test',
 		'A main address added later becomes the «E-mail» field and the customer\'s e-mail, though its id is higher');
 	check(getKontaktEmail(1, 'faktura') === 'faktura@kunde.test' && getKontaktEmail(1, 'ordre') === 'ordre@lager.test',
 		'Invoices fall back to the main address, orders keep the ordre address');
 
-	// Earlier saves copied the ordre address into adresser.email; the card does not show it as the main address.
-	run("INSERT INTO adresser (id,kontonr,firmanavn,email) VALUES (2,'1002','Gammel kopi','ordre@lager.test')");
-	run("INSERT INTO kontakt_emails (konto_id,email,email_type) VALUES (2,'ordre@lager.test','ordre')");
+	// The customer's real invoice address was saved with the type Ordre (and copied to adresser.email by earlier saves).
+	run("INSERT INTO adresser (id,kontonr,firmanavn,email) VALUES (2,'1002','Fakturamail som ordre','faktura@kunde2.test')");
+	run("INSERT INTO kontakt_emails (konto_id,email,email_type) VALUES (2,'faktura@kunde2.test','ordre')");
 	$card = debitorkortLoadKontaktEmails(2, 'UTF-8');
-	check($card['vals'][1] === '' && $card['rows'] === 1, 'A card whose adresser.email holds an old copy of the ordre address still loads with an empty main slot');
-	debitorkortSyncMainEmail(2, false);
-	check(cardEmail(2) === 'ordre@lager.test', 'Without a main address a save leaves adresser.email as it was (data is repaired separately)');
-	check(getKontaktEmail(2, 'faktura') === '' && getAllKontaktEmails(2, 'rykker') === '' && getAllKontaktEmails(2, 'faktura') === '',
-		'That old copy in adresser.email is not used for invoices or reminders');
+	check($card['vals'][1] === '' && $card['ids'][1] === 0 && $card['vals'][2] === 'faktura@kunde2.test',
+		'The typed row is not the main slot; the page shows adresser.email there instead');
+	check(getKontaktEmail(2, 'faktura') === 'faktura@kunde2.test' && getAllKontaktEmails(2, 'rykker') === 'faktura@kunde2.test',
+		'Invoices and reminders still get adresser.email when there is no main address');
 
-	// Clearing the main address clears adresser.email.
+	// A card without a main address after the save (the «E-mail» field was empty) clears adresser.email.
 	run("INSERT INTO adresser (id,kontonr,firmanavn,email) VALUES (3,'1003','Ryddet','hoved@kunde.test')");
 	run("INSERT INTO kontakt_emails (konto_id,email,email_type) VALUES (3,'tilbud@kunde.test','tilbud')");
-	debitorkortSyncMainEmail(3, true);
-	check(cardEmail(3) === '', 'A save that removed the main address clears adresser.email');
+	debitorkortSyncMainEmail(3);
+	check(cardEmail(3) === '' && getKontaktEmail(3, 'faktura') === '', 'A save with an empty «E-mail» field clears adresser.email, and the tilbud address is not used for invoices');
 
 	// Rows without a type count as the main address, as before; a second main row keeps its type in the extras.
 	run("INSERT INTO adresser (id,kontonr,firmanavn,email) VALUES (4,'1004','Uden type','')");
 	run("INSERT INTO kontakt_emails (konto_id,email,email_type) VALUES (4,'faktura@x.test','faktura'),(4,'blank@x.test',''),(4,'hoved2@x.test','hoved')");
 	$card = debitorkortLoadKontaktEmails(4, 'UTF-8');
-	debitorkortSyncMainEmail(4, false);
+	debitorkortSyncMainEmail(4);
 	check($card['vals'][1] === 'blank@x.test' && $card['types'][1] === '' && cardEmail(4) === 'blank@x.test',
 		'A row without a type is the main address');
 	check($card['count'] === 3 && $card['vals'][2] === 'faktura@x.test' && $card['vals'][3] === 'hoved2@x.test' && $card['types'][3] === 'hoved',
@@ -102,7 +101,7 @@ try {
 	run("INSERT INTO adresser (id,kontonr,firmanavn,email) VALUES (5,'1005','Normal','')");
 	run("INSERT INTO kontakt_emails (konto_id,email,email_type) VALUES (5,'hoved@n.test','hoved'),(5,'rykker@n.test','rykker')");
 	$card = debitorkortLoadKontaktEmails(5, 'UTF-8');
-	debitorkortSyncMainEmail(5, false);
+	debitorkortSyncMainEmail(5);
 	check($card['vals'][1] === 'hoved@n.test' && $card['vals'][2] === 'rykker@n.test' && cardEmail(5) === 'hoved@n.test'
 		&& getKontaktEmail(5, 'rykker') === 'rykker@n.test' && getKontaktEmail(5, 'faktura') === 'hoved@n.test'
 		&& getAllKontaktEmails(5, 'rykker') === 'rykker@n.test' && getAllKontaktEmails(5, 'faktura') === 'hoved@n.test',
@@ -111,7 +110,7 @@ try {
 	// A customer with no kontakt_emails rows falls back to adresser.email, as before.
 	run("INSERT INTO adresser (id,kontonr,firmanavn,email) VALUES (6,'1006','Gammelt kort','gammel@kunde.test')");
 	$card = debitorkortLoadKontaktEmails(6, 'UTF-8');
-	check($card['rows'] === 0 && getKontaktEmail(6, 'faktura') === 'gammel@kunde.test' && getAllKontaktEmails(6, 'rykker') === 'gammel@kunde.test',
+	check($card['count'] === 1 && $card['ids'][1] === 0 && getKontaktEmail(6, 'faktura') === 'gammel@kunde.test' && getAllKontaktEmails(6, 'rykker') === 'gammel@kunde.test',
 		'A customer without kontakt_emails rows still uses adresser.email');
 	check(debitorkortLoadKontaktEmails(0, 'UTF-8')['ids'] === array(1 => 0), 'A new card gets an empty main slot');
 } finally {

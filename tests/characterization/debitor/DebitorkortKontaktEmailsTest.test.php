@@ -9,6 +9,7 @@ require_once __DIR__ . '/../support/database/TestDatabase.php';
 
 // 20261222 CL/MMR SST-1225 Customer card with only typed e-mail addresses.
 //                 A card with an 'ordre' address and no main address showed the ordre address as the customer's «E-mail», copied it to adresser.email on Gem, and getKontaktEmail() used it for invoices and statements.
+//                 Without a main address, adresser.email stays the stand-in, so customers whose real address was saved as a typed row keep it.
 //                 The real debitorkortIncludes/kontaktEmails.php and includes/stdFunc/getKontaktEmail.php run in a child process (support/run_debitorkort_kontakt_emails.php) against an isolated schema.
 //                 The page wiring is checked on its source.
 final class DebitorkortKontaktEmailsTest extends TestCase
@@ -25,10 +26,9 @@ final class DebitorkortKontaktEmailsTest extends TestCase
         "The ordre address is still used for orders",
         "A main address added later becomes the «E-mail» field and the customer's e-mail, though its id is higher",
         "Invoices fall back to the main address, orders keep the ordre address",
-        "A card whose adresser.email holds an old copy of the ordre address still loads with an empty main slot",
-        "Without a main address a save leaves adresser.email as it was (data is repaired separately)",
-        "That old copy in adresser.email is not used for invoices or reminders",
-        "A save that removed the main address clears adresser.email",
+        "The typed row is not the main slot; the page shows adresser.email there instead",
+        "Invoices and reminders still get adresser.email when there is no main address",
+        "A save with an empty «E-mail» field clears adresser.email, and the tilbud address is not used for invoices",
         "A row without a type is the main address",
         "The other rows follow in id order with their own types",
         "A card with a main address first works as before",
@@ -94,9 +94,9 @@ final class DebitorkortKontaktEmailsTest extends TestCase
         $page = (string)file_get_contents(self::PAGE);
         self::assertStringContainsString("include_once(__DIR__ . '/debitorkortIncludes/kontaktEmails.php');", $page);
         self::assertStringContainsString('debitorkortLoadKontaktEmails((int)$id, (string)$charset)', $page);
-        self::assertStringContainsString('debitorkortSyncMainEmail((int)$id, $ke_id && !$ke_val);', $page);
+        self::assertStringContainsString('debitorkortSyncMainEmail((int)$id);', $page);
         self::assertStringNotContainsString("SELECT email FROM kontakt_emails WHERE konto_id = '\$id' ORDER BY id LIMIT 1", $page);
         self::assertStringNotContainsString("SELECT * FROM kontakt_emails WHERE konto_id = '\$id' ORDER BY id", $page);
-        self::assertStringContainsString('empty($kontakt_email_rows)', $page, 'adresser.email is only a stand-in on a card without kontakt_emails rows');
+        self::assertStringContainsString('if (!$primary_email && isset($email)) $primary_email = $email;', $page, 'adresser.email is the stand-in for an empty main slot');
     }
 }
