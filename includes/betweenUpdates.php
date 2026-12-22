@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.20
+// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.22
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -85,10 +85,14 @@
 // 20261124 CL/ASR The CRM's tables and columns are made by one login at a time (crm_ensure_schema() takes a lock); two first logins after a deploy ran the same ALTER and the second stopped on "already exists".
 //                 A login that finds them all takes no lock and runs no step (crm_schema_complete(): one look at the columns, one at the index).
 // 20261210 CL/MMR A company the roles migration left without an Administrator gets one once (perm_ensure_an_administrator(), flag permissions/admin_fallback).
+// 20261214 CL/SS MB-222 varer.lukket holds '0' or '1' for every known value and defaults to '0' (includes/opdat_func/normaliseItemClosed.php).
+// 20261215 CL/SS MB-222 'on' is left as it is in varer.lukket; only the empty and zero-like values become '0'. The default is set first; a failed update drops it again.
+// 20261216 CL/SS MB-222 The default is set after the updates, so a failed or stopped update never leaves the step marked done.
 // 20261217 CL/MMR SST-1029 lagerstatus of items with batch control is set once to the rest of their batches per warehouse and variant (includes/opdat_func/repairBatchStockStatus.php).
 //                 Only where the batches' rest equals varer.beholdning; other items are left alone and listed in the flag system/batch_stock_status.
 //                 Review (PR #1413): the flag also names the repaired items with their figures before and after.
 // 20261220 CL/MMR SST-1029 Review (PR #1413): the same repair gives batch_salg rows their batch's warehouse, so opening the item card does not undo it.
+// 20261222 CL/SZ SST-1029 Merge master: MB-222's step (normaliseItemClosed) runs first, then the batch stock repair.
 
 /**
  * Injected by includes/connect.php via the entry page that includes this file:
@@ -1088,6 +1092,12 @@ if (isset($GLOBALS['db'], $GLOBALS['sqdb'])) {
 	include_once(__DIR__ . '/structure/partnerPanelSchema.php');
 	partner_panel_schema();
 }
+
+// 20261214 CL/SS MB-222 varer.lukket (Udgået) held NULL, '', '00' and the old checkbox value 'on' besides '0' and '1', and
+// had no default. The empty and zero-like values become '0' and the column defaults to '0'; the default marks the step
+// done, so a login that finds it runs one catalog lookup. 'on' and other values are left as they are.
+require_once __DIR__ . '/opdat_func/normaliseItemClosed.php';
+normaliseItemClosed($db_type);
 
 // 20261217 CL/MMR SST-1029 Before SST-960 (PR #1102) a sale of an item with batch control was taken off lagerstatus twice
 // (linjeopdat() and batch_salg_lev() in includes/ordrefunc.php), so lagerstatus per warehouse is too low. batch_kob.rest was
