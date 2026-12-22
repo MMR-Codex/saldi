@@ -14,6 +14,7 @@
 // History:
 // 20261221 CL/MMR SST-811 Created.
 // 20261221 CL/MMR SST-811 Codex round 2: a stored kontonr that is NULL, with a line quantity changed in the same Gem.
+// 20261222 CL/SZ SST-811 Review of PR #1590: a moved order takes the new customer's header; a closed customer and Kopier leave it where it was.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -126,6 +127,7 @@ final class OrderAccountNumberLinkTest extends CharacterizationTestCase
     public function test_the_customers_case_another_customers_number_typed_moves_the_order_and_its_invoice(): void
     {
         $orderId = $this->order($this->customerA['id'], '0');
+        self::rows("UPDATE adresser SET lev_firmanavn = 'B lager', lev_addr1 = 'Lagervej 1' WHERE id = $1", [$this->customerB['id']]);
 
         $this->page($orderId, $this->typedForm($this->openForm($orderId), $this->customerB['kontonr']));
 
@@ -133,8 +135,52 @@ final class OrderAccountNumberLinkTest extends CharacterizationTestCase
         $this->assertSame((string)$this->customerB['id'], $stored['konto_id'], 'the order is linked to the customer whose number was typed');
         $this->assertSame($this->customerB['kontonr'], $stored['kontonr']);
         $this->assertSame(self::REFERENCE, $stored['kundeordnr'], 'the rest of the form is saved');
+        $this->assertSame(self::header($this->customerB['id']), self::orderHeader($orderId), 'and the order has that customer\'s name, address and e-mail');
+        $this->assertSame(['lev_navn' => 'B lager', 'lev_addr1' => 'Lagervej 1'],
+            self::one('SELECT lev_navn, lev_addr1 FROM ordrer WHERE id = $1', [$orderId]), 'and its delivery name and address');
         $this->invoice($orderId);
         $this->assertSame([$this->customerB['id']], self::receivableOwners($orderId), 'the invoice is posted to the customer the order shows');
+    }
+
+    /** Review of PR #1590: a closed customer is refused before anything is written, so the order stays where it was. */
+    public function test_a_closed_customers_number_leaves_the_order_where_it_was(): void
+    {
+        $orderId = $this->order($this->customerA['id'], '0');
+        self::rows("UPDATE adresser SET lukket = 'on' WHERE id = $1", [$this->customerB['id']]);
+
+        $this->page($orderId, $this->typedForm($this->openForm($orderId), $this->customerB['kontonr']));
+
+        $stored = self::stored($orderId);
+        $this->assertSame((string)$this->customerA['id'], $stored['konto_id'], 'the order stays with its customer');
+        $this->assertSame('0', $stored['kontonr']);
+        $this->assertNotSame(self::REFERENCE, $stored['kundeordnr'], 'nothing of the refused Gem is saved');
+    }
+
+    /** Review of PR #1590: only Gem moves the order; Kopier with another number typed leaves the order it copies alone. */
+    public function test_kopier_with_another_number_typed_leaves_the_order_where_it_was(): void
+    {
+        $orderId = $this->order($this->customerA['id'], '0');
+        $form = $this->typedForm($this->openForm($orderId), $this->customerB['kontonr']);
+        unset($form['save']);
+        $form['copy'] = 'Kopier';
+
+        $this->page($orderId, $form);
+
+        $stored = self::stored($orderId);
+        $this->assertSame((string)$this->customerA['id'], $stored['konto_id'], 'the copied order stays with its customer');
+        $this->assertSame('0', $stored['kontonr']);
+    }
+
+    /** @return array{firmanavn:string, addr1:string, email:string} */
+    private static function header(int $customerId): array
+    {
+        return self::one('SELECT firmanavn, addr1, email FROM adresser WHERE id = $1', [$customerId]);
+    }
+
+    /** @return array{firmanavn:string, addr1:string, email:string} */
+    private static function orderHeader(int $orderId): array
+    {
+        return self::one('SELECT firmanavn, addr1, email FROM ordrer WHERE id = $1', [$orderId]);
     }
 
     public function test_an_empty_stored_number_works_the_same(): void
@@ -233,6 +279,18 @@ final class OrderAccountNumberLinkTest extends CharacterizationTestCase
         $stored = self::stored($orderId);
         $this->assertSame((string)$this->customerB['id'], $stored['konto_id']);
         $this->assertSame($this->customerB['kontonr'], $stored['kontonr']);
+    }
+
+    public function test_an_order_without_a_customer_and_an_unknown_number_is_saved_as_before(): void
+    {
+        $orderId = $this->order(0, '');
+
+        $res = $this->page($orderId, $this->typedForm($this->openForm($orderId), '99999999'));
+
+        $this->assertStringNotContainsString('Undefined array key', $res['stderr'], 'no warning');
+        $stored = self::stored($orderId);
+        $this->assertSame('0', $stored['konto_id']);
+        $this->assertSame('', $stored['kontonr'], 'as on master: the number becomes 0 and the save skips the order (ordre.php: $kontonr is falsy)');
     }
 
     public function test_a_gem_of_a_linked_order_with_its_own_number_changes_nothing_of_the_link(): void
