@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---------debitor/genfakturer.php-----ver 5.1.1-----2026-11-17------
+// ---------debitor/genfakturer.php-----ver 5.1.1-----2026-12-22------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -44,6 +44,7 @@
 // 20261117 CL/ASR genfakt() copies the lines' rabatart and omvbet and the order's omvbet.
 //                 A discount in kr per unit became a percentage on the copy, and a reverse-charge line was charged VAT.
 //                 With Opdater priser, the copy's total counts a discount in kr per unit as kr.
+// 20261222 CL/SS SST-1199 Komplet delivers the copy in a transaction, so a delivery levering() refuses leaves the stock as it was.
 
 @session_start();
 $s_id=session_id();
@@ -159,7 +160,9 @@ if ($_POST) {
 			list($id,$pbs)=explode(",",genfakt($ordre_id[$q],$org_nr,$fakt_dato,$opdat_pris,$opdat_text,$slet_gfdato,$regnaar,$komplet ? $newDate : null));
 
 			if ($komplet) {
+				transaktion('begin');
 				levering($id,'on','on');
+				transaktion('commit');
 				$svar=bogfor($id,'on','on');
 				if ($svar != 'OK') {
 					if (strpos($svar,'invoicedate prior to')) $tekst="Genfaktureringsdato før fakturadato";

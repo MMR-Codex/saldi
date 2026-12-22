@@ -26,12 +26,15 @@
 // this runner to the two entry points a human actually reaches.
 //
 // argv 2..n are scenario arguments; the LAST argument is the tenant db.
-// Prints a single JSON object on the LAST line of stdout.
+// Prints a single JSON object on the LAST line of stdout. A delivery levering()
+// refuses prints its alert and exits first, with the transaction open, so it is
+// rolled back: run it with runChild() and read the database afterwards.
 //
 // History:
 // 20260725 CL/LH Created for the end-to-end coverage push.
 // 20261110 CL/MJ SST-959 addline takes what was typed as an optional last scenario argument, and an empty price as ''.
 // 20261219 CL/MMR SST-1199 quickdeliver scenario: levering() with hurtigfakt 'on', leveres not set first.
+// 20261222 CL/SS SST-1199 Says what a refused delivery prints (CodeRabbit).
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_order_lifecycle.php <scenario> <args...> <tenant_db>\n");

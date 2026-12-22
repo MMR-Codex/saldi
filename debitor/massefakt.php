@@ -1,5 +1,5 @@
 <?php	
-// ------------- debitor/massefakt.php ----- (modul nr 6)------ ver 5.1.1----2026-11-19-------
+// ------------- debitor/massefakt.php ----- (modul nr 6)------ ver 5.1.1----2026-12-22-------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -33,6 +33,7 @@
 //                 A negative line is never split.
 //                 The remainder order keeps the order's reverse charge (omvbet), department (afd), PBS, e-mail, phone, extra fields and performed_by, as Del ordre copies them.
 //                 Without omvbet a credit note of the remainder credited VAT the invoice never charged, and a remainder saved or invoiced on the order page was charged VAT.
+// 20261222 CL/SS SST-1199 Each order is delivered in a transaction, so a delivery levering() refuses leaves the stock as it was.
 
 @session_start();
 $s_id=session_id();
@@ -114,7 +115,9 @@ while ($ordre_id) {
 		if ($skriv) $skriv=$skriv.",".$ordre_id;
 		else $skriv=$ordre_id;
 		momsupdat($ordre_id);
+		transaktion('begin');
 		levering($ordre_id,'on','on');
+		transaktion('commit');
 		bogfor($ordre_id);
 	} elseif ($ordre_id) {
 		$rest++;
