@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- systemdata/usersRoles.php --- ver 5.1.1 --- 2026.12.21 ---
+// ---- systemdata/usersRoles.php --- ver 5.1.1 --- 2026.12.22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -49,6 +49,7 @@
 // 20261114 CL/ASR The type filter Fakturering og kreditering (data.invoiced, data.credited).
 // 20261114 CL/ASR The card's Tofaktor is Fra, Kode på SMS or Kode på e-mail (includes/twoFactor.php). SMS without a phone number and e-mail without an e-mail are refused (msg=tfa_phone, tfa_email, tfa_contact).
 // 20261221 CL/MMR SST-869: on a server that cannot send text messages two-factor by SMS is refused (msg=tfa_nosms), and the card shows Kode på e-mail for a user who has an e-mail.
+// 20261222 CL/SZ SST-869 Review of PR #1588: the card and its two-factor check use the e-mail login falls back to (twofactor_fallback_email()), so Gem is not refused for a user whose code goes there.
 
 /**
  * Injected by ../includes/connect.php and ../includes/online.php, included below:
@@ -300,10 +301,12 @@ function ur_save_user_locked(array $post, int $selfId, int $regnaar, array &$inv
 		return $back . '&msg=pwmismatch';
 	}
 	// Two-factor needs somewhere to send the code: index/login.php does not let the user in without one.
+	// Without an e-mail of its own, login sends it to the employee's e-mail or a user name that is an address (review of PR #1588).
+	$tfaEmail = ($email !== '' || $tfaChoice === '') ? $email : twofactor_fallback_email($ansatId, $navn);
 	if ($tfaChoice === 'sms' && !twofactor_phone_ok($tlf)) {
 		return $back . '&msg=tfa_phone';
 	}
-	if ($tfaChoice === 'email' && !twofactor_email_ok($email)) {
+	if ($tfaChoice === 'email' && !twofactor_email_ok($tfaEmail)) {
 		return $back . '&msg=tfa_email';
 	}
 	// A server that cannot send text messages has no SMS way (SST-869): the user would be locked out at login.
@@ -311,7 +314,7 @@ function ur_save_user_locked(array $post, int $selfId, int $regnaar, array &$inv
 	if ($tfaChoice === 'sms' && !$tfaSmsReady) {
 		return $back . '&msg=tfa_nosms';
 	}
-	if ($tfaChoice === 'auto' && !twofactor_methods($tlf, $email, $tfaSmsReady)) {
+	if ($tfaChoice === 'auto' && !twofactor_methods($tlf, $tfaEmail, $tfaSmsReady)) {
 		return $back . '&msg=' . ($tfaSmsReady ? 'tfa_contact' : 'tfa_nosms');
 	}
 	if ($invite) {
@@ -760,8 +763,9 @@ function ur_view_model(array $get, int $selfId, int $sprogId, string $dbEncode, 
 		// A server that cannot send text messages has no SMS way, as at login (SST-869).
 		if ($editUser !== null) {
 			$editUser['smsReady'] = twofactor_sms_ready();
+			$tfaEmail = trim((string) $editUser['email']) !== '' ? $editUser['email'] : twofactor_fallback_email((int) $editUser['ansat_id'], (string) $editUser['brugernavn']);
 			$editUser['tfaMethod'] = ($editUser['id'] > 0 && $editUser['twofactor'])
-				? twofactor_pick(twofactor_methods($editUser['tlf'], $editUser['email'], $editUser['smsReady']), twofactor_preferred($editUser['id'])) : '';
+				? twofactor_pick(twofactor_methods($editUser['tlf'], $tfaEmail, $editUser['smsReady']), twofactor_preferred($editUser['id'])) : '';
 		}
 		// A login linked to an employee that is not offered (left, or not the company's) keeps that link as its selected choice,
 		// so Gem does not unlink it.

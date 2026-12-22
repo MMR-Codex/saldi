@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- systemdata/personalSettings.php --- ver 5.1.1 --- 2026.12.21 ---
+// ---- systemdata/personalSettings.php --- ver 5.1.1 --- 2026.12.22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -58,6 +58,8 @@
 // 20261221 CL/MMR SST-869: on a server that cannot send text messages Kode på SMS cannot be chosen and says why (tfa=smsoff).
 //                 Two-factor is not switched on, and the e-mail of a two-factor user is not removed, when that leaves only a phone number there.
 //                 Changed contact details of a two-factor user are checked as they would be stored (16 characters of the number): they are refused when login could send the code nowhere.
+// 20261222 CL/SZ SST-869 Review of PR #1591: Kode på SMS says the server cannot send SMS whenever it cannot, also without a phone number.
+//                Kode på e-mail is offered for the address login falls back to (a user name that is an address), as on the user card (review of PR #1588).
 /**
  * Injected by ../includes/connect.php and ../includes/online.php, included below:
  * @var string $brugernavn
@@ -418,7 +420,7 @@ function personal_settings_load(int $brugerId, bool $isRevisor, string $brugerna
 	// number (includes/twoFactor.php, the rule index/login.php follows). A server that cannot send text messages has
 	// no SMS way (SST-869).
 	$smsReady = twofactor_sms_ready();
-	$tfaMethods = twofactor_methods($u['tlf'], $email, $smsReady);
+	$tfaMethods = twofactor_methods($u['tlf'], $email !== '' ? $email : $fallbackEmail, $smsReady);   // the address login falls back to too (review of PR #1588)
 	$tfaMethod = $twofactor ? twofactor_pick($tfaMethods, $isRevisor ? '' : twofactor_preferred($brugerId)) : '';
 
 	$uset = db_fetch_array(db_select("select box2 from grupper where art = 'USET' and kodenr = '$brugerId'", __FILE__ . " linje " . __LINE__));
@@ -781,7 +783,7 @@ function personal_settings_view_security(array $d, callable $h, callable $t, str
             </label>
             <label class="ps-check">
               <input type="radio" name="twofactor" value="sms" id="ps-twofactor-sms"<?= ($d['twofactor'] && $d['tfaMethod'] === 'sms') ? ' checked' : '' ?><?= $tfaSms === '' ? ' disabled' : '' ?>>
-              <span class="ps-check-txt"><b><?= $t('personal.tfa.sms|Kode på SMS') ?></b><span><?= $tfaSms !== '' ? sprintf($t('personal.tfa.sent_to|Sendes til %s'), $h($tfaSms)) : (($d['smsReady'] || !twofactor_phone_ok($d['tlf'])) ? $t('personal.tfa.add_phone|Tilføj først et telefonnummer under Profil') : $t('personal.tfa.sms_off_help|Denne server kan ikke sende SMS')) ?></span></span>
+              <span class="ps-check-txt"><b><?= $t('personal.tfa.sms|Kode på SMS') ?></b><span><?= $tfaSms !== '' ? sprintf($t('personal.tfa.sent_to|Sendes til %s'), $h($tfaSms)) : ($d['smsReady'] ? $t('personal.tfa.add_phone|Tilføj først et telefonnummer under Profil') : $t('personal.tfa.sms_off_help|Denne server kan ikke sende SMS')) ?></span></span>
             </label>
             <label class="ps-check">
               <input type="radio" name="twofactor" value="email" id="ps-twofactor-email"<?= ($d['twofactor'] && $d['tfaMethod'] === 'email') ? ' checked' : '' ?><?= $tfaEmail === '' ? ' disabled' : '' ?>>
