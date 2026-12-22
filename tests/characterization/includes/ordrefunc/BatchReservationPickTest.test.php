@@ -17,6 +17,7 @@
 // 20261221 CL/MMR SST-1199 Codex round 4: a fractional follow-up delivery after a split (0.1 + 0.2 + 0.4 = 0.7) and a 0.001 excess.
 // 20261221 CL/SS SST-1199 A reservation left behind by a deleted order (slet_ordre() keeps it) does not hold stock.
 // 20261222 CL/SS SST-1199 A reservation on a line set to 0 or a negative quantity does not hold stock.
+// 20261222 CL/SS SST-1199 CodeRabbit: a refused delivery from Genfakturer leaves the stock as it was.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -448,5 +449,49 @@ final class BatchReservationPickTest extends CharacterizationTestCase
     public static function lineQuantitiesThatHoldNothing(): array
     {
         return ['set to 0' => [0.0], 'turned into a return' => [-2.0]];
+    }
+
+    /** A GET of a page, or a POST of its form, as support/run_debitor_order_page.php draws it. */
+    private function page(string $page, string $query, array $post = []): string
+    {
+        $res = $this->runChildJson(
+            'run_debitor_order_page.php',
+            [$query, CharacterizationEnv::sessionId(), $post === [] ? '' : http_build_query($post), $page]
+        );
+        $this->assertStringNotContainsString('Fatal error', $res['html'], "$page?$query crashed");
+        return $res['html'];
+    }
+
+    /**
+     * Genfakturer with Komplet copies an invoiced subscription and delivers the copy outside genfakt()'s transaction.
+     * When other orders hold the batch, the delivery stops after linjeopdat() has taken the stock off varer and
+     * lagerstatus; the stock must be as it was.
+     */
+    public function test_a_refused_delivery_from_genfakturer_leaves_the_stock_as_it_was(): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 6]);
+        [$subscription] = $this->order($item, 2);
+        self::rows("UPDATE ordrer SET procenttillag = 0, nextfakt = CURRENT_DATE + interval '1 month' WHERE id = $1", [$subscription]);
+        $out = $this->runChildJson('run_order_invoice.php', ['invoice', $subscription, CharacterizationEnv::testDb()]);
+        $this->assertSame('OK', $out['bogfor'], 'precondition: the subscription is invoiced');
+        [$heldOrder, $heldLine] = $this->order($item, 4);
+        self::reserve($heldLine, $item, $b['X'], 4);
+        $stock = fn (): array => [
+            (float)self::one('SELECT beholdning FROM varer WHERE id = $1', [$item['id']])['beholdning'],
+            (float)self::one('SELECT beholdning FROM lagerstatus WHERE vare_id = $1 AND lager = 1', [$item['id']])['beholdning'],
+            self::rest($b['X']),
+        ];
+        $this->assertEqualsWithDelta(4.0, self::rest($b['X']), 0.001, 'precondition: 4 left, all held by the other order');
+        $before = $stock();
+
+        $html = $this->page('debitor/genfakturer.php', "id=$subscription");
+        $this->assertSame(1, preg_match('/name=Ok value=([^ >]+)/', $html, $ok), 'the page draws its Ok button');
+        $html = $this->page('debitor/genfakturer.php', "id=$subscription", ['Ok' => $ok[1], 'org_nr' => '0', 'komplet' => '1', 'fakt_dato' => '0', 'opdat_pris' => '0', 'opdat_text' => '0', 'slet_gfdato' => '0']);
+
+        $this->assertStringContainsString('Reserveret antal stemmer ikke overens med antal til levering', $html, 'the delivery is refused');
+        $copy = (int)self::one('SELECT max(id) AS id FROM ordrer WHERE id > $1', [$heldOrder])['id'];
+        $this->assertSame([], self::rows('SELECT id FROM batch_salg WHERE ordre_id = $1', [$copy]), 'nothing is delivered');
+        $this->assertEqualsWithDelta($before, $stock(), 0.001, 'varer, lagerstatus and the batch are as they were');
     }
 }

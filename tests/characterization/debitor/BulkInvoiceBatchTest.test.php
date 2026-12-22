@@ -34,6 +34,7 @@ use PHPUnit\Framework\TestCase;
  *                 The split test checks both orders' totals.
  *                 The split double can give each item its own stock, and a split line at a lower VAT rate is checked.
  *                 A split with negative stock, and a negative line, are checked.
+ * 20261222 CL/SS SST-1199 The transaktion() double records its calls: each order is delivered in its own transaction.
  */
 final class BulkInvoiceBatchTest extends TestCase
 {
@@ -69,7 +70,7 @@ function db_fetch_array($r) {
 	return $row;
 }
 function db_modify($q, $spor) { $GLOBALS['__queries'][] = $q; return true; }
-function transaktion($action) { }
+function transaktion($action) { $GLOBALS['__calls'][] = "transaktion $action"; }
 function findtekst($id, $sprog_id = 1) { return ''; }
 PHP;
 
@@ -180,7 +181,8 @@ PHP;
     /** @param int[] $ids */
     private static function invoiced(array $ids): array
     {
-        return array_merge(...array_map(fn (int $id): array => ["momsupdat $id", "levering $id", "bogfor $id"], $ids));
+        // Each delivery runs in its own transaction, so one levering() refuses (it calls exit) leaves the stock as it was.
+        return array_merge(...array_map(fn (int $id): array => ["momsupdat $id", 'transaktion begin', "levering $id", 'transaktion commit', "bogfor $id"], $ids));
     }
 
     public function test_the_tenth_order_sends_the_browser_on_to_the_next_batch(): void
