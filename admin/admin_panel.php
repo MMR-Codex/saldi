@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- admin/admin_panel.php --- ver 5.1.1 --- 2026-12-08 ---
+// --- admin/admin_panel.php --- ver 5.1.1 --- 2026-12-19 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -29,6 +29,10 @@
 // 20261124 CDX/NTR Use shared database compatibility helpers and the operator-panel structure include.
 // 20261124 CL/ASR Nulstil regnskab selects the ledger's database after db_connect(), which selects none on MySQL/MariaDB.
 // 20261208 CL/LH Nulstil regnskab ends a successful reset with a 303 redirect to this page (message in the session), so reloading the page no longer sends the reset again.
+// 20261219 CL/ASR Nulstil regnskab takes the number of deleted postings from resetAccount(), which counts them under the reset's own lock, so a posting committed between a separate count and the reset is counted too (review #1131).
+//                 When the reset went through but the active sessions' year was not updated, the reset is reported as done, with that warning.
+//                 The audit entry is written in db_modify()'s webservice mode, so a failed insert after the reset is reported instead of ending the request.
+//                 The user name is made UTF-8 before json_encode(), so the entry's details are not lost on a LATIN9 installation (review #1131).
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -351,16 +355,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 // (db_query_connection()) and the statements land in the ledger's own modify log.
                 $db = $reset_db;
                 try {
-                    $count_row = db_fetch_array(db_select("SELECT count(*) AS n FROM transaktioner", __FILE__ . " linje " . __LINE__));
-                    $deleted_postings = $count_row ? (int)$count_row['n'] : 0;
-                    resetAccount($keep_accounts, $keep_items, (string)$db_type, $reset_db);
+                    $deleted_postings = (int)resetAccount($keep_accounts, $keep_items, (string)$db_type, $reset_db, $session_warning); # counted under the reset's lock
                     // The ledger's own audit log says who reset it. Written here and not with audit_log(), which
                     // remembers the master database's table layout for the whole request.
                     if (tbl_exists('audit_log')) {
+                        // json_encode() refuses a name that is not UTF-8 (a LATIN9 install); escaped JSON is plain ASCII in either encoding.
+                        $utf8_install = !isset($db_encode) || $db_encode == 'UTF8';
+                        $reset_by = mb_check_encoding($admin_user, 'UTF-8') ? $admin_user : mb_convert_encoding($admin_user, 'UTF-8', 'ISO-8859-15');
                         $log_details = db_escape_string(json_encode(array(
-                            'reset_by' => $admin_user, 'from' => 'admin panel', 'postings_deleted' => $deleted_postings,
-                            'keep_accounts' => $keep_accounts, 'keep_items' => $keep_items,
-                        ), JSON_UNESCAPED_UNICODE));
+                            'reset_by' => $reset_by, 'from' => 'admin panel', 'postings_deleted' => $deleted_postings,
+                            'keep_accounts' => $keep_accounts, 'keep_items' => $keep_items, 'sessions_updated' => $session_warning === '',
+                        ), $utf8_install ? JSON_UNESCAPED_UNICODE : 0));
                         $log_columns = array();
                         $log_q = db_select("SELECT column_name FROM information_schema.columns WHERE table_name = 'audit_log'" . (function_exists('saldi_schema_filter') ? saldi_schema_filter() : ''), __FILE__ . " linje " . __LINE__);
                         while ($log_r = db_fetch_array($log_q)) {
@@ -372,9 +377,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             $log_sql .= ", objekt_type, objekt_id, kilde";
                             $log_values .= ", 'indstilling', 'company.account.reset', 'admin'";
                         }
-                        db_modify("$log_sql) VALUES ($log_values)", __FILE__ . " linje " . __LINE__);
+                        // The ledger is reset by now: a failed insert must be reported, not end the request (webservice mode returns it).
+                        $was_webservice = $webservice ?? null;
+                        $webservice = true;
+                        try {
+                            $log_result = db_modify("$log_sql) VALUES ($log_values)", __FILE__ . " linje " . __LINE__);
+                        } finally {
+                            $webservice = $was_webservice;
+                        }
+                        if (substr((string)$log_result, 0, 1) !== '0') {
+                            $session_warning = trim($session_warning . ' Nulstillingen kunne ikke skrives i regnskabets log.');
+                        }
                     }
-                    $message = "Regnskabet $reset_name er nulstillet ($deleted_postings posteringer slettet).";
+                    $message = "Regnskabet $reset_name er nulstillet ($deleted_postings posteringer slettet)." . ($session_warning !== '' ? " Bemærk: $session_warning" : '');
                     $message_type = 'success';
                 } catch (Throwable $reset_error) {
                     $message = "Regnskabet blev ikke nulstillet: " . $reset_error->getMessage();

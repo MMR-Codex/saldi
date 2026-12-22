@@ -86,6 +86,9 @@
 //                 A login that finds them all takes no lock and runs no step (crm_schema_complete(): one look at the columns, one at the index).
 // 20261207 CL/MMR SST-1097 pool_files gets the columns and the unique filename index the pool writers need, where a regnskab created at 5.1 or later lacks them (includes/opdat_func/ensurePoolFilesSchema.php); same code as SD-815 (PR #1110), run on PostgreSQL only.
 // 20261210 CL/MMR A company the roles migration left without an Administrator gets one once (perm_ensure_an_administrator(), flag permissions/admin_fallback).
+// 20261214 CL/SS MB-222 varer.lukket holds '0' or '1' for every known value and defaults to '0' (includes/opdat_func/normaliseItemClosed.php).
+// 20261215 CL/SS MB-222 'on' is left as it is in varer.lukket; only the empty and zero-like values become '0'. The default is set first; a failed update drops it again.
+// 20261216 CL/SS MB-222 The default is set after the updates, so a failed or stopped update never leaves the step marked done.
 // 20261215 CL/MMR SST-1097 CodeRabbit (PR #1290): the pool_files block moves to the end of the file, after the Administrator block, which does not depend on it.
 // 20261216 CL/MMR SST-1097 Review (PR #1290): the pool_files block's comment names the row the duplicate collapse keeps and calls the no-work check a few catalog lookups.
 
@@ -1087,6 +1090,12 @@ if (isset($GLOBALS['db'], $GLOBALS['sqdb'])) {
 	include_once(__DIR__ . '/structure/partnerPanelSchema.php');
 	partner_panel_schema();
 }
+
+// 20261214 CL/SS MB-222 varer.lukket (Udgået) held NULL, '', '00' and the old checkbox value 'on' besides '0' and '1', and
+// had no default. The empty and zero-like values become '0' and the column defaults to '0'; the default marks the step
+// done, so a login that finds it runs one catalog lookup. 'on' and other values are left as they are.
+require_once __DIR__ . '/opdat_func/normaliseItemClosed.php';
+normaliseItemClosed($db_type);
 
 // 20261118 CL/MMR SD-815 A regnskab created at 5.1 or later never ran opdat_5.0.php, so its pool_files has no norm_amount,
 // no unique filename (and no manually_edited, source_sha256 or vendor_* columns), and every write into the Bilagspulje

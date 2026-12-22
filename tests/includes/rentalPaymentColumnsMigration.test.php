@@ -15,6 +15,7 @@ use PHPUnit\Framework\TestCase;
  * History:
  * 20261202 CL/MMR Created (SST-841, review on PR #969).
  * 20261202 CL/MMR Codex round 31: the doubles keep their state in a class and read keys through ifset(), no $GLOBALS lookups.
+ * 20261214 CL/SS MB-222 The block is cut up to the next dated entry, not the end of the file: entries appended after it (MB-222's step) are not run here.
  * 20261211 CL/MMR SST-1097: only the rentalperiod block is run, up to the next dated block, not the rest of the file:
  *                 the blocks after it (SST-1097's pool_files block, the administrator fallback) are not run with these doubles.
  */
@@ -88,9 +89,9 @@ final class rentalPaymentColumnsMigration extends TestCase
         $src = (string)file_get_contents(__DIR__ . '/../../includes/betweenUpdates.php');
         $start = strpos($src, '// 20261029 CL/MMR SST-841: rentalperiod.payment_id and payment_url hold');
         self::assertNotFalse($start, 'the rentalperiod block is in includes/betweenUpdates.php');
-        // The block ends where the next dated block of the file begins (or at the end of the file).
-        $end = strpos($src, "\n// 20", $start + 1);
-        $block = substr($src, $start, ($end !== false ? $end : strrpos($src, '?>')) - $start);
+        // Up to the next dated entry, or the end of the file: later entries are not part of this block.
+        $end = preg_match('~\n// 20\d{6} ~', $src, $next, PREG_OFFSET_CAPTURE, $start + 1) ? $next[0][1] : strrpos($src, '?>');
+        $block = substr($src, $start, $end - $start);
         (static function (string $block, string $db_type): void {
             $db = 'saldi_1';
             eval($block);
