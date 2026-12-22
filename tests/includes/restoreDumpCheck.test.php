@@ -968,6 +968,16 @@ final class restoreDumpCheck extends TestCase
         $this->assertFalse($ok, 'a line that starts like the end marker');
         list($ok, , $why) = $this->check("COPY public.adresser (id) FROM stdin;\n1\n\\.\r\nSELECT 1;\n");
         $this->assertTrue($ok, $why);
+        // psql ends COPY data only on "\." alone, so a marker with spaces or tabs around it is refused before anything is changed
+        foreach (array("\\. \n", " \\.\n", "\\.\t\r\n") as $marker) {
+            list($ok, , $why) = $this->check("COPY public.adresser (id) FROM stdin;\n1\n" . $marker . "SELECT 1;\n");
+            $this->assertFalse($ok, json_encode($marker));
+            $this->assertStringContainsString('unclear end of COPY data', $why);
+        }
+        // the marker as the last line without a line break gets one, so the footer restore() adds is a line of its own
+        list($ok, $out, $why) = $this->check("COPY public.adresser (id) FROM stdin;\n1\n\\.");
+        $this->assertTrue($ok, $why);
+        $this->assertStringEndsWith("1\n\\.\n", $out);
     }
 
     public function testAnUnclosedStringAtTheEndIsRefused(): void
@@ -1166,7 +1176,7 @@ final class restoreDumpCheck extends TestCase
         $this->assertSame(array(true, 0, array(), 0, false), array($res['readable'], $res['count'], $res['messages'], $res['more'], $res['truncated']));
         $this->assertSame($this->calibrationLines(), $res['log']); // only the calibration messages, which are not counted
         $empty = $this->psqlErrorFile('');
-        $this->assertSame(array('readable' => true, 'count' => 0, 'messages' => array(), 'more' => 0, 'truncated' => false, 'size' => 0, 'read' => 0, 'log' => ''), restore_psql_errors_read($empty, self::WORK_FILE, self::CAL_KEY));
+        $this->assertSame(array('readable' => true, 'count' => 0, 'messages' => array(), 'more' => 0, 'truncated' => false, 'size' => 0, 'read' => 0, 'log' => '', 'startup' => array()), restore_psql_errors_read($empty, self::WORK_FILE, self::CAL_KEY));
         unlink($empty);
     }
 
@@ -1354,7 +1364,7 @@ final class restoreDumpCheck extends TestCase
         $res = restore_psql_errors_read($link, self::WORK_FILE, self::CAL_KEY);
         unlink($link);
         unlink($target);
-        $this->assertSame(array('readable' => false, 'count' => 0, 'messages' => array(), 'more' => 0, 'truncated' => false, 'size' => 0, 'read' => 0, 'log' => ''), $res);
+        $this->assertSame(array('readable' => false, 'count' => 0, 'messages' => array(), 'more' => 0, 'truncated' => false, 'size' => 0, 'read' => 0, 'log' => '', 'startup' => array()), $res);
     }
 
     /**
@@ -1423,6 +1433,22 @@ final class restoreDumpCheck extends TestCase
      * psql did not run or the error page would not have been shown. printRestoreFailure() (lifted from admin/restore.php)
      * prints the box under the message for a RestoreImportFailure and nothing more for another RuntimeException.
      */
+    /**
+     * psql's own "psql: error:" before it read the work file (CodeRabbit on #1308: the connection failed after the preflight)
+     * is not counted as an error in the backup, but the failure box shows it, escaped and at most 5 lines.
+     */
+    public function testAFailedStartShowsPsqlsOwnError(): void
+    {
+        $res = $this->readPsqlErrors("psql: error: connection to server on socket \"/tmp/<s>\" failed: FATAL:  database \"x\" does not exist\n", 'UTF8', 'UTF-8', 20, 1048576, false);
+        $this->assertSame(0, $res['count']);
+        $this->assertSame(array('psql: error: connection to server on socket "/tmp/<s>" failed: FATAL: database "x" does not exist'), $res['startup']);
+        $box = restore_psql_errors_failure_html($res, $this->psqlErrorTexts(), 'UTF-8');
+        $this->assertStringStartsWith("<div id='restore-import-errors' role='alert'", $box);
+        $this->assertStringContainsString('<code>psql: error: connection to server on socket &quot;/tmp/&lt;s&gt;&quot; failed', $box);
+        $many = $this->readPsqlErrors(str_repeat("psql: error: x\n", 7), 'UTF8', 'UTF-8', 20, 1048576, false);
+        $this->assertCount(5, $many['startup']);
+    }
+
     public function testAFailureAfterPsqlShowsItsErrors(): void
     {
         $errors = array('readable' => true, 'count' => 2, 'more' => 0, 'truncated' => false, 'messages' => array(
@@ -1490,7 +1516,7 @@ final class restoreDumpCheck extends TestCase
      * Your round 76 case: restore_psql_import() starts psql without a shell, in the work file's folder, with the plain name
      * after -f, also when the folder's name has non-ASCII characters, a line break and spaces and PHP runs in the C locale
      * (where escapeshellarg() drops non-ASCII bytes). A stand-in program records its arguments and folder, writes to its
-     * output (passed on) and its error output (into the error file) and exits with status 3.
+     * output (passed on, escaped: CodeRabbit on #1308, a backup can make psql print "-->" and markup) and its error output (into the error file) and exits with status 3.
      */
     public function testThePsqlImportRunsWithoutAShellInTheWorkFolder(): void
     {
@@ -1503,14 +1529,14 @@ final class restoreDumpCheck extends TestCase
         file_put_contents($work, "SELECT 1;\n");
         $err = $dir . '/restore_err.txt';
         $prog = $base . '/fake-psql';
-        file_put_contents($prog, "#!/bin/sh\nprintf '%s\\n' \"\$@\" > \"\$0.args\"\npwd > \"\$0.cwd\"\nhead -c 20 \"\$7\" > \"\$0.input\"\necho \"\${LC_MESSAGES-unset} \${LC_ALL-unset}\" > \"\$0.lc\"\necho 'SET'\necho 'psql:restore_0123456789abcdef.sql:1: ERROR:  22012: x' >&2\nexit 3\n");
+        file_put_contents($prog, "#!/bin/sh\nprintf '%s\\n' \"\$@\" > \"\$0.args\"\npwd > \"\$0.cwd\"\nhead -c 20 \"\$7\" > \"\$0.input\"\necho \"\${LC_MESSAGES-unset} \${LC_ALL-unset}\" > \"\$0.lc\"\necho 'SET'\necho '--> <b>x</b>'\necho 'psql:restore_0123456789abcdef.sql:1: ERROR:  22012: x' >&2\nexit 3\n");
         chmod($prog, 0700);
         ob_start();
         $code = restore_psql_import($prog, 'host=/tmp/pgsock dbname=x user=y', $work, $err);
         $out = ob_get_clean();
         setlocale(LC_CTYPE, $locale);
         $this->assertSame(3, $code);
-        $this->assertSame("SET\n", $out);
+        $this->assertSame("SET\n--&gt; &lt;b&gt;x&lt;/b&gt;\n", $out); // escaped: it goes inside restore.php's "<!--" comment
         $this->assertSame("-X\n-v\nVERBOSITY=verbose\n-d\nhost=/tmp/pgsock dbname=x user=y\n-f\nrestore_0123456789abcdef.sql\n", file_get_contents($prog . '.args'));
         $this->assertSame("C unset\n", file_get_contents($prog . '.lc')); // psql's own texts in English; LC_ALL (if set) moved to LC_CTYPE
         $this->assertSame($dir . "\n", file_get_contents($prog . '.cwd'));

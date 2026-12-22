@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- admin/restore.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- admin/restore.php --- ver 5.1.1 --- 2026-12-22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -99,6 +99,7 @@
 // 20261215 CL/MMR When psql ends with an exit status other than 0, its error output goes to the server log even when no line of it is an error in the backup (psql could not connect, for one).
 // 20261215 CL/MMR When the restore fails after psql has run (psql's exit status, or no version in the restored data), the failure message also shows the errors psql reported, as the error page would (RestoreImportFailure, restore_psql_errors_failure_html()).
 // 20261218 CL/MMR ?db[]= (a db value that is not a string) is refused with 403 before it is used, without the PHP warning "Array to string conversion" (SST-1061).
+// 20261222 CL/SZ SST-1053 CodeRabbit: the restored version is read with db_throw_errors, so a backup without a grupper table gives the RestoreImportFailure with psql's errors instead of ending the page in db_select().
 @session_start();
 $s_id=session_id();
 ini_set('display_errors',0);
@@ -1331,7 +1332,16 @@ function restore($filnavn,$backup_encode,$backup_dbtype,$backupdate='',$popupWin
 		} elseif ($db_type === 'mysqli') {
 			mysqli_select_db($connection, $db);
 		}
-		$restoredVersionRow = db_fetch_array(db_select("SELECT box1 FROM grupper WHERE art = 'VE'", __FILE__ . ' linje ' . __LINE__));
+		// a backup without a grupper table fails here: the query throws instead of ending the page, so psql's errors are shown
+		$throwErrors = $GLOBALS['db_throw_errors'] ?? false;
+		$GLOBALS['db_throw_errors'] = true;
+		try {
+			$restoredVersionRow = db_fetch_array(db_select("SELECT box1 FROM grupper WHERE art = 'VE'", __FILE__ . ' linje ' . __LINE__));
+		} catch (RuntimeException $e) {
+			$restoredVersionRow = false;
+		} finally {
+			$GLOBALS['db_throw_errors'] = $throwErrors;
+		}
 		$restoredVersion = trim((string) ifset($restoredVersionRow, 'box1', ''));
 		if ($restoredVersion === '') {
 			throw new RestoreImportFailure('The restored database has no version. The existing data has already been replaced.', $psqlFailureHtml);
