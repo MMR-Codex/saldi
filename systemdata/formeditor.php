@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- systemdata/formeditor.php --- ver 5.1.1 --- 2026-12-17 ---
+// --- systemdata/formeditor.php --- ver 5.1.1 --- 2026-12-22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -59,6 +59,7 @@
 //                 The login session lists its own tokens, so a token from another login is never made live or removed; a save whose upload is gone says so.
 //                 Gem & aktivér pressed while a logo upload is on its way waits for it and then saves the newest logo; when that upload fails, nothing is saved and the page says so.
 //                 Fjern logo ends the wait: an upload started before it is ignored, and a Gem & aktivér waiting for it is not done (the page says so).
+// 20261222 CL/SZ SST-1112 Review of PR #1435: Fjern logo also cancels a first upload on its way, a late removal answer keeps a newer live logo, and a Gem & aktivér waits for a restored upload after a reload.
 //
 // New visual (drag & drop) form editor - phase 1, increment 1.
 //
@@ -2384,19 +2385,26 @@ settings_layout_open(array('title' => $title, 'back' => $returside, 'legacy' => 
   // Remove the uploaded logo image and restore the clean background. Prompts
   // first. Shared by the Delete key, the panel button and the context menu.
   function removeLogo() {
-    if (!LOGO_URL) { flashStatus(L.logoNone, '#b26a00'); return; }
+    if (!LOGO_URL && !logoUploading) { flashStatus(L.logoNone, '#b26a00'); return; }
     if (!window.confirm(L.logoRemoveConfirm)) return;
     // Fjern logo supersedes an upload still on its way and the Gem & aktivér waiting for it: that upload's answer is ignored
     // (its generation is outdated) and can neither stop a later Gem nor run the earlier one.
     var saveCancelled = saveQueued;
     logoUploading = 0; saveQueued = false;
-    flashStatus(L.logoRemoving, '#444'); var g = ++logoGen;
+    var g = ++logoGen;
+    if (!LOGO_URL) {   // the first upload (or a restore) is still on its way: there is no logo on the server to remove (review of PR #1435)
+      rememberLogoToken('');
+      flashStatus(L.logoRemoved + (saveCancelled ? ' ' + L.saveNotRun : ''), saveCancelled ? '#b26a00' : '#2a7d2a');
+      return;
+    }
+    flashStatus(L.logoRemoving, '#444');
+    var liveSent = LOGO_URL_LIVE;
     fetch('formeditor.php?fe_action=logo_remove', {
       method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':FE_CSRF},
       body: JSON.stringify({ form_nr: formNr, sprog: sprog, logo_token: LOGO_TOKEN }), credentials:'same-origin'
     }).then(function(r){ return r.json(); }).then(function(j){
       if(j && j.ok){
-        LOGO_URL_LIVE='';
+        if (LOGO_URL_LIVE === liveSent) LOGO_URL_LIVE='';   // the live logo is gone, unless a save since set a newer one (review of PR #1435)
         if (g !== logoGen) return;   // a newer upload since: it stays (its own file was not removed)
         LOGO_URL=''; LOGO_TOKEN=''; rememberLogoToken(''); LOGO_NAT={w:0,h:0}; refreshLogoBtn();
         render(); showProps();
@@ -2429,9 +2437,15 @@ settings_layout_open(array('title' => $title, 'back' => $returside, 'legacy' => 
     var t = ''; try { t = (history.state && history.state.feLogoToken) || ''; } catch(e){}
     if (!t) return;
     if (!/^[0-9a-f]{32}$/.test(t) || LOGO_OWN.indexOf(t) < 0) { rememberLogoToken(''); return; }   // saved, removed, or another login's
-    var g = logoGen, url = LOGO_PENDING_BASE + t + '.png?t=' + Date.now(), img = new Image();
-    img.onload = function(){ if (g !== logoGen) return; logoGen++; LOGO_URL = url; LOGO_TOKEN = t; LOGO_NAT = { w: img.naturalWidth, h: img.naturalHeight }; refreshLogoBtn(); render(); };
-    img.onerror = function(){ if (g === logoGen) rememberLogoToken(''); };   // removed as older than a week
+    // A Gem & aktivér pressed while the image loads waits for it, as for an upload, so it saves the restored logo (review of PR #1435).
+    var g = ++logoGen, url = LOGO_PENDING_BASE + t + '.png?t=' + Date.now(), img = new Image();
+    logoUploading = g;
+    img.onload = function(){
+      if (g !== logoGen) { logoUploadDone(g, false); return; }
+      logoGen++; LOGO_URL = url; LOGO_TOKEN = t; LOGO_NAT = { w: img.naturalWidth, h: img.naturalHeight }; refreshLogoBtn(); render();
+      logoUploadDone(g, true);
+    };
+    img.onerror = function(){ if (g === logoGen) rememberLogoToken(''); logoUploadDone(g, true); };   // removed as older than a week: a waiting Gem saves without it
     img.src = url;
   }
   function refreshLogoBtn() { var b = document.getElementById('fe-add-logo'); if (b && b.lastChild) b.lastChild.textContent = LOGO_URL ? L.logoChange : L.logoAdd; }
