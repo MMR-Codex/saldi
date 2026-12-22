@@ -28,6 +28,7 @@ use PHPUnit\Framework\TestCase;
  * 20261218 CL/MMR SST-1113 Created.
  * 20261220 CL/MMR SST-1113 Review (Saul 19/12): encoding, .tmp name, sequence after a failed insert, own folder, removal of old imported files.
  * 20261220 CL/MMR SST-1113 Codex r5: MySQL latin1 is Windows-1252 (bytes 80/93/94); a file with text the connection cannot hold stays and goes in unchanged later.
+ * 20261222 CL/SZ SST-1113 Review of PR #1506: the db_escape_string() stub converts as the real one does unless told not to; LATIN9 text that is also valid UTF-8, and one login importing at a time.
  */
 #[RunTestsInSeparateProcesses]
 final class RestoreLogKeptImportTest extends TestCase
@@ -53,7 +54,18 @@ final class RestoreLogKeptImportTest extends TestCase
         $GLOBALS['db'] = 'chartest';
         $GLOBALS['db_encode'] = 'UTF8';   // the test database's connection; the LATIN9 test sets its own
         eval('
-            function db_escape_string($s) { return pg_escape_string($GLOBALS["__rlk_conn"], (string) $s); }
+            // as includes/db_query.php: unless $normalize is false, text is first turned into the connection encoding
+            function db_escape_string($s, bool $normalize = true) {
+                $s = (string) $s;
+                if ($normalize) {
+                    if (pg_client_encoding($GLOBALS["__rlk_conn"]) == "UTF8") {
+                        if (!mb_check_encoding($s, "UTF-8")) $s = mb_convert_encoding($s, "UTF-8", "Windows-1252");
+                    } elseif (preg_match("/[\\x80-\\xFF]/", $s) && mb_check_encoding($s, "UTF-8")) {
+                        $s = mb_convert_encoding($s, "Windows-1252", "UTF-8");
+                    }
+                }
+                return pg_escape_string($GLOBALS["__rlk_conn"], $s);
+            }
             function db_select($q, $where = "") {
                 pg_send_query($GLOBALS["__rlk_conn"], $q);
                 $r = pg_get_result($GLOBALS["__rlk_conn"]);
@@ -307,6 +319,41 @@ final class RestoreLogKeptImportTest extends TestCase
         pg_set_client_encoding(self::$conn, 'UTF8');
         $r = pg_fetch_assoc(pg_query(self::$conn, "SELECT brugernavn, detaljer FROM audit_log WHERE id = 1"));
         self::assertSame(['brugernavn' => 'Søren', 'detaljer' => '€ 100'], $r, 'the text goes in as it was');
+    }
+
+    public function test_latin9_text_that_is_also_valid_utf8_goes_in_unchanged(): void
+    {
+        // Review of PR #1506 (CodeRabbit): «Ã©» in LATIN9 is the bytes c3 a9, which are also UTF-8 for «é»; converting it
+        // a second time while escaping wrote «é».
+        pg_set_client_encoding(self::$conn, 'LATIN9');
+        $GLOBALS['db_encode'] = 'LATIN9';
+        $row = self::row(1, '2026-11-20 09:00:00', 'kept.1');
+        $row['brugernavn'] = 'Ã©';   // the kept file is UTF-8
+        $this->keptFile([$row]);
+
+        self::tableMadeByUpdate();
+        self::assertSame(1, restore_log_import_kept($this->dir));
+        pg_set_client_encoding(self::$conn, 'UTF8');
+        self::assertSame('Ã©', pg_fetch_result(pg_query(self::$conn, "SELECT brugernavn FROM audit_log WHERE id = 1"), 0, 0));
+    }
+
+    public function test_a_login_that_finds_another_importing_the_ledger_leaves_it_to_that_one(): void
+    {
+        // Review of PR #1506 (CodeRabbit): the check for a row put in before reads across files, so two logins importing
+        // two files with the same row could both put it in. One login imports a ledger's files at a time.
+        self::tableMadeByUpdate();
+        $file = $this->keptFile([self::row(1, '2026-11-20 09:00:00', 'kept.1')]);
+        $other = fopen($this->dir . '/.import.lock', 'c');
+        self::assertTrue(flock($other, LOCK_EX | LOCK_NB));
+
+        self::assertSame(0, restore_log_import_kept($this->dir));
+        self::assertFileExists($file);
+        self::assertSame([], self::log());
+
+        flock($other, LOCK_UN);
+        fclose($other);
+        self::assertSame(1, restore_log_import_kept($this->dir));
+        self::assertSame([1 => 'kept.1'], self::log());
     }
 
     public function test_a_utf8_connection_keeps_the_text_as_it_is(): void
