@@ -1,5 +1,5 @@
 <?php
-// --- sager/sagerIncludes/bilagRequest.php --- ver 5.1.1 --- 2026-12-08 ---
+// --- sager/sagerIncludes/bilagRequest.php --- ver 5.1.1 --- 2026-12-22 ---
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -19,6 +19,8 @@
 // ----------------------------------------------------------------------
 // 20261208 CL/MMR SST-1076 Created: request ids and texts for the Sager voucher pages, with their type checked before use.
 //                 bilagRequestFields() reads a saved form's fields once each; list defaults use if_array().
+// 20261222 CL/SZ SST-1076 CodeRabbit: bilagRequestUploadLists() lists the posted files by their own keys and refuses a nested entry, so every name is checked before anything is stored.
+//                A tjekskema id must be whole digits; a value such as «12abc» is left out instead of read as 12.
 
 /**
  * A request id as a whole number above 0.
@@ -92,10 +94,35 @@ function bilagRequestSkemaer($source) {
 	$valg = if_array($source, 'skemavalg');
 	if (!is_array($ids) || !is_array($valg)) return $skemaer;
 	foreach (array_keys($ids) as $x) {
-		$id = bilagRequestId($ids, $x);
+		// whole digits only: (int) would read «12abc» as 12
+		$id = (is_scalar($ids[$x]) && preg_match('/^[0-9]+$/', trim((string) $ids[$x]))) ? bilagRequestId($ids, $x) : 0;
 		if ($id) {
 			$skemaer[] = array('id' => $id, 'valg' => bilagRequestText($valg, $x));
 		}
 	}
 	return $skemaer;
+}
+
+/**
+ * The files posted as uploadedfile[]: their names and temporary files as lists in the order PHP keeps their keys.
+ *
+ * A request can leave gaps in the keys (uploadedfile[0] and uploadedfile[4]), so the handlers read these lists instead
+ * of counting from 0. A name that is not a scalar (uploadedfile[1][0] arrives as a list) makes the whole post refused:
+ * NULL, so nothing is stored. Needs includes/std_func.php (if_array()).
+ *
+ * @param array<string, mixed> $uploadFiler The files PHP received for uploadedfile[] (name, tmp_name, ... as lists).
+ * @return array{name: list<string>, tmp_name: list<string>}|null The names and temporary files with the same index, or NULL.
+ */
+function bilagRequestUploadLists(array $uploadFiler) {
+	$navne = if_array($uploadFiler, 'name');
+	if (!is_array($navne)) $navne = array();
+	$tmpNavne = if_array($uploadFiler, 'tmp_name');
+	if (!is_array($tmpNavne)) $tmpNavne = array();
+	$lister = array('name' => array(), 'tmp_name' => array());
+	foreach ($navne as $key => $navn) {
+		if (!is_scalar($navn)) return null;
+		$lister['name'][] = (string) $navn;
+		$lister['tmp_name'][] = bilagRequestText($tmpNavne, $key);
+	}
+	return $lister;
 }

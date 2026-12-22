@@ -1,5 +1,5 @@
 <?php
-// ----------sager/bilag_mappe.php------------ver 5.1.1-----2026.12.18-----------
+// ----------sager/bilag_mappe.php------------ver 5.1.1-----2026.12.22-----------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -43,6 +43,7 @@
 // 20261211 CL/MMR SST-1076 Merged with SST-1134: the upload uses the type list, own id and uploader from bilagUpload.php.
 //                 A refused file type stores nothing and shows the message.
 // 20261218 CL/MMR SST-1076 Review: the upload reads the file type from the name as posted and escapes the name with ENT_SUBSTITUTE, so a name with an invalid byte is stored, not skipped.
+// 20261222 CL/SZ SST-1076 CodeRabbit: the posted files are read by their own keys (bilagRequestUploadLists()), so a gap in them hides no file from the type check, and a nested file entry stores nothing.
 /**
  * Set by ../includes/online.php, included below:
  * @var string $db
@@ -205,10 +206,10 @@ function gemMappeBilag($bilagId, $beskrivelse) {
  *                that is not allowed (nothing stored), or a file that could not be stored).
  */
 function mappeGemUpload($kildeId, array $uploadFiler, $beskrivelse, $hvem, $db, $charset, $sprogId) {
-	$navne = if_array($uploadFiler, 'name');
-	if (!is_array($navne)) $navne = array();
-	$tmpNavne = if_array($uploadFiler, 'tmp_name');
-	if (!is_array($tmpNavne)) $tmpNavne = array();
+	$lister = bilagRequestUploadLists($uploadFiler); // by the posted keys, so a gap in them hides no file
+	if ($lister === null) return findtekst('3152|Der er sket en fejl under upload, prøv venligst igen', $sprogId); // a nested file entry: nothing is stored
+	$navne = $lister['name'];
+	$tmpNavne = $lister['tmp_name'];
 	$foersteNavn = bilagRequestText($navne, 0);
 	$harFil = !empty($foersteNavn); // as master: no name, or the name «0», is no file
 	if (!$harFil && $beskrivelse) return findtekst('3146|Vælg én eller flere filer der skal uploades', $sprogId);

@@ -33,6 +33,7 @@
 //   warnings - PHP diagnostics raised in the page file and in sager/sagerIncludes/bilagRequest.php, as
 //              "<file name> line <n>: <message>"; every other one is written to stderr
 //   fatal    - the message of a fatal error that ended the page, '' when there was none
+//   cleanup  - false when the stand-in folder could not be removed (the run then exits 3, also through php -S)
 //
 // History:
 // 20261207 CL/MMR SST-1076 Created for SagerBilagRequestTest.
@@ -45,6 +46,7 @@
 //                 SST-1134 deletes a row whose file was not stored, and diagnostics in sagerIncludes/bilagUpload.php are recorded too.
 //                 The readiness probe's empty connection is not reported as server stderr.
 // 20261218 CL/MMR SST-1076 Review: a file name may come as name_base64, so a test can post a name with an invalid UTF-8 byte.
+// 20261222 CL/SZ SST-1076 CodeRabbit: the page's JSON says whether the stand-in folder was removed, and a run through php -S exits 3 when it was not, as the CLI run does.
 
 $chartestServer = (PHP_SAPI === 'cli-server');
 $chartestErr = $chartestServer ? fopen('php://stderr', 'w') : STDERR; // STDERR/STDOUT exist only in the CLI
@@ -101,7 +103,7 @@ function chartestFileName($file): string {
  * stdout and the server's stderr (without its access log) on stderr.
  *
  * @param list<mixed> $files [{"name": ..., "tmp_name": ...}]; a file without an existing tmp_name is sent empty.
- * @return int 0, 255 when the page ended in a fatal error, 2 when the server or the request failed.
+ * @return int 0, 255 when the page ended in a fatal error, 3 when the page could not remove its stand-in folder, 2 when the server or the request failed.
  */
 function chartestPostUpload(string $page, string $query, string $fields, string $sessionId, array $files): int {
 	$probe = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
@@ -168,6 +170,11 @@ function chartestPostUpload(string $page, string $query, string $fields, string 
 		return 2;
 	}
 	fwrite(STDOUT, trim((string) $response) . "\n");
+	if (($out['cleanup'] ?? true) === false) {
+		// the page process could not remove its stand-in folder: the same exit status as the CLI run gives (3)
+		fwrite(STDERR, "the page could not remove its stand-in folder\n");
+		return 3;
+	}
 	return ((string) ($out['fatal'] ?? '') !== '') ? 255 : 0;
 }
 
@@ -264,6 +271,7 @@ register_shutdown_function(static function () use (&$chartestWarnings, $chartest
 		'programs' => $chartestPrograms,
 		'warnings' => $chartestWarnings,
 		'fatal' => $chartestFatal,
+		'cleanup' => $chartestCleanup,
 	), JSON_INVALID_UTF8_SUBSTITUTE) . "\n");
 	if (!$chartestCleanup) {
 		fwrite($chartestErr, "cannot remove the stand-in folder $chartestBin\n");
