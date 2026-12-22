@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- includes/restoreDumpCheck.php --- ver 5.1.1 --- 2026.12.15 ---
+// ---- includes/restoreDumpCheck.php --- ver 5.1.1 --- 2026.12.22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -58,6 +58,9 @@
 // 20261215 CL/MMR A SET or RESET of a quoted setting name ("client_encoding", U&"...") refuses the file, as pg_dump never quotes one and the check could not follow what it changes.
 // 20261215 CL/MMR Doubled quotes inside a string passed on in E'' form make one range to double, not one per pair, and a line's changes go out to the work file every 1024 changes (restore_dump_check_emit_ops()), so a long line with many strings or quotes needs little memory for them.
 // 20261215 CL/MMR restore_psql_errors_list_html() is the part of the error page with the count and the listed lines, and RestoreImportFailure carries it to the failure message when the restore fails after psql has run, so those errors are shown there too.
+// 20261222 CL/SZ SST-1053 CodeRabbit: only "\." alone before LF or CRLF ends COPY data, as psql reads it; spaces or tabs around it are refused, and a last "\." without a line break gets one.
+//                The output psql prints is escaped before it goes inside restore.php's comment.
+//                The lines psql writes about itself ("psql: error:", before the work file is read) are kept apart and shown on the failure page.
 
 if (!function_exists('ifset')) {
 	include_once(__DIR__ . '/std_func.php'); // ifset(); admin/restore.php has loaded it already, the unit tests have not
@@ -276,8 +279,13 @@ if (!function_exists('restore_dump_check_line')) {
 		$len = strlen($line); // the line without its line break, read in place
 		while ($len > 0 && ($line[$len - 1] === "\n" || $line[$len - 1] === "\r")) $len--;
 		if ($state['copy']) {
-			if ($len <= 64 && trim(substr($line, 0, $len), " \t") === '\\.') {
+			// only "\." alone before LF or CRLF ends COPY data, as psql reads it; at the end of the file the line break is added,
+			// so restore()'s footer starts a line of its own
+			if ($len === 2 && substr($line, 0, 2) === '\\.' && in_array(substr($line, $len), array("\n", "\r\n", ''), true)) {
 				$state['copy'] = false;
+				if ($len === strlen($line)) return (bool) $emit("\\.\n");
+			} elseif ($len <= 64 && trim(substr($line, 0, $len), " \t") === '\\.') {
+				return restore_dump_check_refuse($state, 'unclear end of COPY data');
 			} elseif (substr($line, 0, 2) === '\\.') {
 				return restore_dump_check_refuse($state, 'unclear end of COPY data');
 			}
@@ -754,7 +762,8 @@ if (!function_exists('restore_psql_import')) {
 		$proc = proc_open(array((string) $psql, '-X', '-v', 'VERBOSITY=verbose', '-d', (string) $conn, '-f', basename((string) $workFile)), $spec, $pipes, dirname((string) $workFile), $env);
 		if (!is_resource($proc)) return -1;
 		while (($out = fread($pipes[1], 65536)) !== false && $out !== '') {
-			echo $out;
+			// escaped: the output goes inside admin/restore.php's "<!--" comment, and a backup can make psql print "-->" and markup
+			echo htmlspecialchars($out, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 		}
 		fclose($pipes[1]);
 		return proc_close($proc);
@@ -791,14 +800,14 @@ if (!function_exists('restore_psql_errors_read')) {
 	 * @param string $charset the page's character set ('UTF-8'; anything else is a LATIN9 install's single-byte page)
 	 * @param int $maxShown how many different lines are listed for the page
 	 * @param int $maxBytes the most bytes read
-	 * @return array{readable: bool, count: int, messages: list<array{text: string, times: int}>, more: int, truncated: bool, size: int, read: int, log: string}
+	 * @return array{readable: bool, count: int, messages: list<array{text: string, times: int}>, more: int, truncated: bool, size: int, read: int, log: string, startup: list<string>}
 	 *         readable: the file could be read; count: all error lines read; messages: the listed lines in the page's
 	 *         character set and how often each came; more: the error lines not listed; truncated: the file was larger
 	 *         than $maxBytes; size: the file's size; read: the bytes read (before any line break was changed); log: the
 	 *         text read with its line breaks made LF, in the messages' own encoding, for the server log
 	 */
 	function restore_psql_errors_read($path, $inputPath, $calibrationKey, $encoding = 'UTF8', $charset = 'UTF-8', $maxShown = 20, $maxBytes = 1048576) {
-		$res = array('readable' => false, 'count' => 0, 'messages' => array(), 'more' => 0, 'truncated' => false, 'size' => 0, 'read' => 0, 'log' => '');
+		$res = array('readable' => false, 'count' => 0, 'messages' => array(), 'more' => 0, 'truncated' => false, 'size' => 0, 'read' => 0, 'log' => '', 'startup' => array());
 		$path = (string) $path;
 		if ($path === '' || is_link($path) || !is_file($path) || !is_readable($path)) return $res;
 		$size = filesize($path);
@@ -825,6 +834,12 @@ if (!function_exists('restore_psql_errors_read')) {
 			if ((string) $calibrationKey !== '' && preg_match($calibration, $rawLine, $m)) $words[$m[2]] = $m[1];
 		}
 		foreach ($rawLines as $i => $rawLine) {
+			if (preg_match('/\Apsql: (?:error|fatal): /', $rawLine)) {
+				// psql's own error before it read the work file (e.g. the connection): not an error in the backup, so not
+				// counted, but restore_psql_errors_failure_html() shows it when the import fails (at most 5, as text)
+				if (count($res['startup']) < 5) $res['startup'][] = restore_psql_error_line($lines[$i], $charset);
+				continue;
+			}
 			if (!preg_match('/\A' . $prefix . '\d+: (.*)\z/s', $rawLine, $m)) continue; // a further line of a message, or not psql's
 			if ((string) $calibrationKey !== '' && preg_match($calibration, $rawLine)) continue; // our own calibration message
 			if (restore_psql_error_message($m[1], $words, $encoding) === null) continue;
@@ -1177,8 +1192,15 @@ if (!function_exists('restore_psql_errors_failure_html')) {
 	 * @return string HTML
 	 */
 	function restore_psql_errors_failure_html($errors, array $texts, $charset) {
-		if (!is_array($errors) || !restore_psql_errors_need_page($errors)) return '';
-		return "<div id='restore-import-errors' role='alert' style='" . restore_psql_errors_box_style() . "'>" . restore_psql_errors_list_html($errors, $texts, $charset) . "</div>";
+		if (!is_array($errors)) return '';
+		$startup = '';
+		foreach ((array) ifset($errors, 'startup', array()) as $line) { // psql's own errors before it read the work file (the connection)
+			$startup .= "<p><code>" . htmlspecialchars((string) $line, ENT_QUOTES | ENT_SUBSTITUTE, $charset ? (string) $charset : 'UTF-8') . "</code></p>";
+		}
+		if (!restore_psql_errors_need_page($errors)) {
+			return $startup === '' ? '' : "<div id='restore-import-errors' role='alert' style='" . restore_psql_errors_box_style() . "'>" . $startup . "</div>";
+		}
+		return "<div id='restore-import-errors' role='alert' style='" . restore_psql_errors_box_style() . "'>" . restore_psql_errors_list_html($errors, $texts, $charset) . $startup . "</div>";
 	}
 }
 
