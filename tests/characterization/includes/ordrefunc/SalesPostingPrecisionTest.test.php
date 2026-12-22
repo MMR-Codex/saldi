@@ -216,6 +216,17 @@ final class SalesPostingPrecisionTest extends TestCase
         return $result;
     }
 
+    /** The VAT an invoice's rows carry in transaktioner.moms, the column the VAT reports sum. */
+    private function postedVat(int $orderId): string
+    {
+        $rows = CharacterizationEnv::rows(
+            self::$tenant,
+            "SELECT to_char(coalesce(sum(moms), 0), 'FM999999990.00') AS moms FROM transaktioner WHERE ordre_id = $1",
+            [$orderId]
+        );
+        return (string)$rows[0]['moms'];
+    }
+
     /**
      * The pre-flight check, run on the invoiced order, must accept it and predict exactly the rounding that was
      * posted on the currency and øre difference accounts, and the stored rows must balance.
@@ -323,7 +334,10 @@ final class SalesPostingPrecisionTest extends TestCase
         $this->assertPreflightMatchesPosting($id, $rows);
     }
 
-    /** (b) Net 100 with VAT and -100 without on the same accounts: no revenue row, but the VAT is posted. */
+    /**
+     * (b) Net 100 with VAT and -100 without on the same accounts: the VAT is posted, and the zero revenue row
+     * carries it in transaktioner.moms, which the VAT reports (moms_afstemning, moms_transaktioner, moms_oss) sum.
+     */
     public function test_eur_group_with_net_zero_still_posts_its_vat(): void
     {
         $id = $this->createOrder('EUR', 'DO', [
@@ -333,8 +347,27 @@ final class SalesPostingPrecisionTest extends TestCase
         $rows = $this->invoiceRows($id);
         $this->assertSame(self::rows(
             [self::DEBTOR, '186.25', '0.00'],
+            [self::REVENUE, '0.00', '0.00'],
             [(string)self::VAT25, '0.00', '186.25']
         ), $rows);
+        $this->assertSame('-186.25', $this->postedVat($id), 'the VAT reports see the VAT in transaktioner.moms');
+        $this->assertPreflightMatchesPosting($id, $rows);
+    }
+
+    /** (b) in DKK. */
+    public function test_dkk_group_with_net_zero_still_posts_its_vat(): void
+    {
+        $id = $this->createOrder('DKK', 'DO', [
+            self::line(self::REVENUE, self::VAT25, 25, 100),
+            self::line(self::REVENUE, self::VAT25, 25, -100, 1, ['momsfri' => 'on']),
+        ], 0, 25.00);
+        $rows = $this->invoiceRows($id);
+        $this->assertSame(self::rows(
+            [self::DEBTOR, '25.00', '0.00'],
+            [self::REVENUE, '0.00', '0.00'],
+            [(string)self::VAT25, '0.00', '25.00']
+        ), $rows);
+        $this->assertSame('-25.00', $this->postedVat($id), 'the VAT reports see the VAT in transaktioner.moms');
         $this->assertPreflightMatchesPosting($id, $rows);
     }
 

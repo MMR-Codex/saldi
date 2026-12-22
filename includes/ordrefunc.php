@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-08 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -231,6 +231,7 @@
 // 20261204 CL/MMR MB-80 (Codex round 37): the numbers on the lines the quoting sweep changed are cast (ids as integers, amounts as numbers); the POS difference branch is master's text again (SST-1090).
 // 20261204 CL/MMR MB-80 (Codex round 38): bogfor_nu() reads the order, account, credit-note, employee, open-item ids, afd, the year and the report number as integers, and the debtor balance and the rate as numbers.
 // 20261208 CL/MMR MB-80 Merge master (SST-967 #1067 and later), keeping both file histories; SST-959's lines are already in master's history above.
+// 20261222 CL/SZ MB-80 (review): a group whose net is 0 but has VAT writes its revenue row (0/0) with the VAT in moms, so the VAT reports that sum transaktioner.moms see it.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -3491,7 +3492,7 @@ function bogfor_nu($id, $kilde) {
 						$vat = $vat * $rate / 100;
 					}
 					$vat = ($postedVat[$y] !== null) ? $postedVat[$y] * -1 : afrund($vat, 2);
-					if ($pris[$y]) {
+					if ($pris[$y] || $vat) { # MB-80: a net-zero group still writes its revenue row, the one that carries its VAT in moms
 						# MB-80 (Codex round 27): this insert moved into the MB-80 block, so every value is cast or escaped
 						# (projekt is escaped where it is set)
 						$rowFaktura = is_numeric($id) ? salesPostingSqlText($fakturanr) : '0';
