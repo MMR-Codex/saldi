@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-21 ---
+// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -155,6 +155,7 @@
 //                 The id lookup in the delete block now uses ifset().
 // 20261208 CL/MMR SST-1074 (Codex r2) One rule, itemMayBeDeleted(), now decides both whether the card shows Delete and whether the delete runs.
 //                 Any stykliste row that refers to the item counts, whatever its samlevare/delvare flags say (SST-1087 treats unflagged parts as parts too), so a delete never leaves a stykliste pointing at a removed item.
+// 20261222 CL/SZ SST-1074 Review of PR #1612: itemMayBeDeleted() refuses when one of its queries fails, so a delete never runs on a check that did not run.
 ob_start(); //Starts output buffering
 
 @session_start();
@@ -2402,7 +2403,13 @@ function kategorier($x, $id, $kat_niveau, $kategori_antal, $kat_id, $kategori, $
 function itemMayBeDeleted($id)
 {
     $id = (int) $id;
-    $item = db_fetch_array(db_select("select samlevare from varer where id = $id", __FILE__ . " linje " . __LINE__));
+    // A failed query answers false (in a page db_select() shows the error box and goes on): the gate then refuses, so
+    // a delete never runs on a check that did not run (review of PR #1612).
+    $q = db_select("select samlevare from varer where id = $id", __FILE__ . " linje " . __LINE__);
+    if ($q === false) {
+        return false;
+    }
+    $item = db_fetch_array($q);
     if (!$item) {
         return true;
     }
@@ -2413,8 +2420,9 @@ function itemMayBeDeleted($id)
     if ($item['samlevare'] != 'on') {
         $qtxt[] = "select id from vare_lev where vare_id = $id limit 1";
     }
-    foreach ($qtxt as $q) {
-        if (db_fetch_array(db_select($q, __FILE__ . " linje " . __LINE__))) {
+    foreach ($qtxt as $qtext) {
+        $q = db_select($qtext, __FILE__ . " linje " . __LINE__);
+        if ($q === false || db_fetch_array($q)) {
             return false;
         }
     }
