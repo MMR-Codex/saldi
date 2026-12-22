@@ -5,6 +5,7 @@
 //                 lager/varekort.php opens a session and prints on include, so the source is read rather than included.
 // 20261208 CL/MMR SST-1074 (Codex r1) Also pins that the delete checks again that nothing uses the item before it deletes.
 // 20261208 CL/MMR SST-1074 (Codex r2) Pins that the card shows Delete by the same rule and that every stykliste row counts.
+// 20261222 CL/SZ SST-1074 Review of PR #1612: itemMayBeDeleted() refuses when a query fails (run in a child process with a failing db_select()).
 
 declare(strict_types=1);
 
@@ -83,6 +84,30 @@ final class ItemCardDeleteLanguageTest extends TestCase
             self::assertStringContainsString($rule, $body, 'itemMayBeDeleted() does not check ' . $rule);
         }
         self::assertStringNotContainsString('delvare', $body, 'a stykliste row counts whatever the delvare flag says');
+    }
+
+    /**
+     * Review of PR #1612: in a page a failed db_select() shows the error box, goes on and returns false. The gate must
+     * then refuse. The function runs in a child PHP process with stub queries, so nothing here is defined twice.
+     */
+    public function testTheCheckRefusesWhenAQueryFails(): void
+    {
+        $src = self::source();
+        $start = strpos($src, 'function itemMayBeDeleted($id)');
+        self::assertNotFalse($start, 'itemMayBeDeleted() is missing');
+        $function = substr($src, $start, (int)strpos($src, "\n}\n", $start) + 2 - $start);
+        foreach (array('the item lookup' => 1, 'the order line check' => 2, 'the stykliste check' => 3) as $what => $failAt) {
+            $script = '<?php $n = 0; $GLOBALS["failAt"] = ' . $failAt . ';'
+                . ' function db_select($q, $w = "") { return ++$GLOBALS["n"] === $GLOBALS["failAt"] ? false : "ok"; }'
+                . ' function db_fetch_array($r) { return $r === false ? false : ($GLOBALS["n"] === 1 ? array("samlevare" => "") : false); }'
+                . ' $GLOBALS["n"] = 0; ' . $function
+                . ' echo itemMayBeDeleted(7) ? "may delete" : "refused";';
+            $file = tempnam(sys_get_temp_dir(), 'sst1074');
+            file_put_contents($file, $script);
+            $out = (string)shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($file) . ' 2>&1');
+            unlink($file);
+            self::assertSame('refused', trim($out), "a failed query in $what must refuse the delete");
+        }
     }
 
     public function testTheCardShowsDeleteByTheSameRule(): void
