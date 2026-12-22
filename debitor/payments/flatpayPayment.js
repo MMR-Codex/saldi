@@ -1,4 +1,4 @@
-// --- debitor/payments/flatpayPayment.js --- ver 5.1.1 --- 2026.12.14 ---
+// --- debitor/payments/flatpayPayment.js --- ver 5.1.1 --- 2026.12.22 ---
 // Copyright (c) 2026 Danosoft ApS. Licensed under the GNU General Public License, version 2 or later.
 //
 // One Flatpay card payment from start to final answer, used by debitor/payments/flatpay.php.
@@ -10,6 +10,7 @@
 //                 An outcome the terminal never confirmed is UNKNOWN, not a cancellation.
 //                 Every call has a time limit, so a request that hangs in the browser cannot hold the payment past its deadline.
 //                 A start without a clear answer is followed to the deadline, since the terminal may still start it, and then ends as UNKNOWN.
+// 20261222 CL/SZ SST-1142 After the timeout cancel only CANCELLED is a TIMEOUT; DECLINED and FAILED_CREATING are FAILED, so the page saves the declined receipt (CodeRabbit).
 (function (root) {
 	'use strict';
 
@@ -83,7 +84,7 @@
 	 * @param {number} [options.requestMs=15000] Time limit for the start, cancel and final status calls.
 	 * @return {Promise<{result: string, transaction: ?Object, message: string}>}
 	 *         result COMPLETED | FAILED (terminal ended it) | BUSY (terminal has another payment) | START_FAILED (refused)
-	 *         | TIMEOUT (cancel confirmed by the terminal) | UNKNOWN (no confirmed outcome: check the terminal).
+	 *         | TIMEOUT (cancel confirmed by the terminal: CANCELLED) | UNKNOWN (no confirmed outcome: check the terminal).
 	 */
 	async function runFlatpayPayment(deps, options) {
 		var timeoutMs = options.timeoutMs || 120000;
@@ -143,15 +144,22 @@
 		if (cancelled && cancelled.status === 'COMPLETED') {
 			return { result: 'COMPLETED', transaction: cancelled, message: '' };
 		}
-		if (cancelled && FAILED_STATUSES.indexOf(cancelled.status) !== -1) {
+		// only a cancellation is the timeout; a decline that came in meanwhile is FAILED, so the page saves its receipt
+		if (cancelled && cancelled.status === 'CANCELLED') {
 			return { result: 'TIMEOUT', transaction: cancelled, message: '' };
+		}
+		if (cancelled && FAILED_STATUSES.indexOf(cancelled.status) !== -1) {
+			return { result: 'FAILED', transaction: cancelled, message: '' };
 		}
 		var last = transactionOf(await call('response', {}, requestMs));
 		if (last && last.status === 'COMPLETED') {
 			return { result: 'COMPLETED', transaction: last, message: '' };
 		}
-		if (last && FAILED_STATUSES.indexOf(last.status) !== -1) {
+		if (last && last.status === 'CANCELLED') {
 			return { result: 'TIMEOUT', transaction: last, message: '' };
+		}
+		if (last && FAILED_STATUSES.indexOf(last.status) !== -1) {
+			return { result: 'FAILED', transaction: last, message: '' };
 		}
 		return { result: 'UNKNOWN', transaction: last, message: 'Tjek terminalen, f\u00f8r der pr\u00f8ves igen' };
 	}

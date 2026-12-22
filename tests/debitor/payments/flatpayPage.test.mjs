@@ -1,4 +1,4 @@
-// --- tests/debitor/payments/flatpayPage.test.mjs --- ver 5.1.1 --- 2026.12.14 ---
+// --- tests/debitor/payments/flatpayPage.test.mjs --- ver 5.1.1 --- 2026.12.22 ---
 // Copyright (c) 2026 Danosoft ApS. Licensed under the GNU General Public License, version 2 or later.
 //
 // The script debitor/payments/flatpay.php prints, run with flatpayPayment.js on a fake page, a fake Flatpay
@@ -6,6 +6,7 @@
 // Run on the host: node --test tests/debitor/payments/flatpayPage.test.mjs
 //
 // 20261214 CL/MMR SST-1142 Created, so the cashier is never stuck after a paid card payment and an unconfirmed timeout is not called a cancellation.
+// 20261222 CL/SZ SST-1142 A receipt POST that hangs is aborted after 15 s and ends in the receipt warning with the paid order.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -224,4 +225,13 @@ test('a start that answers 200 after 19.5 s, with "not found" reads before it, g
 	assert.equal(result.calls.filter((c) => c === 'receipt').length, 1);
 	assert.equal(result.calls.filter((c) => c === 'cancel').length, 0);
 	assert.match(result.redirect, /godkendt=OK/);
+});
+
+test('paid, but the save_receipt.php POST hangs: it is aborted after 15 s, the warning shows and the order still gets the payment', async () => {
+	const result = await runPage({ start: [answer(200, '{}')], response: [completed], receipt: [{ hangMs: 190000, late: answer(200) }] });
+	assert.deepEqual(result.calls.filter((c) => c === 'receipt'), ['receipt']);
+	assert.equal(result.opened.length, 0);
+	assert.match(result.status, /Kortkvitteringen kunne ikke gemmes/);
+	assert.match(result.redirect, /godkendt=OK/);
+	assert.ok(result.seconds < 30, `settled after ${result.seconds} s`);
 });

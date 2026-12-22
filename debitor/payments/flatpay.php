@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- payments/flatpay.php --- ver 5.1.1 --- 2026.12.14 ---
+// --- payments/flatpay.php --- ver 5.1.1 --- 2026.12.22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -41,6 +41,8 @@
 //                 409 terminal.busy gets its own message, and errors show the HTTP status.
 //                 A paid card payment goes on to the order even when the card receipt cannot be saved.
 //                 Every call to flatpay_proxy.php has a time limit, so a hanging request cannot hold the payment page.
+// 20261222 CL/SZ SST-1142 The card receipt POST is aborted after 15 seconds, so a request that hangs ends in the receipt warning and the paid order still goes on.
+//                The 20-second abort of a flatpay_proxy.php call is no longer cleared at the headers, so a body that stalls after them is aborted too (CodeRabbit).
 /**
  * Injected by ../../includes/online.php, included below:
  * @var string $db
@@ -136,9 +138,11 @@ print "
   // It answers with Flatpay's own status and body, so the responses are read as before.
   // A call that hangs is aborted after 20 seconds (the proxy itself waits at most 30 seconds on Flatpay);
   // flatpayPayment.js gives up on it sooner when the payment's own deadline comes first.
+  // The timer is not cleared when the headers arrive: a body that stalls after them is aborted too (an abort after
+  // the whole answer was read does nothing).
   function flatpayApi(action, params) {
     const controller = new AbortController();
-    const abortTimer = setTimeout(() => controller.abort(), 20000);
+    setTimeout(() => controller.abort(), 20000);
     return fetch('flatpay_proxy.php', {
       method: 'POST',
       headers: {
@@ -147,7 +151,7 @@ print "
       },
       body: JSON.stringify(Object.assign({ action: action, transactionReference: transactionData.transactionReference }, params)),
       signal: controller.signal
-    }).finally(() => clearTimeout(abortTimer));
+    });
   }
 
   // Transaction state variables
@@ -201,11 +205,15 @@ print "
 
   // Save the terminal's answer with the order, and print it when Saldi prints the card receipt.
   // Returns false when it could not be saved. No second try: save_receipt.php adds a new file per call.
+  // The POST is aborted after 15 seconds, so a request that hangs ends in the same warning instead of holding the page.
   async function saveReceipt(transaction) {
     let saved = false;
+    const controller = new AbortController();
+    const abortTimer = setTimeout(() => controller.abort(), 15000);
     try {
       const response = await fetch('save_receipt.php', {
         method: 'POST',
+        signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
         },
@@ -219,6 +227,8 @@ print "
       saved = response.ok;
     } catch (error) {
       console.error('Error saving the Flatpay receipt:', error);
+    } finally {
+      clearTimeout(abortTimer);
     }
 
     if (saved && '$printfile' !== '') {

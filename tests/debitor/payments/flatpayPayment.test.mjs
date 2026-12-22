@@ -6,6 +6,7 @@
 //
 // 20261214 CL/MMR SST-1142 Created, so a failed status read in the middle of a payment cannot end a payment the terminal completes.
 //                 It also covers 409 terminal.busy, the timeout and the page's own outcome texts.
+// 20261222 CL/SZ SST-1142 CodeRabbit: only CANCELLED after the timeout cancel is TIMEOUT; DECLINED and FAILED_CREATING are FAILED.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -175,4 +176,16 @@ test('timeout: a payment still pending after the cancel is UNKNOWN', async () =>
 	const { outcome } = await run({ start: [started], response: [pending], cancel: [answer(408, '')] });
 	assert.equal(outcome.result, 'UNKNOWN');
 	assert.equal(outcome.transaction.status, 'STARTED');
+});
+
+test('timeout: cancel 408 and a final DECLINED is FAILED, so the page saves the declined receipt', async () => {
+	const declined = answer(200, { status: 'DECLINED', errorText: 'Afvist' });
+	const { outcome } = await run({ start: [started], response: [...Array(120).fill(pending), declined], cancel: [answer(408, '')] });
+	assert.equal(outcome.result, 'FAILED');
+	assert.equal(outcome.transaction.status, 'DECLINED');
+});
+
+test('timeout: a cancel answer that says FAILED_CREATING is FAILED, not a cancellation', async () => {
+	const { outcome } = await run({ start: [started], response: [pending], cancel: [answer(200, { status: 'FAILED_CREATING' })] });
+	assert.equal(outcome.result, 'FAILED');
 });

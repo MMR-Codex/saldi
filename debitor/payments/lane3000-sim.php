@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- payments/lane3000-sim.php --- ver 5.1.1 --- 2026.11.13 ---
+// --- payments/lane3000-sim.php --- ver 5.1.1 --- 2026.12.22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -29,6 +29,8 @@
 // 20260916 SS Declared $permission_key (roles & permissions, phase 3)
 // 20261103 CL/ASR QA: $permission_key is 'pos.kasse|debitor.ordre', so a till user (pos.kasse) can pay by terminal once enforcement is 'deny'.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261222 CL/SZ SST-1142 A card receipt that save_receipt.php could not write (no connection or an answer that is not OK) is not printed, since the till's print file still holds the previous sale.
+//                The screen says so, and the paid sale goes on as before.
 @session_start();
 $s_id = session_id();
 
@@ -194,18 +196,23 @@ async function print_str(baseurl, apikey, data) {
             console.error('Initial print logging failed:', logResult.reason);
         }
         
-        // Check if save receipt failed
-        if (saveResult.status === 'rejected') {
+        // Check if save receipt failed: a lost connection, or an answer that is not OK (save_receipt.php answers 500
+        // when it could not write the receipt). The till's print file then still holds the previous sale, so nothing
+        // is printed; the card is paid, so the sale still goes on (SST-1142).
+        if (saveResult.status === 'rejected' || !saveResult.value.ok) {
+            const why = saveResult.status === 'rejected' ? saveResult.reason.message : `HTTP ${saveResult.value.status}`;
             await Promise.allSettled([
-                logToServer(`Receipt saving failed: ${saveResult.reason.message}`, 'ERROR'),
-                Promise.resolve() // Continue anyway
+                logToServer(`Receipt saving failed: ${why}`, 'ERROR')
             ]);
-        } else {
-            // Wait for success logging to complete
-            await Promise.allSettled([
-                logToServer('Receipt saved successfully', 'INFO')
-            ]);
+            document.getElementById('status').innerText = 'Betalt - Kortkvitteringen kunne ikke gemmes';
+            await new Promise(resolve => setTimeout(resolve, 5000)); // the note stays on the screen before the sale goes on
+            finished = true;
+            return;
         }
+        // Wait for success logging to complete
+        await Promise.allSettled([
+            logToServer('Receipt saved successfully', 'INFO')
+        ]);
         
         // Open print window and log it
         window.open("http://<?php echo $printserver ?>/saldiprint.php?bruger_id=99&bonantal=1&printfil=<?php print $printfile; ?>&skuffe=0&gem=1','','width=200,height=100");
