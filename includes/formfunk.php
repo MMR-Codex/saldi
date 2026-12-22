@@ -102,7 +102,7 @@
 #use PHPMailer\PHPMailer\Exception; 
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261218 CL/MMR SST-1178 A layout variable whose field is no column of its table (e.g. $eget_Ordre) no longer stops the print with a database error.
-//                 The lookup is skipped, and the text prints as before (form_variable_column_exists() in formFuncIncludes/formVariableColumn.php).
+//                 The lookup is skipped (form_variable_column_exists() in formFuncIncludes/formVariableColumn.php): on a normal row the variable's text prints as before («Ukendt eget_Ordre»), on a page-break row (!S, skriv()) it prints blank, as a column with no row does.
 //                 Each variable starts without a lookup result, so it never reads the one before it; $afdeling_note is blank without a department note.
 //                 The employee lookups ($ansat_...) escape the order's reference, so an apostrophe in it no longer gives a database error.
 
