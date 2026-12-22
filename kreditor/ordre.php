@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- kreditor/ordre.php --- ver 5.1.1 --- 2026-12-10 ---
+// --- kreditor/ordre.php --- ver 5.1.1 --- 2026-12-18 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -112,6 +112,9 @@
 // 20261105 CL/MMR SST-951 Saving the order header stores the chosen language (sprog) when that language has forms, and a restordre keeps the order's language.
 //                 ordreside() reads ordrer.sprog, so the language select and the mail texts on the order show it.
 //                 In the edited POST block the three-argument if_isset() lookups are now ifset() with the same keys and defaults, and ordreside() includes its order parts with __DIR__.
+// 20261109 CL/SZ MB-136 The contact lookup link URL-encodes the name, so choosing Bo O'Neill no longer saves Bo O.
+//                The kontakt value from the URL is escaped and the order id cast before update ordrer, so an apostrophe no longer crashes the page.
+//                ordreside() takes $charset as a global, so openOrderData.php can escape the contact field in the install's charset.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261116 CL/MMR SST-1024 An item added to an approved purchase order (status 1 or more, or approved in the same save) is inserted with leveres = antal, as approval does for the lines already on the order.
 //                 The line used to get leveres NULL, so «Modtag» showed empty, and the next «Gem» (also Enter in any field) stored 0, so «Modtag» received 0 of it.
@@ -131,10 +134,48 @@
 //                Saving the header escapes postnr, bynavn, lev_postnr, lev_bynavn, cvrnr and kundeordnr, so an apostrophe in them no longer breaks update ordrer or insert into ordrer.
 //                postnr and bynavn are escaped where the SQL is built, so the account lookup still gets them unescaped; filling them from the supplier card no longer escapes bynavn early.
 //                Filling the header from the supplier card escapes cvrnr.
+// 20261126 CL/SZ MB-136 ansatopslag(): the sort is one of the four column links, and a contact without a name prints without a deprecation.
+// 20261130 CL/MMR MB-178 An item pick (vare_id) on an existing order needs write, as it adds an order line by GET.
+// 20261201 CL/MMR MB-178 Codex round 14: the permission lines read the request with ifset(); std_func.php is included before them.
+// 20261203 CL/MMR MB-178 Codex round 28: the serienummer()/batch() scripts and confirmclose.js are printed after online.php, so a refused item pick answers 403 also when PHP does not buffer output.
+// 20261204 CL/MMR MB-178 Codex round 30: connect.php and online.php are included with __DIR__ in the edited block before the page output.
+//                 The returside read right after the moved script block uses ifset() instead of if_isset(), same value.
+// 20261210 CL/MMR MB-178 Merge with master: the startup block moved above the scripts takes master's $bogfor initialisation and its include of includes/stdFunc/orderLinePositions.php.
 // 20261210 CL/MMR SST-1024 newLineReceiveQuantity() says in its comment why it returns SQL text: both insert paths put it straight into the values list (Lawrence's review).
+// 20261210 CL/MMR SST-1024 newLineReceiveQuantity() says in its comment why it returns SQL text: both insert paths put it straight into the values list (Lawrence's review).
+// 20261211 CL/SZ MB-136 ansatopslag() casts the order id, which the lookup takes from the address, before the query, the title and the sort links use it (CodeRabbit).
+// 20261218 CL/MMR Merged master into MB-178.
 @session_start();
 $s_id=session_id();
 
+$title="Kreditorordre";
+$css="../css/standard.css";
+$modulnr=7;
+// MB-178 std_func.php (ifset()) is loaded before the permission lines below, which read the request with it.
+include(__DIR__ . '/../includes/std_func.php');
+// A konto_id without an order id creates a purchase order from a GET link, so it needs write.
+// SST-1041 So does a vare_id without an order id: the item's supplier is looked up and the order created.
+// The order id is read as an integer, as the vare_id branch below reads it, so the check and the creation agree.
+// MB-178 An item pick on an existing order adds the item as an order line, so a vare_id needs write with or without an order id.
+$requestedOrderId = ifset($_GET, 'id');
+$requestedOrderId = is_scalar($requestedOrderId) ? (int) $requestedOrderId : 0;
+if ((!$requestedOrderId && ifset($_GET, 'konto_id')) || ifset($_GET, 'vare_id')) {
+	$permission_level = 'write';
+}
+
+$id=$konto_id=$debitor_id=$projekt=0;
+$bogfor=$hurtigfakt=$krediteret=$labelprint=$lev_adr=$momssum=$negativt_lager=$sort=$submit=NULL;
+$antal[0]=$beskrivelse[0]=$enhed[0]=$lev_varenr[0]=$pris[0]=$rabat[0]=NULL;
+$batch=array();
+$valg=NULL;
+include(__DIR__ . '/../includes/connect.php');
+include(__DIR__ . '/../includes/online.php');
+require_once __DIR__ . '/../includes/stdFunc/unlockRecord.php';
+require_once __DIR__ . '/../includes/stdFunc/orderLinePositions.php';
+// 20260923 SZ SST-755 (CodeRabbit): one random per-render token, reused by both sidehoved()'s
+// exit link and the unload beacon further down (see refresh_lock_token() in unlockRecord.php).
+$sessionLockToken = bin2hex(random_bytes(16));
+// MB-178 The page's scripts are printed after online.php, so a refusal from its permission gate can still answer 403.
 ?>
 <script type="text/javascript">
 	function serienummer(linje_id, antal) {
@@ -157,32 +198,8 @@ function fejltekst(tekst) {
 <script src="../javascript/confirmclose.js"></script>
 
 <?php
-$title="Kreditorordre";
-$css="../css/standard.css";
-$modulnr=7;
-// A konto_id without an order id creates a purchase order from a GET link, so it needs write.
-// SST-1041 So does a vare_id without an order id: the item's supplier is looked up and the order created.
-// The order id is read as an integer, as the vare_id branch below reads it, so the check and the creation agree.
-$requestedOrderId = (isset($_GET['id']) && is_scalar($_GET['id'])) ? (int) $_GET['id'] : 0;
-if (!$requestedOrderId && (!empty($_GET['konto_id']) || !empty($_GET['vare_id']))) {
-	$permission_level = 'write';
-}
 
-$id=$konto_id=$debitor_id=$projekt=0;
-$bogfor=$hurtigfakt=$krediteret=$labelprint=$lev_adr=$momssum=$negativt_lager=$sort=$submit=NULL;
-$antal[0]=$beskrivelse[0]=$enhed[0]=$lev_varenr[0]=$pris[0]=$rabat[0]=NULL;
-$batch=array();
-$valg=NULL;
-include("../includes/connect.php");
-include("../includes/online.php");
-include("../includes/std_func.php");
-require_once __DIR__ . '/../includes/stdFunc/unlockRecord.php';
-require_once __DIR__ . '/../includes/stdFunc/orderLinePositions.php';
-// 20260923 SZ SST-755 (CodeRabbit): one random per-render token, reused by both sidehoved()'s
-// exit link and the unload beacon further down (see refresh_lock_token() in unlockRecord.php).
-$sessionLockToken = bin2hex(random_bytes(16));
-
-$returside = if_isset($_GET,NULL,'returside');
+$returside = ifset($_GET, 'returside');
 ########
 if (isset($_COOKIE['valg'])) {
 	$valg = $_COOKIE['valg']; // coming from ordreliste
@@ -322,7 +339,7 @@ if (isset($_POST['create_creditor'])) {
 	exit;
 }
 if ( !empty($kontakt) && $id ) {
-	db_modify("update ordrer set kontakt='$kontakt' where id=$id",__FILE__ . " linje " . __LINE__);
+	db_modify("update ordrer set kontakt='" . db_escape_string($kontakt) . "' where id=" . (int) $id,__FILE__ . " linje " . __LINE__);
 }
 if(isset($_GET['vare_id']) && $_GET['vare_id']) { #20210716 
 	transaktion("begin");
@@ -1601,6 +1618,8 @@ function ansatopslag($sort, $fokus, $id){
 	global $memu;
 	global $sprog_id;
 
+	$id = (int)$id; // from the address on a lookup; it goes into the query, the title and the sort links
+
 	if ($menu=='T') {
 		include_once '../includes/top_header.php';
 		include_once '../includes/top_menu.php';
@@ -1629,8 +1648,9 @@ function ansatopslag($sort, $fokus, $id){
 	print" </tr>\n";
 
 
-	$sort = $_GET['sort'];
-	if (!$sort) $sort = "navn";
+	# one of the four columns the headings link to
+	$sort = $_GET['sort'] ?? '';
+	if (!in_array($sort, array('navn', 'tlf', 'mobil', 'email'), true)) $sort = "navn";
 	if (!$id) $id = '0'; # <- 2009.05.10
 
 	$query = db_select("select konto_id from ordrer where id = $id",__FILE__ . " linje " . __LINE__);
@@ -1642,7 +1662,7 @@ function ansatopslag($sort, $fokus, $id){
 		if ($linjebg!=$bgcolor){$linjebg=$bgcolor; $color='#000000';}
 		else {$linjebg=$bgcolor5; $color='#000000';}
 		print "<tr bgcolor=\"$linjebg\">";
-		print "<td><a href='ordre.php?fokus=$fokus&id=$id&kontakt=$row[navn]'>".htmlentities($row['navn'],ENT_COMPAT,$charset)."</a></td>";
+		print "<td><a href='ordre.php?fokus=$fokus&id=$id&kontakt=" . urlencode((string)$row['navn']) . "'>".htmlentities((string)$row['navn'],ENT_COMPAT,$charset)."</a></td>";
 		print "<td> $row[tlf]</td>";
 		print "<td> $row[mobil]</td>";
 		print "<td> $row[email]</td>";
