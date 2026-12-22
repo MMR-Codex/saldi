@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-21 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -217,6 +217,7 @@
 // 20261221 CL/MMR SST-1199 levering() adds up earlier deliveries and the total to 3 decimals, so 0.1 + 0.2 + 0.4 of a 0.7 line is no longer «Der er sat for meget til levering».
 //                 Braces on the edited if/else bodies in levering(), batch_salg_lev() and batch() (Codex).
 // 20261221 CL/SS SST-1199 batch() counts only reservations whose order line still exists: slet_ordre() leaves a deleted order's reservations behind.
+// 20261222 CL/SS SST-1199 batch() also skips the reservation of another line set to 0 or below: debitor/ordre.php trims a reservation only while the quantity is above 0.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -1360,8 +1361,8 @@ function batch($linje_id, $qty = null)
 			$q2 = db_select("select ordrenr from ordrer where id=$row[ordre_id]", __FILE__ . " linje " . __LINE__);
 			$r2 = db_fetch_array($q2);
 			$ordrenr[$x] = $r2['ordrenr'];
-			// 20261221 CL/SS SST-1199 slet_ordre() leaves a deleted order's reservations behind; only a line that still exists holds stock.
-			$q2 = db_select("select * from reservation where batch_kob_id=$row[id] and exists (select 1 from ordrelinjer where ordrelinjer.id = reservation.linje_id)", __FILE__ . " linje " . __LINE__);
+			// 20261222 CL/SS SST-1199 slet_ordre() leaves a deleted order's reservations behind, and ordre.php keeps one on a line set to 0 or below; only another line that still wants units holds stock.
+			$q2 = db_select("select * from reservation where batch_kob_id=$row[id] and exists (select 1 from ordrelinjer where ordrelinjer.id = reservation.linje_id and (ordrelinjer.antal > 0 or ordrelinjer.id = $linje_id))", __FILE__ . " linje " . __LINE__);
 			while ($r2 = db_fetch_array($q2)) {
 				if ($r2['linje_id'] != $linje_id) {
 					$reserveret[$x] = $reserveret[$x] + $r2['antal'];

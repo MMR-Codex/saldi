@@ -16,6 +16,7 @@
 // 20261219 CL/MMR SST-1199 Codex round 3: quick invoicing after a partial delivery (leveres not stored).
 // 20261221 CL/MMR SST-1199 Codex round 4: a fractional follow-up delivery after a split (0.1 + 0.2 + 0.4 = 0.7) and a 0.001 excess.
 // 20261221 CL/SS SST-1199 A reservation left behind by a deleted order (slet_ordre() keeps it) does not hold stock.
+// 20261222 CL/SS SST-1199 A reservation on a line set to 0 or a negative quantity does not hold stock.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -424,5 +425,28 @@ final class BatchReservationPickTest extends CharacterizationTestCase
         $this->assertSame([$b['X'] => 2.0], self::soldFrom($line), 'X expires first and nothing real holds it');
         $this->assertEqualsWithDelta(2.0, self::rest($b['X']), 0.001);
         $this->assertEqualsWithDelta(5.0, self::rest($b['Y']), 0.001);
+    }
+
+    /** debitor/ordre.php trims a reservation only while the line's quantity is above 0; a line set to 0 or turned into a return holds nothing. */
+    #[DataProvider('lineQuantitiesThatHoldNothing')]
+    public function test_a_reservation_on_a_line_set_to_zero_or_below_does_not_hold_stock(float $quantity): void
+    {
+        $item = $this->batchItem();
+        $b = self::batches($item, ['X' => 4, 'Y' => 5]);
+        [, $heldLine] = $this->order($item, 4);
+        self::reserve($heldLine, $item, $b['X'], 4);
+        self::rows('UPDATE ordrelinjer SET antal = $1 WHERE id = $2', [$quantity, $heldLine]);
+        [$order, $line] = $this->order($item, 2);
+
+        $this->deliver($order, 2);
+
+        $this->assertSame([$b['X'] => 2.0], self::soldFrom($line), 'X expires first and the emptied line holds nothing');
+        $this->assertEqualsWithDelta(2.0, self::rest($b['X']), 0.001);
+        $this->assertEqualsWithDelta(5.0, self::rest($b['Y']), 0.001);
+    }
+
+    public static function lineQuantitiesThatHoldNothing(): array
+    {
+        return ['set to 0' => [0.0], 'turned into a return' => [-2.0]];
     }
 }
