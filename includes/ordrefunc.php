@@ -297,7 +297,7 @@
 // 20261204 CL/MMR MB-80 (Codex round 38): bogfor_nu() reads the order, account, credit-note, employee, open-item ids, afd, the year and the report number as integers, and the debtor balance and the rate as numbers.
 // 20261208 CL/MMR MB-80 Merge master (SST-967 #1067 and later), keeping both file histories; SST-959's lines are already in master's history above.
 // 20261222 CL/SZ MB-80 (review): a group whose net is 0 but has VAT writes its revenue row (0/0) with the VAT in moms, so the VAT reports that sum transaktioner.moms see it.
-// 20261223 CL/MMR MB-80 Merge master: SD-599 (#1126) moved bogfor_nu() and the pre-flight into includes/salesInvoicePosting.php, so MB-80's posting changes above are ported there;
+// 20261223 CL/MMR MB-80 Merge master: SD-599 (#1126) moved bogfor_nu() and the pre-flight into includes/salesInvoicePosting.php, so MB-80's posting changes above are ported there.
 //                 bogfor_nu() and forkontrolPosteringsbalance() here are master's wrappers, and the wrapper passes the header VAT and the checked plan on.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()

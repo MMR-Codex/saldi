@@ -15,6 +15,8 @@
 // 20261201 CL/MMR MB-80 (review): an allocation that could only take a share across zero is declined (null).
 // 20261203 CL/MMR MB-80 (review): no øre is allocated to a VAT account whose groups net to 0; salesPostingSqlText() on MySQL/MariaDB.
 // 20261204 CL/MMR MB-80 (Codex round 22): the allocation does not depend on the order of the projects.
+// 20261223 CL/MMR MB-80 Merge master: a reverse-charge line of an invoice carries no VAT (a POS sale keeps it).
+//                 forkontrolVatAccounts() posts on the VAT account the allocation looked up (CodeRabbit).
 
 declare(strict_types=1);
 
@@ -22,6 +24,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../../includes/salesPostingVat.php';
+require_once __DIR__ . '/../../includes/salesInvoicePosting.php';
 
 final class salesPostingVat extends TestCase
 {
@@ -342,5 +345,40 @@ final class salesPostingVat extends TestCase
         self::assertSame(['a' => 0.34, 'b' => 0.33, 'c' => 0.33], salesPostingAllocateCents(['a' => 1 / 3, 'b' => 1 / 3, 'c' => 1 / 3], 1.00));
         self::assertSame(['a' => -0.34, 'b' => -0.33, 'c' => -0.33], salesPostingAllocateCents(['a' => -1 / 3, 'b' => -1 / 3, 'c' => -1 / 3], -1.00));
         self::assertSame([], salesPostingAllocateCents([], 0));
+    }
+
+    /** Merge with master (20261119): a reverse-charge (omvbet) line of an invoice carries no VAT; a POS sale keeps it. */
+    public function testReverseChargeLineOfAnInvoiceCarriesNoVat(): void
+    {
+        $lines = [self::line(1010, 7680, 100), self::line(1010, 7680, 100, 25, 1, ['omvbet' => 'on'])];
+        $invoice = salesPostingGroupLines($lines);
+        $this->assertEqualsWithDelta(200.0, $invoice[1]['pris'], 0.0001);
+        $this->assertEqualsWithDelta(25.0, $invoice[1]['linjemoms'], 0.0001);
+        $this->assertSame(1, $invoice[1]['vatLines']);
+        $pos = salesPostingGroupLines($lines, false);
+        $this->assertEqualsWithDelta(50.0, $pos[1]['linjemoms'], 0.0001);
+        $this->assertSame(2, $pos[1]['vatLines']);
+    }
+
+    /**
+     * CodeRabbit 22/12: forkontrolVatAccounts() takes the VAT account the allocation looked up for a line without one
+     * (no second lookup, which needs a database here), and refuses the order when that lookup found none.
+     */
+    public function testVatAccountCheckUsesTheAccountTheAllocationLookedUp(): void
+    {
+        $group = ['bogf_konto' => '1010', 'vat_account' => 0, 'pris' => 100.0, 'linjemoms' => 25.0, 'vatLines' => 1];
+        $control = [
+            'postingLines' => ['groups' => [1 => [1 => [1 => $group]], 2 => [1 => []]], 'lines' => 1],
+            'vatAllocations' => null,
+            'foundVatAccounts' => ['1010' => '7680'],
+        ];
+        $this->assertNull(forkontrolVatAccounts($control, 1));
+        $this->assertSame('7680', $control['postingLines']['groups'][1][1][1]['vat_account']);
+        $control['foundVatAccounts'] = ['1010' => ''];
+        $control['postingLines']['groups'][1][1][1]['vat_account'] = 0;
+        $this->assertSame(
+            'Kontroller moms & momsopsætning: kontonr 1010 har ingen momskode, men ordre 1 har en linje med moms',
+            forkontrolVatAccounts($control, 1)
+        );
     }
 }

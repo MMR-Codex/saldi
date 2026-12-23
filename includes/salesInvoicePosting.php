@@ -29,16 +29,16 @@
 // 20261217 CL/MMR SST-1162 A line's VAT is calculated on its invoiced share (procent) in the posting and in the balance check before it.
 // 20261217 CL/MMR SST-1162 The VAT comparison before posting counts a line like the posting (amount discount, invoiced share), so the step to the header VAT stays a few øre (Codex).
 // 20261217 CL/MMR SST-1162 The step of the line VAT to the header VAT is made at once instead of one øre per pass, and the order id in its query is cast (Codex).
-// 20261223 CL/MMR MB-80 Port of PR #1217 from bogfor_nu() in ordrefunc.php (see its history, 20261125-20261222), after SD-599 moved the posting here:
-//                 a foreign-currency invoice posts its VAT rounded to øre in the invoice currency before conversion (includes/salesPostingVat.php),
-//                 lines are grouped per revenue account and VAT account, a net-0 group posts its VAT and writes its revenue row with the VAT in moms,
-//                 the plan, the difference account and the VAT accounts are checked before anything is written, and the posting writes that plan.
-//                 sales_invoice_balance_difference() predicts with the same plan (MB-80's forkontrolPosteringsbalance()); its helpers forkontrol*() moved here.
-//                 A reverse-charge (omvbet) line carries no VAT in the plan, except on a POS sale, as master posts it; SST-1162's VAT on the invoiced share
-//                 is the plan's own rule (salesPostingGroupLines()), so it is computed once.
+// 20261223 CL/MMR MB-80 Port of PR #1217 from bogfor_nu() in ordrefunc.php (see its history, 20261125-20261222), after SD-599 moved the posting here.
+//                 A foreign-currency invoice posts its VAT rounded to øre in the invoice currency before conversion (includes/salesPostingVat.php).
+//                 Lines are grouped per revenue account and VAT account, and a net-0 group posts its VAT and writes its revenue row with the VAT in moms.
+//                 The plan, the difference account and the VAT accounts are checked before anything is written, and the posting writes that plan.
+//                 sales_invoice_balance_difference() predicts with the same plan (MB-80's forkontrolPosteringsbalance()), and its helpers forkontrol*() moved here.
+//                 A reverse-charge (omvbet) line carries no VAT in the plan, except on a POS sale, as master posts it.
+//                 SST-1162's VAT on the invoiced share is the plan's own rule (salesPostingGroupLines()), so it is computed once.
 //                 A POS sale paid partly on Konto keeps master's till row, with its values cast or quoted like the other rows here.
-// 20261223 CL/MMR MB-80 (CodeRabbit): a VAT account looked up for a line without one is looked up once, for the allocation and the posting alike;
-//                 for a net-0 group (which master refused) the looked-up account must be in this year's kontoplan before anything is written.
+// 20261223 CL/MMR MB-80 (CodeRabbit): a VAT account looked up for a line without one is looked up once, for the allocation and the posting alike.
+//                 For a net-0 group (which master refused) the looked-up account must be in this year's kontoplan before anything is written.
 
 require_once __DIR__ . '/invoicePosting.php';
 require_once __DIR__ . '/orderFuncIncludes/posPaymentType.php';

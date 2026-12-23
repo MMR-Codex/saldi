@@ -47,6 +47,8 @@
 // 20261204 CL/MMR MB-80 (Codex round 33): an invoice number with an apostrophe is posted.
 // 20261204 CL/MMR MB-80 (Codex round 35): the final ledger recheck ignores rows of another posting with the same description, date, minute and till.
 // 20261204 CL/MMR MB-80 (Codex round 36): a negative currency account in the chart is used.
+// 20261223 CL/MMR MB-80 Merge master (SD-599): an EUR invoice with a reverse-charge line posts its VAT exactly and none on that line.
+//                 A net-0 group whose VAT account is looked up posts with it, or is refused before writing when the account is not in this year's kontoplan (CodeRabbit).
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -136,7 +138,7 @@ final class SalesPostingPrecisionTest extends TestCase
     /**
      * A free-text order line on its own revenue account, VAT account and VAT rate.
      *
-     * @param array<string, mixed> $extra Other ordrelinjer columns (rabat, rabatart, momsfri, procent).
+     * @param array<string, mixed> $extra Other ordrelinjer columns (rabat, rabatart, momsfri, procent, omvbet).
      * @return array<string, mixed>
      */
     private static function line(string $account, int $vatAccount, float $rate, float $price, float $qty = 1, array $extra = []): array
@@ -169,11 +171,11 @@ final class SalesPostingPrecisionTest extends TestCase
             $posnr++;
             CharacterizationEnv::rows(
                 self::$tenant,
-                "INSERT INTO ordrelinjer (ordre_id, posnr, beskrivelse, antal, pris, rabat, rabatart, momssats, momsfri, procent, bogf_konto, vat_account, projekt)
-                 VALUES ($1, $2, 'MB-80 linje', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                "INSERT INTO ordrelinjer (ordre_id, posnr, beskrivelse, antal, pris, rabat, rabatart, momssats, momsfri, procent, bogf_konto, vat_account, projekt, omvbet)
+                 VALUES ($1, $2, 'MB-80 linje', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
                 [$orderId, $posnr, $line['antal'], $line['pris'], $line['rabat'], $line['rabatart'], $line['momssats'],
                     $line['momsfri'], $line['procent'], $line['bogf_konto'], $line['vat_account'],
-                    array_key_exists('projekt', $line) ? $line['projekt'] : '']
+                    array_key_exists('projekt', $line) ? $line['projekt'] : '', $line['omvbet'] ?? '']
             );
         }
         return $orderId;
@@ -2192,5 +2194,103 @@ final class SalesPostingPrecisionTest extends TestCase
             [self::REVENUE, '0.00', '741.08'],
             ['-3611', '0.00', '3.99']
         ), $result['rows']);
+    }
+
+    /**
+     * Merge with master (SD-599, 20261119): a reverse-charge (omvbet) line of an invoice carries no VAT. The EUR
+     * acceptance invoice plus a reverse-charge line of 100.00 EUR on 1200 posts the invoice VAT exactly (1862.50) and
+     * none on that line, with no difference rows, and the pre-flight predicts it.
+     */
+    public function test_eur_invoice_with_a_reverse_charge_line_posts_its_vat_exactly_and_none_on_that_line(): void
+    {
+        $id = $this->createOrder('EUR', 'DO', [
+            self::line(self::REVENUE, self::VAT25, 25, 333.33, 3),
+            self::line(self::REVENUE_ABROAD, self::VAT25, 25, 100, 1, ['omvbet' => 'on']),
+        ], 1099.99, 250.00);
+        $rows = $this->invoiceRows($id);
+        $this->assertSame(self::rows(
+            [self::DEBTOR, '10057.43', '0.00'],
+            [self::REVENUE, '0.00', '7449.93'],
+            [(string)self::VAT25, '0.00', '1862.50'],
+            [self::REVENUE_ABROAD, '0.00', '745.00']
+        ), $rows);
+        $this->assertSame('-1862.50', $this->postedVat($id), 'only the ordinary line carries VAT');
+        $this->assertPreflightMatchesPosting($id, $rows);
+    }
+
+    /**
+     * Runs $fn with REVENUE on VAT code S1 and S1's VAT account set to $vatAccount, and restores both afterwards.
+     *
+     * @template T
+     * @param callable(): T $fn
+     * @return T
+     */
+    private function withLookedUpVatAccount(string $vatAccount, callable $fn)
+    {
+        $t = self::$tenant;
+        $account = CharacterizationEnv::one($t, 'SELECT moms FROM kontoplan WHERE kontonr = $1 AND regnskabsaar = $2', [self::REVENUE, self::$regnaar]);
+        $groups = CharacterizationEnv::rows($t, "SELECT id, box1 FROM grupper WHERE art = 'SM' AND kode = 'S' AND kodenr = '1'");
+        $this->assertNotEmpty($groups, 'the tenant has VAT code S1');
+        CharacterizationEnv::rows($t, "UPDATE kontoplan SET moms = 'S1' WHERE kontonr = $1 AND regnskabsaar = $2", [self::REVENUE, self::$regnaar]);
+        CharacterizationEnv::rows($t, "UPDATE grupper SET box1 = $1 WHERE art = 'SM' AND kode = 'S' AND kodenr = '1'", [$vatAccount]);
+        try {
+            return $fn();
+        } finally {
+            CharacterizationEnv::rows($t, 'UPDATE kontoplan SET moms = $1 WHERE kontonr = $2 AND regnskabsaar = $3', [$account['moms'], self::REVENUE, self::$regnaar]);
+            foreach ($groups as $group) {
+                CharacterizationEnv::rows($t, 'UPDATE grupper SET box1 = $1 WHERE id = $2', [$group['box1'], $group['id']]);
+            }
+        }
+    }
+
+    /**
+     * CodeRabbit 22/12: a net-0 group (+100 at 25% and -100 VAT-free) whose lines have no VAT account posts its VAT on
+     * the account looked up from the revenue account's VAT code (S1 -> 7680), and its revenue row carries the VAT in
+     * moms, as with a stored VAT account.
+     */
+    public function test_net_zero_group_posts_its_vat_on_the_looked_up_vat_account(): void
+    {
+        $this->withLookedUpVatAccount((string)self::VAT25, function (): void {
+            $id = $this->createOrder('DKK', 'DO', [
+                self::line(self::REVENUE, 0, 25, 100),
+                self::line(self::REVENUE, 0, 25, -100, 1, ['momsfri' => 'on']),
+            ], 0, 25.00);
+            $this->deliver($id, 100);
+            $result = $this->postDirectly($id, self::CURRENCY_DIFF, self::ORE_DIFF);
+            $this->assertSame('OK', $result['out']['bogfor']);
+            $this->assertSame('4', $result['status']);
+            $this->assertSame(self::rows(
+                [self::DEBTOR, '25.00', '0.00'],
+                [self::REVENUE, '0.00', '0.00'],
+                [(string)self::VAT25, '0.00', '25.00']
+            ), $result['rows']);
+            $this->assertSame('-25.00', $this->postedVat($id));
+        });
+    }
+
+    /**
+     * CodeRabbit 22/12: the same net-0 group when S1 points at an account that is not in this year's kontoplan (99991)
+     * is refused before anything is written. Master refused such an invoice as out of balance; the VAT row of a net-0
+     * group is new with MB-80, so its account is checked like a stored one.
+     */
+    public function test_net_zero_group_with_a_looked_up_vat_account_missing_from_the_chart_is_refused_before_writing(): void
+    {
+        $missing = '99991';
+        $this->assertFalse(CharacterizationEnv::one(self::$tenant, 'SELECT id FROM kontoplan WHERE kontonr = $1 AND regnskabsaar = $2', [$missing, self::$regnaar]) ?: false);
+        $this->withLookedUpVatAccount($missing, function () use ($missing): void {
+            $id = $this->createOrder('DKK', 'DO', [
+                self::line(self::REVENUE, 0, 25, 100),
+                self::line(self::REVENUE, 0, 25, -100, 1, ['momsfri' => 'on']),
+            ], 0, 25.00);
+            $this->deliver($id, 100);
+            $result = $this->postDirectly($id, self::CURRENCY_DIFF, self::ORE_DIFF);
+            $this->assertSame(
+                "Kontroller moms & momsopsætning: momskonto $missing findes ikke i kontoplanen for regnskabsaar " . self::$regnaar . " (ordre $id)",
+                (string)$result['out']['bogfor']
+            );
+            $this->assertSame('2', $result['status']);
+            $this->assertSame(0, $result['openItems']);
+            $this->assertSame([], $result['rows']);
+        });
     }
 }

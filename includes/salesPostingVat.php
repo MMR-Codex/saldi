@@ -41,9 +41,9 @@
 // 20261203 CL/MMR MB-80 (review): salesPostingAllocateCents() never moves an øre onto an amount of 0 (a VAT account whose groups net to 0).
 // 20261204 CL/MMR MB-80 (Codex round 22): salesPostingVatAllocations() breaks øre ties by revenue account, VAT account and project code, so the order the groups come in does not matter.
 // 20261204 CL/MMR MB-80 (Codex round 28): a looked-up VAT account is kept as text (the plain account number bogfor_nu() checks), not cast to an integer.
-// 20261223 CL/MMR MB-80 Merge master: the posting is post_sales_invoice() in salesInvoicePosting.php now (SD-599). A reverse-charge (omvbet) line of
-//                 an invoice carries no VAT, as master posts it (20261119); a POS sale keeps its VAT. SST-1162's VAT on the invoiced share is this
-//                 file's rule already (20261130), so the posting and the check use it from here only.
+// 20261223 CL/MMR MB-80 Merge master: the posting is post_sales_invoice() in salesInvoicePosting.php now (SD-599).
+//                 A reverse-charge (omvbet) line of an invoice carries no VAT, as master posts it (20261119), and a POS sale keeps its VAT.
+//                 SST-1162's VAT on the invoiced share is this file's rule already (20261130), so the posting and the check use it from here only.
 
 require_once __DIR__ . '/std_func.php';
 
