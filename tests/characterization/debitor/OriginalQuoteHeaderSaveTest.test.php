@@ -132,6 +132,10 @@ final class OriginalQuoteHeaderSaveTest extends CharacterizationTestCase
         }
         $params[] = $orderId;
         self::rows('UPDATE ordrer SET ' . implode(', ', $set) . ' WHERE id = $' . count($params), $params);
+        if ($art !== 'OT') {
+            // An ordinary order posts its phone; live (before SST-1031) writes a posted phone unescaped, outside this ticket.
+            self::rows("UPDATE ordrer SET phone = '33334444' WHERE id = $1", [$orderId]);
+        }
         if ($onCase) {
             $case = self::one(
                 "INSERT INTO sager (konto_id, firmanavn, beskrivelse) VALUES ($1, 'SST1227 sag', 'SST1227 test') RETURNING id",
