@@ -7745,3 +7745,4 @@
 9503	Filtypen er ikke tilladt: %s. Tilladte filtyper: %s.	File type not allowed: %s. Allowed file types: %s.	Filtypen er ikke tillatt: %s. Tillatte filtyper: %s.
 9510	Du er logget ud.	You are logged out.	Du er logget ut.
 9511	Åbn Mit salg igen	Open My sales again	Åpne Mitt salg igjen
+9540	Det indtastede kontonr. er ikke gemt på ordren. Tryk Gem først, så flyttes ordren til den kunde.	The account no. you typed is not saved on the order. Press Save first, so the order moves to that customer.	Det inntastede kontonr. er ikke lagret på ordren. Trykk Lagre først, så flyttes ordren til den kunden.

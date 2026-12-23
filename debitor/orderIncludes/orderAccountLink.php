@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/orderIncludes/orderAccountLink.php --- ver 5.1.1 --- 2026-12-22 ---
+// --- debitor/orderIncludes/orderAccountLink.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -28,6 +28,8 @@
 // 20261221 CL/MMR SST-811 Codex round 2: the guarded move also matches an order whose stored kontonr is NULL (kontonr is null).
 // 20261222 CL/SZ SST-811 Review of PR #1590: orderAccountForPostedNumber() only looks the typed customer up and says the move; orderAccountMove() writes it.
 //                debitor/ordre.php moves only on Gem, not on a case order, after the customer's card (header, lukket) is read and before anything is saved.
+// 20261223 CL/SZ SST-811 Review of PR #1590, round 2: orderAccountTypedNumberMoves() tells the page that a typed number would move the order, so another button than Gem is refused instead of carrying on with the old customer.
+//                A number of only spaces is not looked up.
 
 /**
  * The customer and account number a Gem of the sales order form (debitor/ordre.php) works on, from the posted Kontonr.
@@ -79,6 +81,10 @@ function orderAccountForPostedNumber(int $orderId, string $postedKontonr, int $p
 	if ($typed === trim($storedKontonr)) {
 		return array('konto_id' => $postedKontoId, 'kontonr' => $postedKontonr, 'move' => null);
 	}
+	if ($typed === '') {
+		// Only spaces: no number to look up (a debtor card may have a blank one), so the stored customer and number are kept.
+		return array('konto_id' => $storedKontoId, 'kontonr' => $storedKontonr, 'move' => null);
+	}
 	$openField = in_array(trim($storedKontonr), array('', '0'), true);
 	if ((int)ifset($order, 'status', 0) >= 3 || !$openField || $storedKontoId !== $postedKontoId) {
 		return array('konto_id' => $storedKontoId, 'kontonr' => $storedKontonr, 'move' => null);
@@ -121,4 +127,24 @@ function orderAccountMove(int $orderId, array $move, int $kontoId, string $konto
 	// Read back what the order now has: when it was invoiced or changed in between, the guarded update wrote nothing.
 	$order = db_fetch_array(db_select("select konto_id, kontonr from ordrer where id = '$orderId'", __FILE__ . " linje " . __LINE__));
 	return $order && (int)ifset($order, 'konto_id', 0) === $kontoId && (string)ifset($order, 'kontonr', '') === $kontonr;
+}
+
+/**
+ * Whether a Gem of this form would move the order to another customer: the posted Kontonr. names another debtor than
+ * the order's (orderAccountForPostedNumber() with $mayMove true says a move). Only Gem moves the order, so the page
+ * refuses another button that acts on the order while such a number is typed, instead of carrying on with the old
+ * customer (Fakturér would post the invoice to it). Nothing is written.
+ *
+ * @param int $orderId ordrer.id of the order being saved.
+ * @param string $postedKontonr The posted Kontonr. field, raw (not escaped).
+ * @param int $postedKontoId The posted hidden konto_id, 0 when none.
+ * @return bool true when a Gem would move the order; false for an order without a customer, whose lookup links it as before.
+ */
+function orderAccountTypedNumberMoves(int $orderId, string $postedKontonr, int $postedKontoId): bool
+{
+	if (!$orderId || !$postedKontoId || trim($postedKontonr) === '') {
+		return false;
+	}
+	$account = orderAccountForPostedNumber($orderId, $postedKontonr, $postedKontoId, true);
+	return $account['move'] !== null;
 }

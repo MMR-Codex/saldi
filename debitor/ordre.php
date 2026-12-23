@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-22 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -315,6 +315,9 @@
 //                 The two request keys are read with ifset().
 // 20261222 CL/SZ SST-811 Review of PR #1590: the typed customer is only looked up at the start of the POST; only Gem moves the order, and not a case order.
 //                A moved order reads that customer's card (header, group, terms; a closed customer is refused), and konto_id and kontonr are written together before anything else is saved.
+// 20261223 CL/SZ SST-811 Review of PR #1590, round 2: another button than Gem, Opslag, Kopier or Slet with another customer's number typed is refused before anything is saved.
+//                It carried on with the old customer, so Fakturér posted the invoice to it.
+//                A moved order takes the new customer's phone, invoice e-mail and PBS as Skift does, and keeps an order field the new customer's card has no value for.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -1462,6 +1465,15 @@ if (($b_submit || isset($_POST['udskriv_til'])) && $id = $_POST['id']) {
 	if ($id && !sag_workflow_order_ok($id)) {
 		sag_workflow_refuse();
 	}
+	// SST-811 (review of PR #1590, round 2): only Gem moves the order to the customer whose number was typed. Another button
+	// that acts on the order would carry on with the old customer (Fakturér posts the invoice to it), so it is refused
+	// before anything is saved and the order is shown again. Opslag, Kopier and Slet do not act on the order's customer.
+	if ($b_submit && !in_array($b_submit, array('Gem', 'Opslag', 'Kopier', 'Slet'), true) && !$sag_workflow_case_id
+		&& orderAccountTypedNumberMoves($id, (string)ifset($_POST, 'kontonr', ''), (int)ifset($_POST, 'konto_id', 0))) {
+		print "<script type='text/javascript'>alert(" . jsString(array(findtekst('9540|Det indtastede kontonr. er ikke gemt på ordren. Tryk Gem først, så flyttes ordren til den kunde.', $sprog_id))) . ");</script>\n";
+		print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">\n";
+		exit;
+	}
 	$sum = if_isset($_POST, NULL, 'sum');
 
 	$phone = trim($_POST['phone']);
@@ -2370,6 +2382,12 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 		// SST-811 (review of PR #1590): the order moves to another customer, so it takes that customer's header, group and
 		// terms, and a closed customer is refused, before anything is written.
 		$order_customer = db_fetch_array(db_select("select * from adresser where id = '" . (int)$konto_id . "' and art='D'", __FILE__ . " linje " . __LINE__));
+		// Round 2: the phone is the new customer's, as Skift takes it (the card fill below only fills an empty phone),
+		// and an order field keeps its value when the new customer's card has none (the fill below would empty it).
+		$movedOrderFields = array('felt_1' => $felt_1, 'felt_2' => $felt_2, 'felt_3' => $felt_3, 'felt_4' => $felt_4, 'felt_5' => $felt_5);
+		if ($order_customer) {
+			$phone = (string)$order_customer['tlf'];
+		}
 	} elseif ($kontonr && !$firmanavn) {
 		$order_customer = db_fetch_array(db_select("select * from adresser where kontonr = '$kontonr' and art='D'", __FILE__ . " linje " . __LINE__));
 	}
@@ -2462,6 +2480,18 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 	}
 	if ($accountMove) {
 		$lev_navn = $lev_firmanavn;   // SST-811: an existing order saves its delivery name as lev_navn, with the delivery address above
+		// Round 2, as Skift (orderMoveToCustomer()) takes them: the new customer's invoice e-mail and PBS choice, and the
+		// order fields its card has no value for are kept.
+		$email = db_escape_string(getKontaktEmail((int)$konto_id, 'faktura'));
+		$pbs = ($order_customer && (int)$order_customer['pbs_nr'] > 0) ? 'BS' : trim((string)ifset($order_customer, 'pbs', ''));
+		if ($udskriv_til == 'PBS' && !$pbs) {
+			$udskriv_til = 'PDF';
+		}
+		foreach ($movedOrderFields as $orderField => $postedValue) {
+			if ($$orderField === '') {
+				$$orderField = $postedValue;
+			}
+		}
 	}
 	unset($order_customer);
 	if ($accountMove && $id) {

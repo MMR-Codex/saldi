@@ -15,9 +15,14 @@
 // 20261221 CL/MMR SST-811 Created.
 // 20261221 CL/MMR SST-811 Codex round 2: a stored kontonr that is NULL, with a line quantity changed in the same Gem.
 // 20261222 CL/SZ SST-811 Review of PR #1590: a moved order takes the new customer's header; a closed customer and Kopier leave it where it was.
+// 20261223 CL/SZ SST-811 Review of PR #1590, round 2: another button than Gem with another number typed is refused.
+//                A moved order takes the new customer's phone, invoice e-mail and PBS and keeps its order fields.
+//                A number of only spaces is not looked up.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
+
+use PHPUnit\Framework\Attributes\DataProvider;
 
 final class OrderAccountNumberLinkTest extends CharacterizationTestCase
 {
@@ -44,6 +49,7 @@ final class OrderAccountNumberLinkTest extends CharacterizationTestCase
     {
         $customers = '{' . $this->customerA['id'] . ',' . $this->customerB['id'] . '}';
         self::rows('DELETE FROM openpost WHERE konto_id = ANY($1::int[])', [$customers]);
+        self::rows('DELETE FROM kontakt_emails WHERE konto_id = ANY($1::int[])', [$customers]);
         self::rows('DELETE FROM transaktioner WHERE ordre_id > $1', [$this->lastOrderId]);
         self::rows('DELETE FROM batch_salg WHERE vare_id = $1', [$this->item['id']]);
         self::rows('DELETE FROM ordrelinjer WHERE ordre_id > $1', [$this->lastOrderId]);
@@ -169,6 +175,75 @@ final class OrderAccountNumberLinkTest extends CharacterizationTestCase
         $stored = self::stored($orderId);
         $this->assertSame((string)$this->customerA['id'], $stored['konto_id'], 'the copied order stays with its customer');
         $this->assertSame('0', $stored['kontonr']);
+    }
+
+    /** @return array<string, array{0:string, 1:string}> buttons other than Gem that act on the order: the form field and its value */
+    public static function otherButtons(): array
+    {
+        return [
+            'Fakturér' => ['doInvoice', 'Fakturér'],
+            'Lever' => ['deliver', 'Lever'],
+            'Udskriv' => ['print', 'Udskriv'],
+            'Send' => ['send', 'Send'],
+            'Krediter' => ['credit', 'Krediter'],
+        ];
+    }
+
+    /**
+     * Review of PR #1590, round 2: only Gem moves the order. Another button with another customer's number typed carried on
+     * with the old customer, so Fakturér posted the invoice to it. It is refused before anything is saved.
+     */
+    #[DataProvider('otherButtons')]
+    public function test_another_button_than_gem_with_another_number_typed_is_refused(string $field, string $label): void
+    {
+        $orderId = $this->order($this->customerA['id'], '0');
+        $form = $this->typedForm($this->openForm($orderId), $this->customerB['kontonr']);
+        unset($form['save']);
+        $form[$field] = $label;
+
+        $html = $this->page($orderId, $form)['html'];
+
+        $stored = self::stored($orderId);
+        $this->assertSame((string)$this->customerA['id'], $stored['konto_id'], 'the order stays with its customer');
+        $this->assertSame('0', $stored['kontonr']);
+        $this->assertNotSame(self::REFERENCE, $stored['kundeordnr'], 'nothing of the refused request is saved');
+        $this->assertSame('1', $stored['status'], 'the order is not delivered or invoiced');
+        $this->assertStringContainsString('Tryk Gem', $html, 'the user is told to press Gem first');
+        $this->assertDoesNotMatchRegularExpression('/URL=(levering|bogfor)\.php/', $html, 'no delivery or invoice run follows');
+        $this->assertSame([], self::receivableOwners($orderId), 'nothing is posted');
+    }
+
+    /**
+     * Review of PR #1590, round 2: a moved order takes what Skift (orderMoveToCustomer()) takes from the new customer: the
+     * phone, the invoice e-mail and the PBS choice. An order field keeps its value when the new customer's card has none.
+     */
+    public function test_a_moved_order_takes_the_new_customers_phone_invoice_email_and_pbs_and_keeps_its_order_fields(): void
+    {
+        $orderId = $this->order($this->customerA['id'], '0');
+        self::rows("UPDATE ordrer SET phone = '11111111', pbs = 'BS', udskriv_til = 'PBS', felt_1 = 'Kontant', felt_2 = '500' WHERE id = $1", [$orderId]);
+        self::rows("UPDATE adresser SET tlf = '22222222', pbs = '', pbs_nr = '' WHERE id = $1", [$this->customerB['id']]);
+        self::rows("INSERT INTO kontakt_emails (konto_id, email, email_type) VALUES ($1, 'b-hoved@example.invalid', 'hoved'), ($1, 'b-faktura@example.invalid', 'faktura')",
+            [$this->customerB['id']]);
+
+        $this->page($orderId, $this->typedForm($this->openForm($orderId), $this->customerB['kontonr']));
+
+        $this->assertSame((string)$this->customerB['id'], self::stored($orderId)['konto_id'], 'the order moved');
+        $this->assertSame(
+            ['phone' => '22222222', 'email' => 'b-faktura@example.invalid', 'pbs' => '', 'felt_1' => 'Kontant', 'felt_2' => '500'],
+            self::one('SELECT phone, email, pbs, felt_1, felt_2 FROM ordrer WHERE id = $1', [$orderId]));
+        $this->assertNotSame('PBS', self::one('SELECT udskriv_til FROM ordrer WHERE id = $1', [$orderId])['udskriv_til'],
+            'a customer without PBS is not sent a PBS invoice');
+    }
+
+    /** Review of PR #1590, round 2: a number of only spaces is no number, so it is not looked up (a card may have a blank one). */
+    public function test_a_number_of_only_spaces_is_not_looked_up(): void
+    {
+        $orderId = $this->order($this->customerA['id'], '0');
+        self::rows("UPDATE adresser SET kontonr = '' WHERE id = $1", [$this->customerB['id']]);
+
+        $this->page($orderId, $this->typedForm($this->openForm($orderId), '   '));
+
+        $this->assertSame((string)$this->customerA['id'], self::stored($orderId)['konto_id'], 'the order stays with its customer');
     }
 
     /** @return array{firmanavn:string, addr1:string, email:string} */
