@@ -13,6 +13,7 @@
 //
 // History:
 // 20261223 CL/MMR SST-1121 Created.
+// 20261223 CL/MMR SST-1121 A delivery row with id 0 is refused too, and the refused order keeps its shop link (Codex).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -36,6 +37,7 @@ final class DeleteOrderWithDeliveryTest extends CharacterizationTestCase
     public static function deliveryIds(): array
     {
         return [
+            'a delivery row with id 0' => [0],
             'the first delivery in the ledger (id 1)' => [1],
             'the second delivery in the ledger (id 2)' => [2],
             'a later delivery (id 900001)' => [900001],
@@ -60,6 +62,7 @@ final class DeleteOrderWithDeliveryTest extends CharacterizationTestCase
         );
         $this->deliveries[] = $deliveryId;
         self::rows('INSERT INTO lagerstatus (vare_id, variant_id, lager, beholdning) VALUES ($1, 0, 1, 78)', [$item['id']]);
+        self::rows('INSERT INTO shop_ordrer (saldi_id, shop_id) VALUES ($1, 4711)', [$order['id']]);
         $before = $this->snapshot($order['id'], $item['id']);
 
         $out = $this->runChildJson('run_slet_ordre.php', [(string)$order['id'], CharacterizationEnv::testDb()]);
@@ -67,7 +70,7 @@ final class DeleteOrderWithDeliveryTest extends CharacterizationTestCase
         $message = "Der er leveret varer på ordre {$order['ordrenr']} - den kan ikke slettes";
         $this->assertSame($message, $out['returned'], 'slet_ordre() returns the refusal');
         $this->assertStringContainsString($message, $out['printed'], 'the refusal is shown to the user');
-        $this->assertSame($before, $this->snapshot($order['id'], $item['id']), 'the order, its line, the delivery and the stock are unchanged');
+        $this->assertSame($before, $this->snapshot($order['id'], $item['id']), 'the order, its line, its shop link, the delivery and the stock are unchanged');
     }
 
     /** An order without a delivery is deleted with its lines and its shop link, and the stock is not touched. */
@@ -132,6 +135,7 @@ final class DeleteOrderWithDeliveryTest extends CharacterizationTestCase
         return [
             'order' => self::rows('SELECT id, status, ordrenr FROM ordrer WHERE id = $1', [$orderId]),
             'lines' => self::rows('SELECT id, antal FROM ordrelinjer WHERE ordre_id = $1 ORDER BY id', [$orderId]),
+            'shop link' => self::rows('SELECT id, shop_id FROM shop_ordrer WHERE saldi_id = $1 ORDER BY id', [$orderId]),
             'deliveries' => self::rows('SELECT id, antal, vare_id, variant_id, lager FROM batch_salg WHERE ordre_id = $1 ORDER BY id', [$orderId]),
             'item stock' => self::rows('SELECT beholdning FROM varer WHERE id = $1', [$itemId]),
             'warehouse stock' => self::rows('SELECT lager, variant_id, beholdning FROM lagerstatus WHERE vare_id = $1 ORDER BY id', [$itemId]),
