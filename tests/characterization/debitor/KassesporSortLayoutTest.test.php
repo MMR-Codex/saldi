@@ -22,6 +22,7 @@
 // History:
 // 20261218 CL/MMR SST-1149 Created.
 // 20261218 CL/MMR SST-1149 Codex round 1: no write-back beyond the listed rows; the runner's warnings are checked, not swallowed.
+// 20261223 CL/MMR SST-1149 Review: a sort saved before the new default (old default, no format field) gives the new default.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -146,6 +147,37 @@ final class KassesporSortLayoutTest extends CharacterizationTestCase
         $this->assertSame(
             $this->names(['old_1126', 'old_1610_a', 'old_1156', 'old_unix_1230', 'new_0905', 'old_1610_b']),
             $this->receiptOrder('', $cookie)
+        );
+    }
+
+    public function testTheOldDefaultSavedBeforeThisChangeGivesTheNewDefault(): void
+    {
+        // OK in the search row on origin/master saved the old default «tidspkt desc» (19 fields, no format field).
+        $newestFirst = $this->names(['new_0905', 'old_1610_b', 'old_1610_a', 'old_unix_1230', 'old_1156', 'old_1126']);
+        $this->assertSame(
+            $newestFirst,
+            $this->receiptOrder('', 'tidspkt desc;;010126:311226;;;tidspkt desc;;;;;;;;;;;50;;'),
+            'a saved old default opens with the newest receipt first'
+        );
+        // The other saved filters are kept: a saved Bondato filter on 30/10 still shows only that day.
+        $this->assertSame(
+            $this->names(['new_0905']),
+            $this->receiptOrder('', 'tidspkt desc;;301026:301026;;;tidspkt desc;;;;;;;;;;;50;;')
+        );
+        // A title click from there sorts from the new default, as without a cookie.
+        $this->assertSame(
+            array_reverse($newestFirst),
+            $this->receiptOrder('nysort=fakturadate&sort=' . rawurlencode('fakturadate desc'), 'tidspkt desc;;010126:311226;;;tidspkt desc;;;;;;;;;;;50;;')
+        );
+        // Saved by OK after this change (format field 2), Tidspkt newest first is the user's own choice and stays.
+        $this->assertSame(
+            $this->names(['old_1610_b', 'old_1610_a', 'old_unix_1230', 'old_1156', 'old_1126', 'new_0905']),
+            $this->receiptOrder('', 'tidspkt desc;;010126:311226;;;tidspkt desc;;;;;;;;;;;50;;;2')
+        );
+        // Any other sort saved before this change stays too (Tidspkt oldest first).
+        $this->assertSame(
+            $this->names(['new_0905', 'old_1126', 'old_1156', 'old_unix_1230', 'old_1610_a', 'old_1610_b']),
+            $this->receiptOrder('', 'tidspkt;;010126:311226;;;tidspkt;;;;;;;;;;;50;;')
         );
     }
 

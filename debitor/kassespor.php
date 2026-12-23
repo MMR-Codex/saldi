@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/kassespor.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- debitor/kassespor.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -63,6 +63,8 @@
 //                 Tidspkt sorts on the shown time, also when tidspkt still holds Unix time (the time of the last sale line).
 //                 The table fits the screen width without fixed column widths.
 //                 Every row has the same columns, so BA is under its title with and without the Rabat column.
+// 20261223 CL/MMR SST-1149: A sort saved by OK before the new default (old default «tidspkt desc», no format field) gives the new default.
+//                 Other saved filters and sorts are kept.
 
 ob_start();
 @session_start();
@@ -115,6 +117,7 @@ $ret_bet_id = if_isset($_GET['ret_bet_id']);
 $changeCashNo = if_isset($_GET['changeCashNo']);
 
 if (!isset ($_COOKIE['saldi_kassespor'])) $_COOKIE['saldi_kassespor'] = NULL;
+$ks_cookie_format = '2'; # SST-1149: field 20 of the saldi_kassespor cookie; missing in cookies saved before the new default sort
 if (!isset ($beskrivelse)) $beskrivelse = NULL;
 if (!isset ($logtid)) $logtid = NULL;
 
@@ -137,10 +140,17 @@ if ($submit= if_isset($_POST['submit'])){
 	$borde =  trim(if_isset($_POST['borde']));
 	$refs =  trim(if_isset($_POST['refs']));
 	$linjeantal = if_isset($_POST['linjeantal']);
-	$cookievalue="$sort;$nysort;$fakturadatoer;$logtimes;$afdelinger;$sort;$nysort;$idnumre;$fakturanumre;$summer;$betalinger;$betalinger2;$modtagelser;$modtagelser2;$kasser;$refs;$linjeantal;$borde;$status";
+	$cookievalue="$sort;$nysort;$fakturadatoer;$logtimes;$afdelinger;$sort;$nysort;$idnumre;$fakturanumre;$summer;$betalinger;$betalinger2;$modtagelser;$modtagelser2;$kasser;$refs;$linjeantal;$borde;$status;$ks_cookie_format";
 	setcookie("saldi_kassespor", $cookievalue, time()+3600*24*365);
 } else {
-	list ($sort,$nysort,$fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fakturanumre,$summer,$betalinger,$betalinger2,$modtagelser,$modtagelser2,$kasser,$refs,$linjeantal,$borde,$status) = array_pad(explode(";", $_COOKIE['saldi_kassespor']),19,NULL);
+	$ks_cookie = array_pad(explode(";", (string)$_COOKIE['saldi_kassespor']), 20, NULL);
+	list ($sort,$nysort,$fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fakturanumre,$summer,$betalinger,$betalinger2,$modtagelser,$modtagelser2,$kasser,$refs,$linjeantal,$borde,$status) = $ks_cookie;
+	// SST-1149: OK saved the sort shown, which was the old default «tidspkt desc» for everyone who never clicked a
+	// title. A cookie saved before this change (no format field) with that sort gets the new default; the other
+	// saved filters and sorts are kept. Pressing OK again saves the format field, so a chosen Tidspkt sort stays.
+	if ($ks_cookie[19] !== $ks_cookie_format && str_replace('+', ' ', trim((string)$sort)) == 'tidspkt desc') {
+		$sort = $nysort = NULL;
+	}
 	$beskrivelse=str_replace("semikolon",";",$beskrivelse);
 	if (isset($_GET['sort'])) $sort = $_GET['sort'];
 	if (isset($_GET['nysort'])) $nysort = $_GET['nysort'];
@@ -580,7 +590,8 @@ function udskriv($fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fa
 	$sort_tiebreak = array('fakturadate' => array('tidspkt'), 'tidspkt' => array('fakturadate'), 'logdate' => array('logtime'));
 	// Tidspkt is sorted on the time the page shows: a tidspkt that is not HH:MM (debitor/pos_ordre.php stores Unix
 	// time until the receipt is finished) is shown, and repaired further down, as the HH:MM of the last sale line
-	// (batch_salg.modtime). Read here without writing, so only the rows the page lists are repaired, as before.
+	// (batch_salg.modtime). Read here without writing; the repair further down writes only the rows this query
+	// returns (at most 10000, in this order), as before.
 	$tidspkt_shown = "(CASE WHEN ordrer.tidspkt LIKE '_%:%' THEN ordrer.tidspkt ELSE COALESCE((SELECT SUBSTRING(CAST(MAX(batch_salg.modtime) AS CHAR(19)) FROM 12 FOR 5) FROM batch_salg WHERE batch_salg.ordre_id = ordrer.id), '') END)";
 	$sort_sql = array('tidspkt' => $tidspkt_shown);
 	$order_by = ifset($sort_sql, $sort_column, $sort_column) . $sort_desc;
