@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-08 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-17 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -246,6 +246,11 @@
 //                 The card's Ekstrafelt 2 and 4 (or the empty value when their labels differ from Ordrefelt 2 and 4) are no longer copied over them. This replaces the 20261130 sign change of the copied fields (Saul).
 // 20261204 CL/LH Merge of master into #1199: the credit-limit check of SST-1013 takes an order without a valuta as a kroner order (20261119), so its kroner invoices count in full instead of as posts without a rate.
 // 20261208 CL/LH Merge of master into #1199: a new order takes its id from the insert (SST-967); the CRM returside and deal link use that id.
+// 20261209 CL/LH MB-107 The order note box (Bemærkning til ordre) also shows without orderNoteEnabled when the notes hold a webshop warning for a line that was not created.
+//                The note is HTML-escaped in its textarea, as the webshop now writes shop text into it.
+// 20261215 CDX/NTR Sort order lines with equal positions by ID, including when Kredit copies a posted invoice.
+// 20261217 CL/MMR SST-1159 Opening an order without a delivery address no longer stops with «column "shop_id" does not exist» on a database whose ordrer table has no shop_id column.
+//                 There no order counts as a webshop order, so the delivery fields are filled as on any other order.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -4862,7 +4867,7 @@ function ordreside($id, $regnskab)
 		if (!$ordre_id) $ordre_id = 0;
 		$kostpris[0] = 0;
 
-		$query = db_select("select * from ordrelinjer where ordre_id = '$ordre_id' order by posnr", __FILE__ . " linje " . __LINE__);
+		$query = db_select("select * from ordrelinjer where ordre_id = '$ordre_id' order by posnr,id", __FILE__ . " linje " . __LINE__);
 		while ($row = db_fetch_array($query)) {
 			if (($row['posnr'] > 0)) {
 				$x++;
@@ -5144,8 +5149,10 @@ function ordreside($id, $regnskab)
 		print "<table width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\"><tbody><tr>\n"; #Tabel 2.5.2 ->
 
 		$qtxt = "select var_value from settings where var_name='orderNoteEnabled'";
-		if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-			if ($r['var_value']) {
+		# MB-107 a webshop line that was not created leaves a warning in the notes; it shows without the setting
+		$webshopWarning = db_fetch_array(db_select("select id from ordrer where id='$id' and notes like '%linjen blev ikke oprettet%'", __FILE__ . " linje " . __LINE__));
+		if (($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) || $webshopWarning) {
+			if ($webshopWarning || $r['var_value']) {
 				$qtxt = "select notes from ordrer where id='$id'";
 				$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 				$orderNoteText = $r['notes'];
@@ -5154,7 +5161,7 @@ function ordreside($id, $regnskab)
 				print "<title='" . findtekst('1713|Udvid tekstfeltet ved at hive i hjørnet', $sprog_id) . "'>";
 				print "<a href='#nav'><span style='color:$color'>" . findtekst('1712|Bemærkning til ordre', $sprog_id) . "</span></a><br />\n";
 				print "<div class='expandable' id='nav'>";
-				print "<textarea rows='3'cols='100' name='orderNoteText' onchange='javascript:this.form.submit()'>" . $orderNoteText . "</textarea>";
+				print "<textarea rows='3'cols='100' name='orderNoteText' onchange='javascript:this.form.submit()'>" . htmlspecialchars((string)$orderNoteText, ENT_QUOTES, $charset) . "</textarea>";
 				print "</div>\n";
 				print "</div>\n";
 			}
@@ -6314,7 +6321,7 @@ function ordreside($id, $regnskab)
 		$kostpris[0] = $kostsum = 0;
 		$blandet_moms = $lagervarer = $tGrossWeight = $tNetWeight = $tVolume = 0;
 		$fast_db=array();
-		$qtxt = "select * from ordrelinjer where ordre_id = '$ordre_id' order by posnr";
+		$qtxt = "select * from ordrelinjer where ordre_id = '$ordre_id' order by posnr,id";
 		$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 		$lines_found = 0;
 		$lines_with_posnr_gt_0 = 0;
@@ -6875,8 +6882,10 @@ function ordreside($id, $regnskab)
 		print "<table width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\"><tbody><tr>\n"; # Tabel 4.5.2 ->
 
 		$qtxt = "select var_value from settings where var_name='orderNoteEnabled'";
-		if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-			if ($r['var_value']) {
+		# MB-107 a webshop line that was not created leaves a warning in the notes; it shows without the setting
+		$webshopWarning = db_fetch_array(db_select("select id from ordrer where id='$id' and notes like '%linjen blev ikke oprettet%'", __FILE__ . " linje " . __LINE__));
+		if (($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) || $webshopWarning) {
+			if ($webshopWarning || $r['var_value']) {
 				$qtxt = "select notes from ordrer where id='$id'";
 				$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 				$orderNoteText = $r['notes'];
@@ -6884,7 +6893,7 @@ function ordreside($id, $regnskab)
 				print "<div class='textareaBeholder'>";
 				print "<a href='#nav'><span title='" . findtekst('1713|Udvid tekstfeltet ved at hive i hjørnet', $sprog_id) . "' style='color:$color; font-weight:bold;'>" . findtekst('1712|Bemærkning til ordre', $sprog_id) . "</span></a><br />\n";
 				print "<div class='expandable' id='nav'><div class='textwrapper'>";
-				print "<textarea rows='3' style='width:100%;' name='orderNoteText'>" . $orderNoteText . "</textarea>";
+				print "<textarea rows='3' style='width:100%;' name='orderNoteText'>" . htmlspecialchars((string)$orderNoteText, ENT_QUOTES, $charset) . "</textarea>";
 				print "</div>\n";
 				print "</div>\n";
 				print "</div>\n";
@@ -7324,13 +7333,20 @@ function ordreside($id, $regnskab)
 /**
  * Tell whether an order came from a webshop, i.e. it has a shop order id (ordrer.shop_id set and not 0).
  * Such orders are created by insert_shop_order() in api/rest_api.php or through api/v2/ordrer.php.
+ * Some older databases have no shop_id column (includes/opdat_4.0.php never added it there); they hold no such orders.
  *
  * @param int|string|null $orderId The order id (ordrer.id).
  * @return bool True when the order has a non-zero shop_id.
  */
 function orderIsWebshopOrder($orderId) {
+	static $hasShopId = null;
 	$orderId = (int)$orderId;
 	if (!$orderId) return false;
+	if ($hasShopId === null) {
+		include_once(__DIR__ . '/../includes/database/compatibility.php');
+		$hasShopId = db_column_exists('ordrer', 'shop_id');
+	}
+	if (!$hasShopId) return false;
 	$qtxt = "select shop_id from ordrer where id = '$orderId'";
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 	return $r && (int)$r['shop_id'] !== 0;

@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- index/login.php --- ver 5.1.1 --- 2026-12-04 ---
+// --- index/login.php --- ver 5.1.1 --- 2026-12-20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -95,9 +95,13 @@
 //                login.success is written after the code, not after the password.
 // 20261127 CL/LH A user with two-factor login has no session until the code is verified: the online row is written under a key no browser can send and gets the session id only after the code.
 //                Two-factor login also holds where the database returns 1 (MySQL/MariaDB), and a user without phone number and e-mail is refused.
+// 20261127 CDX/NTR Route both main-login logs through private application storage.
+// 20261127 CDX/NTR Keep both main-login logs in this installation's temp/database folder.
 // 20261204 CL/LH Merge of master into #1199: the two-factor step of 20261114 stays, and runs before the session's row in online is written.
 //                The row a text message needs while it is sent is written under the key no browser can send of 20261127.
 //                A user row that cannot be read counts as two-factor (includes/twoFactor.php), as in 20261127.
+// 20261218 CL/MMR SST-1113 After the update at login, the activity log rows a restore kept in temp/<db>/audit_log_kept_*.json go into audit_log (includes/restoreLogKept.php).
+// 20261220 CL/MMR SST-1113 The kept rows are read from temp/restore_log/<db>, the restore's own folder (restore_log_kept_dir()).
 
 if (isset($_GET['invite'])) {
 	$inviteToken = preg_match('/^\d{1,9}-[a-f0-9]{48}$/', (string) $_GET['invite']) ? (string) $_GET['invite'] : '';
@@ -132,6 +136,7 @@ include("../includes/std_func.php");
 require_once(__DIR__ . '/../includes/locatorClient.php');
 require_once __DIR__ . '/../includes/sharedFile.php';
 require_once __DIR__ . '/../includes/stdFunc/userIpAllowed.php';
+require_once __DIR__ . '/../includes/applicationLog.php';
 
 // Nobody is logged in yet, so the messages on this page use the language chosen on the login page.
 $languageId = (int) ifset($_COOKIE, 'languageId', 1);
@@ -497,9 +502,15 @@ while($row = db_fetch_array($query)) {
 #($r['var_value'])? $languageId = $r['var_value'] : $languageId = 1;
 $spor = null; 
 db_modify("delete from online where session_id = '$s_id'",__FILE__ . " linje " . __LINE__);
-if ($db && !file_exists("../temp/.ht_$db.log")) {
-	sharedFilePutContents(__DIR__ . "/../temp/.ht_$db.log",
-		"-- ".$brugernavn." ".date("Y-m-d H:i:s").": ".$spor."\n" . "\\connect $db;\n", true);
+$loginLogName = '.ht_' . rawurlencode((string)$db) . '.log';
+$loginLogPath = applicationLogDirectory((string)$db) . '/' . $loginLogName;
+if ($db && applicationLogPathAllowed($loginLogPath) && !file_exists($loginLogPath)) {
+	applicationLogPutContents(
+		$loginLogName,
+		"-- ".$brugernavn." ".date("Y-m-d H:i:s").": ".$spor."\n" . "\\connect $db;\n",
+		true,
+		(string)$db
+	);
 }
 if ($db) {
 	$qtxt = "delete from online where (brugernavn='$asIs' or lower(brugernavn)='$low' or upper(brugernavn)='$up') ";
@@ -1035,8 +1046,12 @@ if(!isset($afbryd)){
 	$db_skriv_id = NULL;
 	$dbLocation = loginLocatorInstallation($_SERVER);
 	
-	sharedFilePutContents(__DIR__ . "/../temp/.ht_online.log",
-		date("Y-m-d")." ".date("H:i:s")." ".getenv("remote_addr")." ".$s_id." ".$regnskab." ".$brugernavn."\n", true);
+	applicationLogPutContents(
+		'.ht_online.log',
+		date("Y-m-d")." ".date("H:i:s")." ".getenv("remote_addr")." ".$s_id." ".$regnskab." ".$brugernavn."\n",
+		true,
+		(string)$db
+	);
 	if ($regnskab==$sqdb) {
 		if ($dbver<$version) tjek4opdat($dbver,$version); #20130919
 		print "<meta http-equiv=\"refresh\" content=\"0;URL=admin_menu.php\">";
@@ -1095,6 +1110,9 @@ if(!isset($afbryd)){
 		if (file_exists("../includes/betweenUpdates.php")) {
 			include("../includes/betweenUpdates.php");
 		}
+		// SST-1113: activity log rows a restore kept in a file because the restored ledger had no audit_log, now that the update made it
+		include_once(__DIR__ . "/../includes/restoreLogKept.php");
+		restore_log_import_kept(restore_log_kept_dir($db));
 		hent_shop_ordrer(0,'');
 if (!$sag_rettigheder && !$rettigheder && $brugernavn == 'kds?') print "<meta http-equiv=\"refresh\" content=\"0;URL=../debitor/kds/\">";
 if (!$sag_rettigheder&&$rettigheder) {
