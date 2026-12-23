@@ -14,6 +14,7 @@ use PHPUnit\Framework\TestCase;
 //                 lines removed since then do not stop Slet, a Gem that lands while the page is drawn does.
 // 20261223 CL/MMR SST-981 (Codex round 2) The page writes its sum only over the sum it read; Slet without a slip id is refused.
 //                 ifset() comes from includes/std_func.php, not a stub.
+// 20261223 CL/MMR SST-981 (Codex round 3) An unchanged typed amount on aconto/regulering is not written back (no 0 over NULL).
 #[RunTestsInSeparateProcesses]
 final class LoenDeleteChangedSlipTest extends TestCase
 {
@@ -299,5 +300,23 @@ final class LoenDeleteChangedSlipTest extends TestCase
         self::assertStringContainsString("\$id = (int)ifset(\$_POST, 'id', 0);", substr($src, $branch, $check - $branch));
         // no success message without the check
         self::assertStringNotContainsString('if ($id', substr($src, $branch, $check - $branch));
+    }
+
+    public function testAnUnchangedTypedAmountIsNotWrittenBack(): void
+    {
+        $src = self::source();
+        $write = strpos($src, 'db_modify("update loen set sum=\'$sum\' where id=\'$id\' and $sumGemt"');
+        self::assertNotFalse($write);
+        $skip = strrpos(substr($src, 0, $write), "\$sumSomGemt = in_array(\$loen_art, array('aconto', 'regulering'), true) && (float)\$sumLaest == (float)\$sum;");
+        self::assertNotFalse($skip, 'an unchanged aconto/regulering amount is written back (0 over NULL)');
+        self::assertStringContainsString('&& !$sumSomGemt) {', substr($src, $skip, $write - $skip));
+        // the typed amount stays in the fingerprint, so a Gem of 1500 after NULL still stops an old Slet
+        self::boot();
+        $GLOBALS['__loen'][52]['art'] = 'aconto';
+        $GLOBALS['__loen'][52]['sum'] = null;
+        $form = self::form();
+        self::assertTrue(loenMaaSlettes(loenSletTilstand(52, true), $form), 'an untouched NULL aconto is deleted');
+        $GLOBALS['__loen'][52]['sum'] = '1500.000';
+        self::assertFalse(loenMaaSlettes(loenSletTilstand(52, true), $form));
     }
 }
