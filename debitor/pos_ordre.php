@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.09 ---
+// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -162,6 +162,7 @@
 // 20261209 CL/MMR SST-1116: function posbogfor: only sales from the active fiscal year are posted again (fakturadate >= regnstart), as before 20261117.
 //                 Unposted sales from earlier years were posted into those years without a warning, and the opening-balance carry then rewrote the primo of every following year up to the active one.
 //                 posCloseCarries() gets the same lower bound, so an old unposted sale no longer makes the close wait for the carry's lock.
+// 20261223 CL/MMR SST-1137 function skift_bruger: the unescaped user name ($brugernavn_raw) also follows a cashier switch, so «Ekspedient» and the item lookup use the new cashier in the same request.
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -2111,7 +2112,7 @@ function betaling($id, $momssats, $betaling, $betaling2, $modtaget, $modtaget2, 
  */
 function skift_bruger($ny_bruger, $kode, $pwtjek, $forvalgtBruger = '') {
 	$posNavigationQuery = nav_popup_query($_GET, $_POST);
-	global $brugernavn;
+	global $brugernavn, $brugernavn_raw; // SST-1137: online.php, included below, sets both for the new cashier
 	global $s_id;
 	global $db;
 	global $ifs;
@@ -2159,6 +2160,7 @@ function skift_bruger($ny_bruger, $kode, $pwtjek, $forvalgtBruger = '') {
 			include(__DIR__ . '/../includes/connect.php');
 			db_modify("update online set brugernavn='$nyBrugerSql' where session_id='$s_id' and db = '$db'", __FILE__ . " linje " . __LINE__);
 			$brugernavn = $ny_bruger;
+			$brugernavn_raw = (string) $ny_bruger; // SST-1137: varescan() and vareopslag() read the new cashier in this request
 			print "<input type=\"hidden\" name=\"brugernavn\" value=\"$brugernavn\">\n";
 			include(__DIR__ . '/../includes/online.php');
 		} else {
