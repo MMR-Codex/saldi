@@ -61,6 +61,8 @@
 //                 Lines removed since then (the page tidies empty lines) do not stop Slet.
 // 20261223 CL/MMR SST-981 (Codex) The page writes its sum only when the stored sum is still the one it read, so an old window cannot write over a newer Gem.
 //                 Slet reads its keys with ifset(), and a Slet without a slip id is refused instead of reporting a delete.
+// 20261223 CL/MMR SST-981 (Codex) On aconto and regulering the page does not write the typed amount back when it is unchanged, so 0 is not written over NULL.
+//                 Before, the first Slet of such an empty slip was refused because the page itself had changed the amount.
 
 function ret_loen() {
 	global $brugernavn;
@@ -1577,7 +1579,8 @@ if ($brugernavn == 'saldi') echo "$r[loendate]<br>";
 					//print "<input type=\"hidden\" name=\"sum\" value=\"$sum\">";
 				}
 				#cho "update loen set sum='$sum' where id='$id'<br>";
-				if ((!$afsluttet || $afslut) && !$datoMangler) { #20130604 # 20261104 SST-943 not when the save was stopped
+				$sumSomGemt = in_array($loen_art, array('aconto', 'regulering'), true) && (float)$sumLaest == (float)$sum; # 20261223 SST-981 the typed amount is Gem's; no 0 over NULL
+				if ((!$afsluttet || $afslut) && !$datoMangler && !$sumSomGemt) { #20130604 # 20261104 SST-943 not when the save was stopped
 					// 20261223 SST-981: only while the stored sum is still the one this page read, so a Gem saved meanwhile is not written over
 					$sumGemt = $sumLaest === null ? "sum is null" : "sum='" . db_escape_string((string)$sumLaest) . "'";
 					db_modify("update loen set sum='$sum' where id='$id' and $sumGemt",__FILE__ . " linje " . __LINE__);
