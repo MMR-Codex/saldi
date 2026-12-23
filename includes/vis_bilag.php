@@ -31,6 +31,7 @@
 //                 A name uploaded again replaces the listed one instead of being listed twice, and Delete takes the file the name opened out of use (bilagRetireStoredFiles()).
 //                 ?hent= catches what the includes print and throws it away before the file; upload and Delete tag the files the names certainly own first (bilagPinStoredFiles()).
 // 20261224 CL/MMR SST-1130 visBilagHent() gets the regnskab and the buffer level as arguments instead of globals.
+//                 When the voucher folder cannot be changed, Delete keeps the names and the files and the frame upload stores nothing; the page says so.
 // Opening a file (?hent=): what the includes print (online.php's body tag and style block) is caught and thrown away
 // before the file is sent, so the answer carries nothing but the file or the reason (SST-1130).
 if (isset($_GET['hent'])) {
@@ -74,11 +75,13 @@ if (isset($_GET['slet'])) {
     if ($_GET['slet'] == 'ok' && isset($_GET['filnavn'])) {
         // Delete single file
         $filnavn = basename((string) $_GET['filnavn']);
-        slet_bilag($bilag_id, $filnavn, $kilde_id, $kilde, false);
+        // When the voucher folder cannot be changed, nothing is deleted and the page says so (SST-1130).
+        $slettet = slet_bilag($bilag_id, $filnavn, $kilde_id, $kilde, false);
         
         // Redirect to clean URL
         $clean_url = "vis_bilag.php?bilag_id=$bilag_id&kilde_id=$kilde_id&kilde=$kilde&db=$db";
-        print "<BODY onLoad=\"javascript:alert('Bilaget er slettet'); window.location.href='$clean_url';\">";
+        $besked = $slettet ? 'Bilaget er slettet' : 'Bilagsmappen kunne ikke ændres, så bilaget er ikke slettet';
+        print "<BODY onLoad=\"javascript:alert('$besked'); window.location.href='$clean_url';\">";
         exit;
     } elseif ($_GET['slet'] == 'all') {
         // Delete all files
@@ -124,8 +127,13 @@ if (isset($_FILES['uploadedfile']) && isset($_FILES['uploadedfile']['name'][0]) 
     // Get existing documents
     $r_existing = db_fetch_array(db_select("select dokument from $kilde where id='$bilag_id'", __FILE__ . " linje " . __LINE__));
     $existing_docs = $r_existing['dokument'];
-    // The files the listed names certainly own get their name's tag first, so the new files move none of them (SST-1130).
-    if ($box6) bilagPinStoredFiles("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe, ($kilde == "kassekladde" || $kilde == "ordrer") ? 'bilag_' : 'doc_', $bilag_id, explode('|', (string) $existing_docs));
+    // The files the listed names certainly own get their name's tag first, so the new files move none of them; when the
+    // voucher folder cannot be changed, nothing is stored and the page says so (SST-1130).
+    if ($box6 && bilagPinStoredFiles("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe, ($kilde == "kassekladde" || $kilde == "ordrer") ? 'bilag_' : 'doc_', $bilag_id, explode('|', (string) $existing_docs)) === false) {
+        $clean_url = "vis_bilag.php?bilag_id=$bilag_id&kilde_id=$kilde_id&kilde=$kilde&db=$db";
+        print "<BODY onLoad=\"javascript:alert('Bilagsmappen kunne ikke ændres, så bilaget er ikke gemt'); window.location.href='$clean_url';\">";
+        exit;
+    }
     $new_filenames = array();
     
     for($i = 0; $i < $fileCount; $i++) {
@@ -246,6 +254,16 @@ if (count($filnavn_array) > 0 && $filnavn_array[0] != '') {
 print "</td></tr></tbody></table>";
 
 
+/**
+ * Deletes one attachment name of an entry, or all of them, with the stored files.
+ *
+ * @param int $bilag_id The entry.
+ * @param string $filnavn The name to delete ('' for all).
+ * @param int $kilde_id The journal or account.
+ * @param string $kilde "kassekladde", "ordrer" or "historik".
+ * @param bool $slet_alle True deletes every name and file of the entry.
+ * @return bool False when a single name was not deleted because the voucher folder could not be changed (SST-1130).
+ */
 function slet_bilag($bilag_id, $filnavn, $kilde_id, $kilde, $slet_alle = false){
     global $db, $bruger_id, $exec_path;
     
@@ -318,17 +336,19 @@ function slet_bilag($bilag_id, $filnavn, $kilde_id, $kilde, $slet_alle = false){
             }
         }
         
+        // The file the name opened (and older uploads of the name) is taken out of use first, so no other name inherits
+        // it; when the voucher folder cannot be changed, the names stay as they are (SST-1130).
+        if ($box6) {
+            list($folder, $prefix) = bilagAttachmentFolder($nfs_mappe, $db, $kilde, $kilde_id);
+            if (bilagPinStoredFiles($folder, $prefix, $bilag_id, $filnavn_array) === false) return false;
+            if (bilagRetireStoredFiles($folder, $prefix, $bilag_id, $filnavn_array, $filnavn) === false) return false;
+        }
+
         // Update database with remaining files
         $nye_dok_string = implode('|', $nye_dokumenter);
         db_modify("update $kilde set dokument='" . db_escape_string($nye_dok_string) . "' where id='$bilag_id'", __FILE__ . " linje " . __LINE__);
         
-        // Delete physical file
         if ($box6) {
-            // The file the name opened (and older uploads of the name) is taken out of use, so no other name inherits it (SST-1130).
-            list($folder, $prefix) = bilagAttachmentFolder($nfs_mappe, $db, $kilde, $kilde_id);
-            bilagPinStoredFiles($folder, $prefix, $bilag_id, $filnavn_array);
-            bilagRetireStoredFiles($folder, $prefix, $bilag_id, $filnavn_array, $filnavn);
-
             // Delete from temp folder
             $temp_fil = "../temp/$db/$filnavn";
             if (file_exists($temp_fil)) {
@@ -339,6 +359,7 @@ function slet_bilag($bilag_id, $filnavn, $kilde_id, $kilde, $slet_alle = false){
            
         }
     }
+    return true;
 }
 
 /**

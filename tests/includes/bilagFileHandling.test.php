@@ -1007,6 +1007,121 @@ namespace {
 			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: x.pdf', $this->hent(801, 914, 'x.pdf'));
 		}
 
+		/** SST-1130 (Codex round 4): when one rename fails (here its target is taken), the renames made before are undone. */
+		public function testRenameAllUndoesEverythingWhenOneRenameFails(): void
+		{
+			$folder = $this->docFolder(801);
+			file_put_contents("$folder/one", '1');
+			file_put_contents("$folder/two", '2');
+			file_put_contents("$folder/taken", 'T');
+			$this->assertFalse(bilagRenameAll(array("$folder/one" => "$folder/one-new", "$folder/two" => "$folder/taken")));
+			$this->assertSame(array('one', 'taken', 'two'), array_values(array_diff(scandir($folder), array('.', '..'))));
+			$this->assertSame(array('1', 'T', '2'), array(file_get_contents("$folder/one"), file_get_contents("$folder/taken"), file_get_contents("$folder/two")));
+			$this->assertTrue(bilagRenameAll(array("$folder/one" => "$folder/one-new")));
+			$this->assertSame('1', file_get_contents("$folder/one-new"));
+		}
+
+		/** @return array<string, array{0: string, 1: string, 2: string}> */
+		public static function changesInAReadOnlyFolder(): array
+		{
+			return array(
+				'917: old single a.pdf, untagged b.pdf, delete a.pdf' => array('legacy', 'delete', 'BBB'),
+				'916: untagged pair with b.pdf lost, delete a.pdf' => array('partial', 'delete', ''),
+				'916: untagged pair with b.pdf lost, upload a.pdf again' => array('partial', 'upload', ''),
+			);
+		}
+
+		/**
+		 * SST-1130 (Codex round 4, notes 916-918): when the voucher folder cannot be changed, Delete and upload change
+		 * neither the names nor the files, say so, and b.pdf never opens A's file; with the folder writable again the same
+		 * Delete works (918). Root (the CI container) may write in a 0555 folder anyway, so the read-only part runs only
+		 * where chmod really makes the folder read-only; testRenameAllUndoesEverythingWhenOneRenameFails covers the undo
+		 * everywhere.
+		 */
+		#[DataProvider('changesInAReadOnlyFolder')]
+		public function testAFolderThatCannotBeChangedKeepsNamesAndFiles(string $files, string $change, string $bOpens): void
+		{
+			$folder = $this->docFolder(801);
+			if ($files === 'legacy') {
+				file_put_contents("$folder/doc_917", 'AAA');
+				file_put_contents("$folder/doc_917_1760000001_2222", 'BBB');
+			} else {
+				file_put_contents("$folder/doc_917_1760000000_1111", 'AAA');
+				file_put_contents("$folder/doc_917_1760000001_2222", 'BBB');
+				rename("$folder/doc_917_1760000001_2222", $this->root . '/lost');
+			}
+			State::$dokument = 'a.pdf|b.pdf';
+			$before = scandir($folder);
+			$writes = count(State::$writes);
+			chmod($folder, 0555);
+			if (!is_writable($folder)) {
+				$warnings = array();
+				set_error_handler(function (int $errno, string $errstr) use (&$warnings): bool {
+					$warnings[] = $errstr;
+					return true;
+				});
+				try {
+					if ($change === 'delete') {
+						$result = null;
+						$this->runPage(function () use (&$result) {
+							$result = \BilagFileHandlingFixture\slet_bilag(917, 'a.pdf', 801, 'historik', false);
+						});
+						$this->assertFalse($result);
+					} else {
+						file_put_contents($this->tempFile('a.pdf'), 'NEW-A');
+						$_POST = array('csrf_token' => 'synthetic-token');
+						$output = $this->runPage(function () {
+							\BilagFileHandlingFixture\upload_bilag(801, 'historik', 917, '', '', 'a.pdf', '', 'documents', bilagPostedFields($_POST));
+						});
+						$this->assertStringContainsString('Bilagsmappen kunne ikke ændres, så bilaget er ikke gemt', $output);
+					}
+				} finally {
+					restore_error_handler();
+					chmod($folder, 0777);
+				}
+				$this->assertSame(array(), $warnings, 'no PHP warning');
+				$this->assertCount($writes, State::$writes, 'the names are not changed');
+				$this->assertSame($before, scandir($folder), 'the files are not changed');
+				$b = $this->hent(801, 917, 'b.pdf');
+				$this->assertStringNotContainsString('AAA', $b);
+				if ($bOpens === '') {
+					$this->assertStringContainsString('Filen findes ikke i bilagsmappen: b.pdf', $b);
+				} else {
+					$this->assertSame($bOpens, $b);
+				}
+			}
+			chmod($folder, 0777);
+			// The folder can be written (918): the same change works, and b.pdf never opens A's file.
+			if ($change === 'delete') {
+				$result = null;
+				$this->runPage(function () use (&$result) {
+					$result = \BilagFileHandlingFixture\slet_bilag(917, 'a.pdf', 801, 'historik', false);
+				});
+				$this->assertTrue($result);
+				$this->assertStringContainsString("dokument='b.pdf' where id='917'", (string) end(State::$writes));
+				State::$dokument = 'b.pdf';
+			} else {
+				$this->uploadHistorik(801, 917, 'a.pdf', 'NEW-A');
+				$this->assertSame('NEW-A', $this->hent(801, 917, 'a.pdf'));
+			}
+			$b = $this->hent(801, 917, 'b.pdf');
+			$this->assertStringNotContainsString('AAA', $b);
+			if ($bOpens === '') {
+				$this->assertStringContainsString('Filen findes ikke i bilagsmappen: b.pdf', $b);
+			} else {
+				$this->assertSame($bOpens, $b);
+			}
+		}
+
+		/** SST-1130 (Codex round 4): the frame says so when Delete or upload could not change the voucher folder. */
+		public function testTheFrameSaysSoWhenTheFolderCannotBeChanged(): void
+		{
+			$source = (string) file_get_contents(__DIR__ . '/../../includes/vis_bilag.php');
+			$this->assertStringContainsString("\$slettet = slet_bilag(\$bilag_id, \$filnavn, \$kilde_id, \$kilde, false);", $source);
+			$this->assertStringContainsString("'Bilagsmappen kunne ikke ændres, så bilaget er ikke slettet'", $source);
+			$this->assertMatchesRegularExpression('/if \(\$box6 && bilagPinStoredFiles\(.*\) === false\) \{\n.*\n.*Bilagsmappen kunne ikke ændres, så bilaget er ikke gemt/', $source);
+		}
+
 		/** SST-1130: the frame's own upload stores the file under the tagged name too. */
 		public function testTheFrameUploadStoresATaggedName(): void
 		{

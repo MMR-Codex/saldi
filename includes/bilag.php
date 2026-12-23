@@ -1,5 +1,5 @@
 <?php
-// --- includes/bilag.php --- ver 5.1.1 --- 2026-12-19 ---
+// --- includes/bilag.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -57,6 +57,7 @@
 //                 A name whose file cannot be found removes the old temp copy and shows a message, instead of a 404 or another file; a name already listed is not listed twice.
 //                 The copy is never written through a link in temp (a link with its name is removed first, a linked temp/<db> gets no copy), and a removed temp/<db> is made again.
 //                 upload_bilag() tags the files the entry's names certainly own before it stores a new one (bilagPinStoredFiles()).
+// 20261224 CL/MMR SST-1130 upload_bilag() stores nothing and says so when the voucher folder cannot be changed (bilagPinStoredFiles() returns false).
 @session_start();
 $s_id=session_id();
 $css="../css/standard.css";
@@ -313,8 +314,12 @@ function upload_bilag($kilde_id,$kilde,$bilag_id,$bilag,$fokus,$filnavn,$funktio
 			
 			// The files the entry's names certainly own get their name's tag first, so the new file moves none of them; then
 			// a unique name per file, tagged with the name the entry lists, so vis_bilag() finds exactly this file (SST-1130).
+			// When the voucher folder cannot be changed, nothing is stored and the page says so.
 			$r_pin = db_fetch_array(db_select("select dokument from $kilde where id='" . intval($bilag_id) . "'", __FILE__ . " linje " . __LINE__));
-			bilagPinStoredFiles("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe, $storedPrefix, $bilag_id, explode('|', (string) ifset($r_pin, 'dokument', '')));
+			if (bilagPinStoredFiles("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe, $storedPrefix, $bilag_id, explode('|', (string) ifset($r_pin, 'dokument', ''))) === false) {
+				print "<BODY onLoad=\"javascript:alert('Bilagsmappen kunne ikke ændres, så bilaget er ikke gemt')\">\n";
+				return;
+			}
 			$bilagfilnavn = bilagStoredName($storedPrefix, $bilag_id, $puljefil ? $puljefil : $filnavn, "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe);
 			if ($puljefil) $fra="../".$nfs_mappe."/".$db."/pulje/".$puljefil;
 			else $fra="../temp/".$db."/".$filnavn;

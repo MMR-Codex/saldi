@@ -43,6 +43,7 @@
 //                 bilagAttachmentFolder() and bilagAttachmentType() serve vis_bilag.php's opening of a file, and bilagRetireStoredFiles() takes a deleted name's files out of use.
 //                 bilagPinStoredFiles() tags the files the entry's names certainly own before an upload or a Delete, so neither can move a file to another name.
 // 20261224 CL/MMR SST-1130 Before an upload or Delete, an old single or untagged file that no name certainly owns is set aside (.uafklaret-<time>, bytes kept), so a lost file's name never inherits another name's file.
+//                 The pins, the set-asides and the retirement of a deleted name's files are each done as one step (bilagRenameAll()): a rename that fails undoes the others and returns false.
 
 /**
  * A voucher file name as a folder holds it: a bare name, never a path.
@@ -462,19 +463,22 @@ function bilagStoredName($prefix, $id, $originalName, $folder = '') {
  * names or files change (an upload, a Delete): the old single <prefix><id> of the first name and an untagged file
  * from 13/2 that bilagStoredFile() matches with certainty are renamed to <prefix><id>_<time>_<n>_<tag>, keeping their
  * time and number (the old single file takes its modification time and 0). Afterwards a new file or a removed name
- * cannot move another name's file to a different name. All matches are found first, then renamed; a file that cannot
- * be told apart is not guessed, and a target name that exists is never replaced.
+ * cannot move another name's file to a different name. A file that cannot be told apart is not guessed.
  *
- * An old single or untagged file that no name owns afterwards (it could not be told apart, or its name is gone) gets
+ * An old single or untagged file that no name owns (it could not be told apart, or its name is gone) gets
  * «.uafklaret-<time>» added: the bytes stay in the folder, but it is never handed to a name later, also not when the
  * change makes the count of untagged files and open names match again (a.pdf|b.pdf with b's file lost: deleting or
  * replacing a.pdf must not make b.pdf open A's file).
+ *
+ * Everything is worked out first, then renamed. When a rename fails (a folder that cannot be written, a target name
+ * that is already there), the renames already made are undone and the result is false: the caller must then leave
+ * the entry's names and files as they are, because the next change could otherwise hand a file to another name.
  *
  * @param string $folder The entry's voucher folder.
  * @param string $prefix "bilag_" or "doc_".
  * @param int $id The entry's id.
  * @param string[] $names The entry's names as its dokument lists them now.
- * @return int How many files got a tag.
+ * @return int|false How many files got a tag, or false when the folder could not be changed (nothing is changed).
  */
 function bilagPinStoredFiles($folder, $prefix, $id, array $names) {
 	$stem = $prefix . (int) $id;
@@ -493,24 +497,36 @@ function bilagPinStoredFiles($folder, $prefix, $id, array $names) {
 		}
 		$plan[$file] = "$folder/{$stem}_{$point[0]}_{$point[1]}_" . substr(sha1((string) $name), 0, 16);
 	}
-	$pinned = 0;
-	foreach ($plan as $from => $to) {
-		if (!bilagPoolEntryExists($to) && rename($from, $to)) $pinned++;
-	}
-	// What the names own now; an old single or untagged file outside that is set aside, never matched again.
-	$owned = array();
-	foreach ($names as $name) {
-		if (trim((string) $name) === '') continue;
-		$file = bilagStoredFile($folder, $prefix, $id, $names, $name);
-		if ($file !== '') $owned[] = $file;
-	}
+	$pinned = count($plan);
+	// Every other old single or untagged file is owned by no name: it is set aside, never matched again.
 	foreach (is_dir($folder) ? (scandir($folder) ?: array()) : array() as $entry) {
 		if ($entry !== $stem && !preg_match('/^' . preg_quote($stem, '/') . '_\d+_\d+$/', $entry)) continue;
 		$file = bilagFileInFolder($folder, $entry);
-		if ($file === '' || in_array($file, $owned, true)) continue;
-		rename($file, $file . '.uafklaret-' . date('YmdHis') . '-' . bin2hex(random_bytes(3)));
+		if ($file === '' || isset($plan[$file])) continue;
+		$plan[$file] = $file . '.uafklaret-' . date('YmdHis') . '-' . bin2hex(random_bytes(3));
 	}
-	return $pinned;
+	return bilagRenameAll($plan) ? $pinned : false;
+}
+
+/**
+ * Renames files within their folder as one step (SST-1130): when one rename fails, its target name is already there or
+ * the folder cannot be written, the renames made so far are undone, so the folder is left as it was.
+ *
+ * @param array<string, string> $plan Each file's path and its new path.
+ * @return bool True when every file was renamed.
+ */
+function bilagRenameAll(array $plan) {
+	$done = array();
+	foreach ($plan as $from => $to) {
+		if (bilagPoolEntryExists($to) || !is_writable(dirname($from)) || !rename($from, $to)) {
+			foreach (array_reverse($done, true) as $doneFrom => $doneTo) {
+				rename($doneTo, $doneFrom);
+			}
+			return false;
+		}
+		$done[$from] = $to;
+	}
+	return true;
 }
 
 /**
@@ -567,7 +583,8 @@ function bilagAttachmentType($name) {
  * @param int $id The entry's id.
  * @param string[] $names The entry's names before the deletion.
  * @param string $name The deleted name.
- * @return int How many files were taken out of use.
+ * @return int|false How many files were taken out of use, or false when the folder could not be changed (then
+ *                   nothing is changed, see bilagRenameAll()).
  */
 function bilagRetireStoredFiles($folder, $prefix, $id, array $names, $name) {
 	$files = array();
@@ -579,11 +596,11 @@ function bilagRetireStoredFiles($folder, $prefix, $id, array $names, $name) {
 		$path = bilagFileInFolder($folder, $entry);
 		if ($path !== '' && !in_array($path, $files, true)) $files[] = $path;
 	}
-	$retired = 0;
+	$plan = array();
 	foreach ($files as $file) {
-		if (rename($file, $file . '.slettet-' . date('YmdHis') . '-' . bin2hex(random_bytes(3)))) $retired++;
+		$plan[$file] = $file . '.slettet-' . date('YmdHis') . '-' . bin2hex(random_bytes(3));
 	}
-	return $retired;
+	return bilagRenameAll($plan) ? count($plan) : false;
 }
 
 /**
