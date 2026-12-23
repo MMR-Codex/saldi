@@ -10,6 +10,8 @@ use PHPUnit\Framework\TestCase;
 //                 Slet now reads the slip as stored, locked until commit, and deletes it only when it is exactly as the form showed it.
 //                 The helpers are lifted from the source and run against an in-memory loen/loen_enheder; the order of the steps
 //                 in ret_loen() is checked in the source, because the page cannot be run without a database (as in SST-961's test).
+// 20261223 CL/MMR SST-981 (Codex) The fingerprint is taken before the page reads the slip; the page's own sum/master_id writes and
+//                 lines removed since then do not stop Slet, a Gem that lands while the page is drawn does.
 #[RunTestsInSeparateProcesses]
 final class LoenDeleteChangedSlipTest extends TestCase
 {
@@ -53,7 +55,7 @@ final class LoenDeleteChangedSlipTest extends TestCase
                 $GLOBALS["__queries"][] = $q;
                 $rows = array();
                 if (preg_match("/^select \\\\* from loen where id=\'(\\\\d+)\'/", $q, $m)) {
-                    if (isset($GLOBALS["__loen"][(int)$m[1]])) $rows[] = $GLOBALS["__loen"][(int)$m[1]];
+                    if (isset($GLOBALS["__loen"][(int)$m[1]])) $rows[] = $GLOBALS["__loen"][(int)$m[1]] + array_values($GLOBALS["__loen"][(int)$m[1]]);
                 } elseif (preg_match("/^select \\\\* from loen_enheder where loen_id=\'(\\\\d+)\'/", $q, $m)) {
                     foreach ($GLOBALS["__enheder"] as $r) if ((int)$r["loen_id"] === (int)$m[1]) $rows[] = $r;
                     usort($rows, function ($a, $b) { return (int)$a["id"] <=> (int)$b["id"]; });
@@ -70,15 +72,22 @@ final class LoenDeleteChangedSlipTest extends TestCase
         if (!function_exists('ifset')) {
             eval('function ifset($a, $k, $d = null) { return is_array($a) && isset($a[$k]) ? $a[$k] : $d; }');
         }
-        foreach (['loenSletTilstand', 'loenMaaSlettes'] as $name) {
+        foreach (['loenSletTilstand', 'loenSletFelter', 'loenSletTilstandTekst', 'loenMaaSlettes'] as $name) {
             self::lift($name);
         }
+    }
+
+    /** @param array<int|string, mixed> $row */
+    private static function felter(array $row): array
+    {
+        self::boot();
+        return loenSletFelter($row);
     }
 
     /** The fingerprint the page puts in the form where Slet is shown. */
     private static function form(): string
     {
-        return loenSletTilstand(52)['tilstand'];
+        return loenSletTilstandTekst(loenSletTilstand(52));
     }
 
     public function testAnUnchangedEmptySlipIsDeleted(): void
@@ -140,8 +149,9 @@ final class LoenDeleteChangedSlipTest extends TestCase
         $form = self::form();
         unset($GLOBALS['__loen'][52]);
         $gemt = loenSletTilstand(52, true);
-        self::assertSame('', $gemt['tilstand']);
+        self::assertSame('', $gemt['loen']);
         self::assertFalse($gemt['slip']);
+        self::assertSame('', loenSletTilstandTekst($gemt));
         self::assertFalse(loenMaaSlettes($gemt, $form));
     }
 
@@ -152,8 +162,55 @@ final class LoenDeleteChangedSlipTest extends TestCase
         // a form opened before the update, a forged post, or an array in place of the string
         self::assertFalse(loenMaaSlettes($gemt, ''));
         self::assertFalse(loenMaaSlettes($gemt, null));
-        self::assertFalse(loenMaaSlettes($gemt, [$gemt['tilstand']]));
-        self::assertFalse(loenMaaSlettes($gemt, 'x' . $gemt['tilstand']));
+        $form = loenSletTilstandTekst($gemt);
+        self::assertFalse(loenMaaSlettes($gemt, [$form]));
+        self::assertFalse(loenMaaSlettes($gemt, 'x' . $form));
+        self::assertFalse(loenMaaSlettes($gemt, $form . ',' . str_repeat('a', 64) . "\n"));
+        self::assertTrue(loenMaaSlettes($gemt, $form));
+    }
+
+    public function testThePagesOwnSumAndMasterIdDoNotStopSlet(): void
+    {
+        self::boot();
+        $form = self::form();
+        // the page writes sum (and master_id when its master is gone) while it is drawn
+        $GLOBALS['__loen'][52]['sum'] = '0.000';
+        $GLOBALS['__loen'][52]['master_id'] = '0';
+        self::assertTrue(loenMaaSlettes(loenSletTilstand(52, true), $form));
+    }
+
+    public function testAnAmountTypedOnAnAcontoSlipStopsSlet(): void
+    {
+        foreach (['aconto', 'regulering'] as $art) {
+            self::boot();
+            $GLOBALS['__loen'][52]['art'] = $art;
+            $form = self::form();
+            $GLOBALS['__loen'][52]['sum'] = '1500';
+            self::assertFalse(loenMaaSlettes(loenSletTilstand(52, true), $form), $art);
+        }
+    }
+
+    public function testALineRemovedSinceTheFormWasDrawnDoesNotStopSlet(): void
+    {
+        self::boot();
+        $GLOBALS['__enheder'][] = ['id' => '9', 'loen_id' => '52', 'vare_id' => '-1', 'op' => '0', 'pris_op' => '0', 'tekst' => '3|Transport'];
+        $form = self::form();
+        // the page removes an empty transport line and duplicate lines itself
+        array_pop($GLOBALS['__enheder']);
+        self::assertTrue(loenMaaSlettes(loenSletTilstand(52, true), $form));
+    }
+
+    public function testASecondCopyOfALineIsNotAllowedIn(): void
+    {
+        self::boot();
+        $form = self::form();
+        $GLOBALS['__enheder'][] = $GLOBALS['__enheder'][0];
+        self::assertFalse(loenMaaSlettes(loenSletTilstand(52, true), $form));
+    }
+
+    public function testTheFingerprintUsesTheNamedColumnsOnly(): void
+    {
+        self::assertSame(['a' => '1', 'b' => '2'], self::felter(['b' => 2, 0 => 'x', 'a' => '1', 1 => 'y']));
     }
 
     public function testSletLocksTheSlipThenItsLines(): void
@@ -194,16 +251,24 @@ final class LoenDeleteChangedSlipTest extends TestCase
         self::assertStringContainsString('exit;', $refusal);
     }
 
-    public function testTheFormCarriesTheFingerprintWhereSletIsShown(): void
+    public function testTheFormCarriesTheFingerprintTakenBeforeThePageReadsTheSlip(): void
     {
         $src = self::source();
+        $read = strpos($src, "if (\$r=db_fetch_array(db_select(\"select * from loen where id = '\$id'\"");
+        self::assertNotFalse($read, 'the page no longer reads the slip where expected');
+        $taken = strrpos(substr($src, 0, $read), '$sletTilstand = $id ? loenSletTilstand($id) : null;');
+        self::assertNotFalse($taken, 'the fingerprint is not taken before the page reads the slip');
+        $marker = '$sletTilstand = $id ? loenSletTilstand($id) : null;';
+        $gap = substr($src, $taken + strlen($marker), $read - $taken - strlen($marker));
+        self::assertStringNotContainsString('db_select(', $gap, 'nothing is read between the fingerprint and the page');
         $button = strpos($src, 'print "<input name=\"slet\"');
         self::assertNotFalse($button, 'the Slet button is gone from ret_loen()');
         $condition = strrpos(substr($src, 0, $button), 'if (!$sum && !$a_sum && $id) {');
         self::assertNotFalse($condition);
         $between = substr($src, $condition, $button - $condition);
-        self::assertStringContainsString('loenSletTilstand($id)', $between);
+        self::assertStringContainsString('htmlspecialchars(loenSletTilstandTekst($sletTilstand))', $between);
         self::assertStringContainsString('name=\"slet_tilstand\"', $between);
-        self::assertStringContainsString('htmlspecialchars(', $between);
+        // $sletTilstand is set once, before the page reads the slip
+        self::assertSame(1, substr_count($src, '$sletTilstand ='));
     }
 }
