@@ -1,6 +1,7 @@
 <?php
 // 20261113 CL/ASR Cover the one-time item group account repair in includes/opdat_func/fixStdItemGroupAccounts.php and the fixed seed in importfiler/grupper.txt.
 //                 Pins the seeded rows per fiscal year on the standard chart, the guards that leave a cell alone, what is logged, the flag and both locks.
+// 20261223 CL/MMR SST-1110 box14 1250 next to a box12 set by hand is kept and logged; the seeded rows still follow box12.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -303,7 +304,8 @@ final class StdItemGroupAccountsMigrationTest extends TestCase
     {
         return ['1220 for EU goods (the older chart)' => [1220, ['2800', '1220', '2820', '1270']],
             '1105 created by hand' => [1105, ['1710', '1105', '1740', '1100']],
-            '1250 as a heading' => [1250, ['1710', '1150', '1740', '1250']]];
+            '1250 as a heading' => [1250, ['1710', '1150', '1740', '1250']],
+            '1250 next to a box12 set by hand' => [1250, ['1710', '1160', '1740', '1250']]];
     }
 
     /** @param array{0: string, 1: string, 2: string, 3: string} $boxes */
@@ -346,6 +348,49 @@ final class StdItemGroupAccountsMigrationTest extends TestCase
         $from = ['1050' => '1220', '1100' => '1250', '1200' => '1250'][(string) $kontonr];
         self::assertStringContainsString("year 1 group 1 box1" . ($kontonr === 1050 ? '2' : '4') . " $from kept ($from is not in the chart, $kontonr is not the standard account)", $this->logged());
         self::assertStringContainsString('0 changed, 1 kept by a guard', $this->logged());
+    }
+
+    /** @return array<string, array{0: array{0: string, 1: string, 2: string, 3: string}, 1: string}> */
+    public static function box12SetByHand(): array
+    {
+        return ['own EU services account' => [['1710', '1160', '1740', '1250'], 'box12 1160 is not a seeded account'],
+            'own EU goods account' => [['1630', '1060', '1650', '1250'], 'box12 1060 is not a seeded account'],
+            'empty box12' => [['1710', '', '1740', '1250'], 'box12 is empty']];
+    }
+
+    /**
+     * SST-1110: box14 1250 is repaired to 1100 or 1200 by what box12 says the row sells. A box12 set by hand says nothing,
+     * so box14 is kept and logged instead of sent to the services account 1200.
+     *
+     * @param array{0: string, 1: string, 2: string, 3: string} $boxes
+     */
+    #[DataProvider('box12SetByHand')]
+    public function testBox14NextToABox12SetByHandIsKeptAndLogged(array $boxes, string $why): void
+    {
+        $this->standardYear(1);
+        $id = $this->itemGroup(1, $boxes);
+        self::assertSame('done', fixStdItemGroupAccounts('postgresql'));
+        self::assertSame($boxes, $this->boxes($id));
+        self::assertSame([], $this->updates());
+        $this->assertFlagWritten();
+        self::assertStringContainsString("year 1 group 1 box14 1250 kept (1250 is not in the chart, $why)", $this->logged());
+        self::assertStringContainsString('0 changed, 1 kept by a guard', $this->logged());
+    }
+
+    public function testBox14FollowsTheSeededBox12OfEachRow(): void
+    {
+        $this->standardYear(1);
+        $services = $this->itemGroup(1, ['1710', '1150', '1740', '1250'], 1);
+        $goods = $this->itemGroup(1, ['1630', '1050', '1650', '1250'], 2);
+        $freight = $this->itemGroup(1, ['1710', '1105', '1740', '1250'], 3);
+        $byHand = $this->itemGroup(1, ['1710', '1200', '1740', '1250'], 4);
+        fixStdItemGroupAccounts('postgresql');
+        self::assertSame(['1710', '1150', '1740', '1200'], $this->boxes($services));
+        self::assertSame(['1630', '1050', '1650', '1100'], $this->boxes($goods));
+        self::assertSame(['1710', '1050', '1740', '1100'], $this->boxes($freight));
+        self::assertSame(['1710', '1200', '1740', '1250'], $this->boxes($byHand));
+        self::assertStringContainsString('year 1 group 4 box14 1250 kept (1250 is not in the chart, box12 1200 is not a seeded account)', $this->logged());
+        self::assertStringContainsString('4 changed, 1 kept by a guard', $this->logged());
     }
 
     public function testTheStandardNameIsRecognisedInAnyEncoding(): void
