@@ -5,7 +5,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/api.php --- ver 5.1.1 --- 2026-12-07 ---
+// --- debitor/api.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -99,6 +99,9 @@
 // 20261203 CL/SZ SST-987 (master merge): SST-865's Update-company-error file for a refused update gets the key replaced too (easyubl_webhook_redact()).
 // 20261207 CL/SZ SST-987 (master merge): the SST-1003/SST-1038 logs (easyUblLogSafe(), easyUblLogAnswer()) also go through easyubl_webhook_redact().
 //                The new non-2xx log of updateCompany() does too, so no log keeps the webhook key.
+// 20261223 CL/MMR SST-1078 The company update, the NemHandel registration and the document send make every text UTF-8 before json_encode() (easyUblJson()).
+//                 On a LATIN9 regnskab a text with æ, ø, å or € made json_encode() return false, so EasyUBL got an empty body.
+//                 The ---SENT DATA--- section of the send failure log is written the same way, and so is the failure alert, which was empty on LATIN9.
     @session_start();
     $s_id=session_id();
     include("../includes/connect.php");
@@ -265,6 +268,33 @@
     }
 
     /**
+     * SST-1078: what is sent to EasyUBL, as JSON. A LATIN9 regnskab's database texts arrive as ISO-8859-15 bytes,
+     * and json_encode() returns false on those, so the call went out with an empty body. Every text in $data, keys
+     * included, goes through easyUblUtf8() first: valid UTF-8 is kept as it is, so a UTF8 regnskab sends the same
+     * bytes as before. Numbers, true/false and null keep their type.
+     *
+     * @param mixed $data  What is sent.
+     * @param int   $flags The json_encode() flags the call used before.
+     * @return string|false What json_encode() returns.
+     */
+    function easyUblJson($data, $flags = 0) {
+        $utf8 = function ($value) use (&$utf8) {
+            if (is_string($value)) {
+                return easyUblUtf8($value);
+            }
+            if (!is_array($value)) {
+                return $value;
+            }
+            $out = array();
+            foreach ($value as $key => $item) {
+                $out[is_string($key) ? easyUblUtf8($key) : $key] = $utf8($item);
+            }
+            return $out;
+        };
+        return json_encode($utf8($data), $flags);
+    }
+
+    /**
      * A text or number for a log file with the contact and bank values masked: a value that is one of them
      * becomes «[removed]», and in a text each of them (3 characters or more) is masked where it stands as a
      * word of its own, as is anything that looks like an e-mail address.
@@ -424,7 +454,7 @@
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
         curl_setopt($ch, CURLOPT_HTTPHEADER, array("Content-Type: application/json", "Authorization: ".$apiKey));
         curl_setopt($ch, CURLOPT_POST, 1);
-        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
+        curl_setopt($ch, CURLOPT_POSTFIELDS, easyUblJson($data));
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $response = json_decode($response, true);
@@ -496,7 +526,7 @@
             curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
             curl_setopt($ch, CURLOPT_HTTPHEADER, array("Content-Type: application/json", "Authorization: ".$apiKey));
             curl_setopt($ch, CURLOPT_POST, 1);
-            curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
+            curl_setopt($ch, CURLOPT_POSTFIELDS, easyUblJson($data));
             $response = curl_exec($ch);
             $response = json_decode($response, true);
             $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -596,7 +626,7 @@
         curl_setopt($ch, CURLOPT_URL, $fullUrl);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
         curl_setopt($ch, CURLOPT_POST, 1);
-        curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data, JSON_UNESCAPED_UNICODE));
+        curl_setopt($ch, CURLOPT_POSTFIELDS, easyUblJson($data, JSON_UNESCAPED_UNICODE));
         curl_setopt($ch, CURLOPT_TIMEOUT, 30); // 20260604 - Add timeout to prevent hanging
         curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10); // 20260604 - Connection timeout
 
@@ -664,36 +694,38 @@
      * @param int    $orderId ordrer.id, 0 when unknown
      */
     function easyUblSendFailed($outcome, $data, $fileId, $orderId) {
-        global $db, $sprog_id;
+        global $db, $sprog_id, $db_encode;
 
         file_put_contents("../temp/$db/fakture-error-$fileId.txt",
             "HTTP $outcome[http_code] kind=$outcome[kind] errNo=" . var_export($outcome['err_no'], true)
             . "\nmessage: $outcome[message]\ndetail: $outcome[detail]"
-            . "\n---SENT DATA---\n" . json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
+            . "\n---SENT DATA---\n" . easyUblJson($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
 
         if ((int) $orderId > 0) {
             db_modify("UPDATE ordrer SET digital_status = 'SendFailed' WHERE id = " . (int) $orderId, __FILE__ . " linje " . __LINE__);
         }
 
-        $txt = findtekst('5155|Digital afsendelse fejlede', $sprog_id) . "\n\n";
+        // SST-1078: the parts are made UTF-8 one by one, as findtekst() gives a LATIN9 regnskab's texts as ISO-8859-15
+        // and EasyUBL's answer is UTF-8; json_encode() gave false on the ISO-8859-15 bytes, so the alert was empty.
+        $txt = easyUblUtf8(findtekst('5155|Digital afsendelse fejlede', $sprog_id)) . "\n\n";
         switch ($outcome['kind']) {
             case 'transport':
-                $txt .= findtekst('5158|Forbindelsesfejl til EasyUBL:', $sprog_id) . " $outcome[message]";
+                $txt .= easyUblUtf8(findtekst('5158|Forbindelsesfejl til EasyUBL:', $sprog_id)) . ' ' . easyUblUtf8($outcome['message']);
                 break;
             case 'api_error':
-                $txt .= findtekst('5157|EasyUBL afviste dokumentet:', $sprog_id) . " $outcome[message]";
+                $txt .= easyUblUtf8(findtekst('5157|EasyUBL afviste dokumentet:', $sprog_id)) . ' ' . easyUblUtf8($outcome['message']);
                 if ($outcome['err_no'] !== null) $txt .= " (errNo $outcome[err_no])";
                 break;
             default:
                 $txt .= str_replace('<variable>', (string) $outcome['http_code'],
-                    findtekst('5156|EasyUBL svarede tomt eller ugyldigt (HTTP <variable>). Fakturaen er ikke registreret som sendt.', $sprog_id));
-                if ($outcome['detail'] !== '') $txt .= "\n$outcome[detail]";
+                    easyUblUtf8(findtekst('5156|EasyUBL svarede tomt eller ugyldigt (HTTP <variable>). Fakturaen er ikke registreret som sendt.', $sprog_id)));
+                if ($outcome['detail'] !== '') $txt .= "\n" . easyUblUtf8($outcome['detail']);
         }
-        $txt .= "\n\n" . findtekst('5159|Kontrollér hos EasyUBL om dokumentet alligevel er modtaget, før du sender igen. Kontakt saldi.dk support med oplysningerne nedenfor.', $sprog_id);
+        $txt .= "\n\n" . easyUblUtf8(findtekst('5159|Kontrollér hos EasyUBL om dokumentet alligevel er modtaget, før du sender igen. Kontakt saldi.dk support med oplysningerne nedenfor.', $sprog_id));
         $txt .= "\nDB: $db\nFil-ID: $fileId";
         ?>
         <script>
-            alert(<?php echo json_encode($txt, JSON_UNESCAPED_UNICODE); ?>);
+            alert(<?php echo json_encode($txt, ($db_encode == 'UTF8') ? JSON_UNESCAPED_UNICODE : 0); ?>);
         </script>
         <?php
         exit;
