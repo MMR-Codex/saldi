@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-18 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -248,6 +248,9 @@
 //                 Its ids and fiscal year are cast and its text values escaped before they go into SQL, and its one-line if bodies have braces (Codex).
 //                 The quantity is copied as stored; the price calculation is unchanged (Morten 17/12).
 // 20261218 CL/MMR SST-1171 batch_kob(): the text values read from the database are escaped with db_escape_string(..., false), so a LATIN9 ledger keeps their bytes (Saul's review on #1447).
+// 20261221 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped.
+// 20261221 CL/SZ SST-1167 CodeRabbit: bogfor() gives opret_ordrelinje() the surcharge at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
+//                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -1618,8 +1621,20 @@ function bogfor($id, $webservice=false, $genfakt=false, $callerOwnsTransaction=f
 			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 			if ($r['id']) {
 				$tmp = str_replace('$procenttillæg;', $procenttillag, $r['beskrivelse']);
-				opret_ordrelinje($id, $r['id'], $r['varenr'], 1, $tmp, $tillag, 0, 100, $art, '', $posnr, '', '', 'on', 'percent', '','','','', $lager,__line__); #20260427
-				db_modify("update ordrelinjer set leveres='1' where id='$r[linje_id]'", __FILE__ . " linje " . __LINE__);
+				// The surcharge is in the order's currency; opret_ordrelinje() converts a price with the order's saved rate, so it gets the price at that rate.
+				$tillagKurs = (float)$row['valutakurs'];
+				$tillagPris = ($tillagKurs && $tillagKurs != 100) ? $tillag * $tillagKurs / 100 : $tillag;
+				// On an order of returns the surcharge is a return too (-1), so the order still becomes a credit note.
+				$tillagAntal = ($tillag < 0) ? -1 : 1;
+				opret_ordrelinje($id, $r['id'], $r['varenr'], $tillagAntal, $tmp, $tillagAntal * $tillagPris, 0, 100, $art, '', $posnr, '', '', 'on', 'percent', '','','','', $lager,__line__); #20260427
+				// opret_ordrelinje() returns the line's sum, not its id: the surcharge line is found by its item and position.
+				$qtxt = "select max(id) as linje_id from ordrelinjer where ordre_id='$id' and vare_id='" . (int)$r['id'] . "' and posnr='" . (int)$posnr . "'";
+				$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+				if (!$r || !$r['linje_id']) {
+					if (!$callerOwnsTransaction) transaktion('rollback');
+					return ('Manglende linje til procenttillæg');
+				}
+				db_modify("update ordrelinjer set leveres='$tillagAntal' where id='" . (int)$r['linje_id'] . "'", __FILE__ . " linje " . __LINE__);
 				levering($id, '', '', '');
 				$sum += $tillag;
 
