@@ -51,6 +51,7 @@ Regards:) 20260220 LOE
 // 20261218 CL/MJ SST-1166 The print rules come from grid/printStyle.php, so a printed list has all the rows of the page shown.
 // 20261223 CL/MMR SST-1064 A column search term with æ, ø or å is shown in its search field on a LATIN9 regnskab.
 //                 The term is escaped in the database encoding, and the search setup is stored as UTF-8 JSON.
+//                 create_datagrid()'s three-argument if_isset() lookups are now ifset()/if_array() calls, and its sort, row-count and offset lines are re-indented.
 ######################### >>>>>>>EndNotice<<<<<<<<<<<<##############################
 include_once(__DIR__ . '/grid/text.php');
 include_once(__DIR__ . '/grid/printStyle.php');
@@ -338,8 +339,8 @@ function create_datagrid($id, $grid_data) {
 
     // Retrieve filters
     $filters = $grid_data["filters"];
-    $searchId1 = if_isset($_GET, NULL, "search");
-    $searchId2 = if_isset($searchId1,NULL, $id); //properly handle the if_isset values
+    $searchId1 = ifset($_GET, "search");
+    $searchId2 = ifset($searchId1, $id); //properly handle the ifset values
     // Fetch stored grid setup from the database
     list($columns_setup, $search_setup, $filter_setup) = fetch_grid_setup(
         $id,
@@ -362,8 +363,8 @@ function create_datagrid($id, $grid_data) {
     // Process search input
     $dbEncoding = $GLOBALS['db_encode'] ?? 'UTF8';
     $search_setup = grid_search_from_json($search_setup, $dbEncoding);
-    $s3 = if_isset($_GET, NULL,"search"); // prevent excessive error logs
-    $s4 = if_isset($s3, NULL, $id);
+    $s3 = ifset($_GET, "search"); // prevent excessive error logs
+    $s4 = ifset($s3, $id);
     $searchTerms = $printAll ? array() : if_isset($s4, $search_setup);
     $search_json  = db_escape_string(grid_search_json($searchTerms, $dbEncoding));
     // Log the value of $s3
@@ -374,21 +375,21 @@ function create_datagrid($id, $grid_data) {
     $r = db_fetch_array(db_select($q, __FILE__ . " line " . __LINE__));
 
     // Determine sorting, row count, and offset
-    $sortArrayGet = if_isset($_GET, NULL, 'sort');
-    $sortArrayDb = if_isset($r,NULL, 'sort');
-    $sortId = if_isset($sortArrayGet, NULL, $id);
+    $sortArrayGet = ifset($_GET, 'sort');
+    $sortArrayDb = ifset($r, 'sort');
+    $sortId = ifset($sortArrayGet, $id);
     # $sort = if_isset($_GET["sort"][$id], if_isset($r["sort"], get_default_sort($columns_updated)));
-     if(!$sortId){
-       $sort = if_isset($sortArrayDb, get_default_sort($columns_updated)); #This is for database stored values
-     }else{
+    if (!$sortId) {
+        $sort = if_isset($sortArrayDb, get_default_sort($columns_updated)); #This is for database stored values
+    } else {
         $sort = $sortId; #This is necessary for handling GET values...don't remove it, else sorting fails for some implemented pages
-     }
+    }
 
-     $rowC1 = if_isset($_GET, NULL, "rowcount");
-     $rowCId = if_isset($rowC1,NULL,$id);
-     $rowCdb = if_isset($r, NULL,"rowcount"); //properly use the if_isset to prevent too many error logs
-     #$selectedrowcount = if_isset($_GET["rowcount"][$id], if_isset($r["rowcount"], 100));
-    $defaultRowCount = if_isset($grid_data, 100, 'defaultRowCount');
+    $rowC1 = ifset($_GET, "rowcount");
+    $rowCId = ifset($rowC1, $id);
+    $rowCdb = ifset($r, "rowcount"); //properly use ifset to prevent too many error logs
+    #$selectedrowcount = if_isset($_GET["rowcount"][$id], if_isset($r["rowcount"], 100));
+    $defaultRowCount = ifset($grid_data, 'defaultRowCount', 100);
     $selectedrowcount = if_isset($rowCId, if_isset($rowCdb, $defaultRowCount));
     if ($printAll) {
         $selectedrowcount = 999999999;
@@ -433,10 +434,7 @@ function create_datagrid($id, $grid_data) {
     if ($search_actually_changed || $printAll) {
         $offset = 0;
     } else {
-        $offset = isset($_GET["offset"][$id]) ? $_GET["offset"][$id] : (
-                  isset($r["offset"]) ? $r["offset"] : 
-                  0
-                  );
+        $offset = isset($_GET["offset"][$id]) ? $_GET["offset"][$id] : (isset($r["offset"]) ? $r["offset"] : 0);
     }
 
     // Reset scroll position if search parameters changed
@@ -459,12 +457,12 @@ function create_datagrid($id, $grid_data) {
     $filters_updated = updateCheckedValues($filters, $filters_setup);
 
     // Get additional configurations
-    $rowStyleFn = if_isset($grid_data, NULL,'rowStyle');
-    $metaColumnFn = if_isset($grid_data,NULL,'metaColumn');
-    $metaColumnHeaders = if_isset($grid_data, NULL,'metaColumnHeaders');
+    $rowStyleFn = ifset($grid_data, 'rowStyle');
+    $metaColumnFn = ifset($grid_data, 'metaColumn');
+    $metaColumnHeaders = ifset($grid_data, 'metaColumnHeaders');
     $totalWidth = calculate_total_width($columns_updated);
-    $menuData = if_isset($_GET, [], 'menu');
-    $menu = $printAll ? "main" : if_isset($menuData, "main", $id);// ['main', 'kolonner', 'filtre']; a print view only lists rows
+    $menuData = if_array($_GET, 'menu');
+    $menu = $printAll ? "main" : ifset($menuData, $id, "main");// ['main', 'kolonner', 'filtre']; a print view only lists rows
 
     $rows = array();
     $query = "";
@@ -480,7 +478,7 @@ function create_datagrid($id, $grid_data) {
         $rows = fetch_rows_from_query($sqlquery);
 
         // Optional preload hook: allows bulk data loading before per-row rendering callbacks fire
-        $preloadFn = if_isset($grid_data, NULL, 'preload');
+        $preloadFn = ifset($grid_data, 'preload');
         if ($preloadFn) $preloadFn($rows);
 
         // Fetch total row count
