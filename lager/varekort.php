@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-20 ---
+// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -151,6 +151,7 @@
 // 20261220 CL/MMR SST-1205 A stock field left empty or holding text keeps that warehouse's current stock when the card is saved.
 //                 It stopped the card with «Unsupported operand types» on PHP 8.
 //                 The total and the stock-change question count it with its current stock, and OK books nothing for it.
+// 20261223 CL/ASR With prices shown with VAT, Gem takes the VAT out with the rate of the fiscal year the card was shown in (hidden field vatYear), so a year switch in another tab does not change the stored price.
 ob_start(); //Starts output buffering
 
 @session_start();
@@ -455,6 +456,7 @@ if ($saveItem || $submit = trim($submit)) {
     $lev_antal = if_isset($_POST, NULL, 'lev_antal');
     $lev_pos = if_isset($_POST, NULL, 'lev_pos');
     $gruppe = (int) if_isset($_POST, NULL, 'gruppe');
+    $vatYear = (int) ifset($_POST, 'vatYear', 0); # the fiscal year the card showed its prices in
     $ny_gruppe = if_isset($_POST, NULL, 'ny_gruppe');
     $dvrg_nr[0] = (int) if_isset($_POST, NULL, 'dvrg') ; # DebitorVareRabatGruppe
     $prisgruppe = (int)if_isset($_POST, NULL, 'prisgruppe');
@@ -828,7 +830,7 @@ if ($saveItem || $submit = trim($submit)) {
     if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__)))
         $vatOnItemCard = $r['var_value'];
     if ($vatOnItemCard) {
-        $incl_moms = vatPercent($gruppe);
+        $incl_moms = vatPercent($gruppe, $vatYear);
         $salgspris *= 100 / (100 + $incl_moms);
         $salgspris2 *= 100 / (100 + $incl_moms);
         if ($specialType != 'percent')
@@ -1798,6 +1800,7 @@ print "<input type = 'hidden' name=leverandor value='$lev'>\n";
 print "<input type = 'hidden' name=lagerantal value='$numberOfStocks'>\n";
 print "<input type = 'hidden' name=vare_sprogantal value='$vare_sprogantal'>\n";
 print "<input type = 'hidden' name=publ_pre value='$publiceret'>\n";
+print "<input type = 'hidden' name='vatYear' value='" . (int)$regnaar . "'>\n";
 for ($x = 1; $x <= $vare_sprogantal; $x++) {
     print "<input type = 'hidden' name=vare_sprog_id[$x] value='$vare_sprog_id[$x]'>\n";
 }

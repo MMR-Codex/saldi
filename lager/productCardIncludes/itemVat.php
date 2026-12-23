@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- /lager/productCardIncludes/itemVat.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- /lager/productCardIncludes/itemVat.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -31,13 +31,16 @@
 //                 A ledger whose chart of accounts changed between two years showed and saved prices on the card without VAT, while the item list and orders added it.
 //                 Only box7 'on' makes a group VAT-free, also when box7 is NULL, and a missing group or rate gives 0 instead of NULL.
 //                 Without a row for the year, the account comes from the newest year, not the highest id.
+// 20261223 CL/ASR An optional fiscal year: lager/varekort.php saves with the year the card showed its prices in, so a year switch in another tab does not change the stored price.
+//                 A group row without a year sorts last on PostgreSQL and MySQL alike.
 
-function vatPercent($group) {
+function vatPercent($group, $year = 0) {
 	global $regnaar;
 	$group = (int)$group;
-	$year = (int)$regnaar;
+	$year = (int)$year;
+	if ($year < 1) $year = (int)$regnaar;
 	$qtxt = "select box4,box7 from grupper where art='VG' and kodenr='$group' ";
-	$qtxt.= "order by case when fiscal_year='$year' then 0 else 1 end, fiscal_year desc, id desc limit 1";
+	$qtxt.= "order by case when fiscal_year='$year' then 0 else 1 end, coalesce(fiscal_year,0) desc, id desc limit 1";
 	$r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 	if (!$r || $r['box7'] == 'on') return 0;
 	$accountNo = (int)$r['box4'];
@@ -48,7 +51,7 @@ function vatPercent($group) {
 	$vatCode = substr($r['moms'] ?? '',1);
 	if (!ctype_alpha($vatType) || !ctype_digit($vatCode)) return 0;
 	$qtxt = "select box2 from grupper where art='$vatType' and kodenr='$vatCode' ";
-	$qtxt.= "order by case when fiscal_year='$year' then 0 else 1 end, fiscal_year desc, id desc limit 1";
+	$qtxt.= "order by case when fiscal_year='$year' then 0 else 1 end, coalesce(fiscal_year,0) desc, id desc limit 1";
 	$r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 	$rate = str_replace(',','.',trim($r['box2'] ?? ''));
 	return is_numeric($rate) ? $rate*1 : 0;

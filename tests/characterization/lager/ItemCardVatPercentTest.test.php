@@ -5,6 +5,7 @@ declare(strict_types=1);
 use PHPUnit\Framework\TestCase;
 
 // 20261218 CL/ASR Created. The item card showed and saved prices without VAT for a ledger whose chart of accounts changed between two fiscal years (customer report, ssl3).
+// 20261223 CL/ASR An explicit year (the year the card showed its prices in) wins over the year in use; a group row without a year is the last fallback.
 
 require_once __DIR__ . '/../support/database/TestDatabase.php';
 
@@ -72,6 +73,9 @@ final class ItemCardVatPercentTest extends TestCase
             ('Mad', 'VG', 9001, '90100', '', 1), ('Service', 'VG', 9001, '90200', '', 2),
             ('Varer', 'VG', 9002, '90300', '', 1), ('Varer', 'VG', 9002, '90300', 'on', 2),
             ('Ydelser', 'VG', 9003, '90300', NULL, 2)");
+        // Group 9004: a VAT-free row without a year (grupper.fiscal_year has no default) and a row for year 1.
+        self::sql("insert into grupper (beskrivelse, art, kodenr, box4, box7, fiscal_year) values
+            ('Uden år', 'VG', 9004, '90300', 'on', NULL), ('Varer', 'VG', 9004, '90300', '', 1)");
     }
 
     public static function tearDownAfterClass(): void
@@ -118,6 +122,31 @@ final class ItemCardVatPercentTest extends TestCase
     {
         // Before the fix: NULL != 'on' is not true in SQL, so the group was not found and the card added no VAT.
         self::assertEquals(25, self::vatPercentIn(2, 9003));
+    }
+
+    public function testTheYearTheCardWasShownInWinsOverTheYearInUse(): void
+    {
+        // lager/varekort.php passes the year the card showed its prices in when it saves, so a year switch in another
+        // tab between showing and saving takes the VAT out with the rate that was added.
+        global $regnaar;
+        $regnaar = 2;
+        self::assertEquals(25, vatPercent(9002, 1));
+        $regnaar = 1;
+        self::assertEquals(0, vatPercent(9002, 2));
+    }
+
+    public function testWithoutAYearTheYearInUseIsUsed(): void
+    {
+        global $regnaar;
+        $regnaar = 2;
+        self::assertEquals(0, vatPercent(9002, 0));
+        self::assertEquals(0, vatPercent(9002));
+    }
+
+    public function testAGroupRowWithoutAYearIsTheLastFallback(): void
+    {
+        // Year 3 has no row. PostgreSQL sorts NULL first in "desc", so the VAT-free row without a year won over year 1.
+        self::assertEquals(25, self::vatPercentIn(3, 9004));
     }
 
     public function testAnUnknownGroupGivesZero(): void
