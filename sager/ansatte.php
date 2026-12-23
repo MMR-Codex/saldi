@@ -1,7 +1,7 @@
 <?php
 @session_start();	# Skal angives oeverst i filen??!!
 $s_id=session_id();
-// ------ SAGER/ANSATTE.php-------ver 5.1.1 ------2026-11-24-------------
+// ------ SAGER/ANSATTE.php-------ver 5.1.1 ------2026-12-23-------------
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -41,6 +41,7 @@ $s_id=session_id();
 // 20261114 CL/ASR Merge of master: the login is saved by saveEmployeeLogin(), and a password, a link or a rename of a login the editor may not manage (user_may_manage()) is still refused before it writes.
 // 20261124 CDX/NTR Link the group editor to the bilingual Sager permission definitions.
 // 20261124 CDX/NTR Use documented integer permission constants directly.
+// 20261223 CL/MMR SST-945 A user whose group lacks the employees right is refused, so a Montør no longer opens the employee list or the user groups by their address.
 
 	//ini_set("display_errors", "1");
 	$bg="nix";
@@ -59,6 +60,9 @@ $s_id=session_id();
 	include("../includes/connect.php");
 	include("../includes/online.php");
 	include("../includes/std_func.php");
+	include_once(__DIR__ . '/sagerIncludes/sagerPageAccess.php');
+	# SST-945 The Løn menu links to Ansatte only for the employees right, and the page also edits the user groups' rights.
+	sager_require_any_right($sag_rettigheder, [SagerPermission::MANAGE_EMPLOYEES]);
 	require_once(__DIR__ . '/sagerIncludes/saveEmployeeLogin.php');
 	include_once(__DIR__ . '/../includes/userFunctions.php');
 	include_once(__DIR__ . '/sagerIncludes/sagerTxt.php');

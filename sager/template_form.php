@@ -1,4 +1,5 @@
 <?php
+// 20261223 CL/MMR SST-945 Only a user with the case right opens a template to create or edit it.
 @session_start();	# Skal angives oeverst i filen??!!
 	$s_id=session_id();
 
@@ -16,6 +17,9 @@
 	include("../includes/connect.php");
 	include("../includes/online.php");
 	include("../includes/std_func.php");
+	include_once(__DIR__ . '/sagerIncludes/sagerPageAccess.php');
+	# SST-945 The templates are reached from the offer, which the case right opens.
+	sager_require_any_right($sag_rettigheder, [SagerPermission::MANAGE_CASES]);
 	
 	
 $key = NULL;

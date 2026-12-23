@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/notat.php --- ver 5.1.0 -- 2026-11-10 --
+// --- sager/notat.php --- ver 5.1.1 -- 2026-12-23 --
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -22,7 +22,7 @@
 //
 // Copyright (c) 2009-2026 Danosoft ApS
 // --------------------------------------------------------------------------
-
+//
 // Har lagt javascript i en separat fil ved navn 'jquery.notat.js' 
 // Har rettet diverse html fejl
 // 20141803 email ved 'gem og afslut' er fjernet. søg 20141803-1
@@ -38,6 +38,7 @@
 // 20261104 CL/MMR SD-799 The project status, the "by" labels, the search suggestion labels and the list counter follow the user's language.
 // 20261104 LOE SST-940 Format datotid through datotidTilTekst(), so a text date cannot stop the report.
 // 20261110 CDX/NTR SST-968 Restrict funktion to the page routes and ignore unknown request values.
+// 20261223 CL/MMR SST-945 A user whose group has neither the notes right nor the case right is refused, so a Montør no longer opens the Dagbog by its address.
 
 @session_start();
 $s_id = session_id();
@@ -59,6 +60,9 @@ $modulnr = 0;
 include("../includes/connect.php");
 include("../includes/online.php");
 include("../includes/std_func.php");
+include_once(__DIR__ . '/sagerIncludes/sagerPageAccess.php');
+# SST-945 Dagbog is the notes right's tab, and the case page links its notes here for the case right.
+sager_require_any_right($sag_rettigheder, [SagerPermission::MANAGE_NOTES, SagerPermission::MANAGE_CASES]);
 include_once(__DIR__ . '/sagerIncludes/sagerTxt.php');
 
 $funktion = $_GET['funktion'] ?? null;
