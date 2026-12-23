@@ -58,6 +58,8 @@
 // 20261221 CL/SZ SST-970 The Sum row adds up the piecework share of each employee row, so its «Akkord» cell is no longer empty; both totals start at 0.
 // 20261222 CL/SZ SST-971 An akkordafregning no longer prints its SQL, slip ids and dates at the top of the page for the user «saldi» (debug lines removed).
 // 20261221 CL/SZ SST-975 A saved slip opened from the list reads its task number (opg_nr), so Overfør is shown without pressing Gem first.
+// 20261221 CL/SZ SST-976 The open copy Afvis makes keeps the rejected slip's creator (oprettet_af), so «Oprettet: … af:» names them.
+//                The creator is read from the database and escaped without re-encoding, so a LATIN9 tenant keeps its bytes.
 
 function ret_loen() {
 	global $brugernavn;
@@ -483,9 +485,10 @@ function ret_loen() {
 				$r = db_fetch_array(db_select("select max(nummer) as nummer from loen",__FILE__ . " linje " . __LINE__));
 				$loen_nr     = $r['nummer']+1;
 			} else { #20131004-2
-				$qtxt = "select skur from loen where id='$afvis_id'";
+				$qtxt = "select skur, oprettet_af from loen where id='$afvis_id'"; # 20261221 SST-976
 				$r    = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 				$skur = $r['skur'];
+				$oprettet_af = db_escape_string((string)$r['oprettet_af'], false); // the copy keeps the slip's creator, as it keeps its created date; read from the database, so its bytes are kept
 			} // Har indsat 'afvist_pga' i insert, så man kan se årsagen til afvisningen på den nye seddel #20161031
 			$qtxt = "insert into loen (art,kategori,nummer,hvem,sag_nr,sag_id,oprettet,afsluttet,godkendt,afregnet,oprettet_af,ansatte,datoer,fordeling,loen,timer,t50pct,t100pct,mentor,skur,sum,loendate,tekst,korsel,opg_id,opg_nr,sag_ref,afvist,afvist_af,afvist_pga,feriefra,ferietil) values ('$loen_art','$listevalg','$loen_nr','','$sag_nr','$sag_id','$oprettet','','','','$oprettet_af','$ansatte','$datoer','$fordeling','$loen','$timer','$t50pct','$t100pct','$mentor','$skur','$sum','$loendate','$loen_tekst','$korsel','$opg_id','$opg_nr','$sag_ref','','','$afvist_pga','$feriefra','$ferietil')";
 			db_modify($qtxt,__FILE__ . " linje " . __LINE__);
