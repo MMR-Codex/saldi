@@ -308,6 +308,8 @@
 //                 fedex_label is set only when DFM saved a consignment (201), and the POST redirects (PRG) and shows the answer once after it.
 //                 The DFM credentials are no longer logged to a fixed debug file outside the regnskab.
 //                 The block reads the posted pickup group as an integer and its optional fields with ifset(), and includes dfm_consignment.php from __DIR__.
+// 20261217 CL/MMR SST-1159 Opening an order without a delivery address no longer stops with «column "shop_id" does not exist» on a database whose ordrer table has no shop_id column.
+//                 There no order counts as a webshop order, so the delivery fields are filled as on any other order.
 // 20261218 CL/MMR Merged master into MB-178.
 
 /**
@@ -7494,13 +7496,20 @@ function ordreside($id, $regnskab)
 /**
  * Tell whether an order came from a webshop, i.e. it has a shop order id (ordrer.shop_id set and not 0).
  * Such orders are created by insert_shop_order() in api/rest_api.php or through api/v2/ordrer.php.
+ * Some older databases have no shop_id column (includes/opdat_4.0.php never added it there); they hold no such orders.
  *
  * @param int|string|null $orderId The order id (ordrer.id).
  * @return bool True when the order has a non-zero shop_id.
  */
 function orderIsWebshopOrder($orderId) {
+	static $hasShopId = null;
 	$orderId = (int)$orderId;
 	if (!$orderId) return false;
+	if ($hasShopId === null) {
+		include_once(__DIR__ . '/../includes/database/compatibility.php');
+		$hasShopId = db_column_exists('ordrer', 'shop_id');
+	}
+	if (!$hasShopId) return false;
 	$qtxt = "select shop_id from ordrer where id = '$orderId'";
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 	return $r && (int)$r['shop_id'] !== 0;
