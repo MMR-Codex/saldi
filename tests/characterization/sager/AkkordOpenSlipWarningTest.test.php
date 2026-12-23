@@ -10,6 +10,7 @@ use PHPUnit\Framework\TestCase;
 //                 ($r = (db_fetch_array(...) && $r['id'])), so the message was never shown and the second slip took the task.
 //                 akkAabenSeddelTjek() is lifted from the source and run with a stubbed db_select(); how ret_loen() uses its
 //                 answer is checked in the source, because the page cannot be run without a database.
+// 20261223 CL/MMR SST-974 A slip without a task on a case with tasks is a draft and is not checked; a case without tasks is (Codex round 2).
 #[RunTestsInSeparateProcesses]
 final class AkkordOpenSlipWarningTest extends TestCase
 {
@@ -91,6 +92,34 @@ final class AkkordOpenSlipWarningTest extends TestCase
         self::assertSame('905', $svar['nummer']);
         self::assertTrue($svar['flyttet']);
         self::assertSame([2001, 0, 0], [$svar['sag_nr'], $svar['opg_nr'], $svar['opg_id']]);
+    }
+
+    public function testADraftWithoutATaskOnACaseWithTasksIsNotChecked(): void
+    {
+        // Codex round 2: a case-only draft (task 0) must not block the case's free tasks for the next slip
+        self::boot([['id' => 61]]);
+        $svar = akkAabenSeddelTjek(0, "2001' or '1'='1", 0, 0);
+        self::assertNull($svar['nummer']);
+        self::assertFalse($svar['flyttet']);
+        self::assertSame([2001, 0, 0], [$svar['sag_nr'], $svar['opg_nr'], $svar['opg_id']]);
+        self::assertCount(1, $GLOBALS['__queries']);
+        $q = $GLOBALS['__queries'][0];
+        // the same tasks as the page's task list
+        self::assertStringStartsWith('select id from opgaver where ', $q);
+        self::assertStringContainsString("status != 'Ordrebekræftelse' and status != 'Tilbud' and status != 'Afsluttet'", $q);
+        self::assertStringContainsString("assign_to = 'sager' and assign_id in (select id from sager where sagsnr = '2001')", $q);
+        self::assertStringNotContainsString("'1'='1", $q);
+    }
+
+    public function testACaseWithoutTasksIsCheckedOnTheCaseAlone(): void
+    {
+        // a slip may be transferred without a task on a case that has none, so two open slips there are still refused
+        self::boot([false, ['id' => 41, 'nummer' => '905']]);
+        $svar = akkAabenSeddelTjek(0, 2001, 0, 0);
+        self::assertSame('905', $svar['nummer']);
+        self::assertTrue($svar['flyttet']);
+        self::assertSame([0, 0, 0], [$svar['sag_nr'], $svar['opg_nr'], $svar['opg_id']]);
+        self::assertStringContainsString("sag_nr = '2001' and opg_nr = '0' and afsluttet = ''", $GLOBALS['__queries'][1] ?? '');
     }
 
     public function testAStoredSlipAlreadyOnThatCaseAndTaskKeepsItAndOnlyGetsTheMessage(): void
