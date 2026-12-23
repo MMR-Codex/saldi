@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordreliste.php -----ver 5.1.1 ----2026-12-21--------------
+// --- debitor/ordreliste.php -----ver 5.1.1 ----2026-12-23--------------
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -82,6 +82,7 @@
 // 20261218 CL/MJ SST-1166 The totals bar prints once below the list instead of on top of rows on every sheet.
 // 20261221 CL/MMR SST-1030 A date or range typed in a date column's picker (01012026:17112026, 01-01-2026:17-11-2026) + «Søg» searches what the field says, as Enter does; it searched only the first day (javascript/dateRangeTyped.js).
 //                 An emptied field + «Søg» removes the filter.
+// 20261223 CL/MMR SST-1030 Review: today's date typed + «Søg» searches today instead of removing the filter; text that is not a date, or a range ending before it starts, is submitted as typed, as Enter does.
 @session_start();
 $s_id = session_id();
 
@@ -2297,12 +2298,19 @@ document.addEventListener('DOMContentLoaded', function() {
             
             // When user clicks "Søg" (Apply) button
             $(input).on('apply.daterangepicker', function(ev, picker) {
-                // SST-1030: a field emptied by typing removes the filter, as Enter does
-                if (typedRange.typedEmpty()) {
+                // SST-1030: typed last, so search what the field says, even if the saved dates were put back in the picker meanwhile
+                var typedSearch = typedRange.applyTyped();
+                if (typedSearch === 'clear') {
+                    // An emptied field removes the filter, as Enter does
                     picker.chosenLabel = 'Clear';
+                } else if (typedSearch === 'raw') {
+                    // Not a date the picker can hold: submit the text as typed, as Enter does; the saved preference is kept
+                    var typedForm = $(input).closest('form');
+                    if (typedForm.length > 0) {
+                        typedForm.submit();
+                    }
+                    return;
                 }
-                // SST-1030: typed last, so search the typed dates, even if the saved ones were put back in the picker meanwhile
-                typedRange.applyTyped();
 
                 // Handle Clear action - clear input and delete saved preference
                 if (picker.chosenLabel === 'Clear') {

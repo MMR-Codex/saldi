@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-21 ---
+// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -160,6 +160,7 @@
 // 20261221 CL/MMR SST-1209 A new status that cannot be saved because one status has two names on the company's status rows gives a message (debtor.card.status_conflict).
 // 20261221 CL/MMR SST-1030 A date or range typed in Fakturaoversigt's date picker (01012026:17112026) + «Søg» searches the whole range instead of the first day only (javascript/dateRangeTyped.js).
 //                 An emptied field + «Søg» removes the filter.
+// 20261223 CL/MMR SST-1030 Review: today's date typed + «Søg» searches today instead of removing the filter; text that is not a date, or a range ending before it starts, is submitted as typed, as Enter does.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -3462,12 +3463,19 @@ document.addEventListener('DOMContentLoaded', function() {
         
         // When user clicks "Søg" (Apply) button
         $(dateInput).on('apply.daterangepicker', function(ev, picker) {
-            // SST-1030: a field emptied by typing removes the filter, as Enter does
-            if (typedRange.typedEmpty()) {
+            // SST-1030: typed last, so search what the field says, even if the saved dates were put back in the picker meanwhile
+            var typedSearch = typedRange.applyTyped();
+            if (typedSearch === 'clear') {
+                // An emptied field removes the filter, as Enter does
                 picker.chosenLabel = 'Clear';
+            } else if (typedSearch === 'raw') {
+                // Not a date the picker can hold: submit the text as typed, as Enter does; the saved preference is kept
+                var typedForm = $(dateInput).closest('form');
+                if (typedForm.length > 0) {
+                    typedForm.submit();
+                }
+                return;
             }
-            // SST-1030: typed last, so search the typed dates, even if the saved ones were put back in the picker meanwhile
-            typedRange.applyTyped();
 
             if (picker.chosenLabel === 'Clear') {
                 $(this).val('');
