@@ -396,7 +396,7 @@ function create_datagrid($id, $grid_data) {
   
     // Check if search has actually changed (not just submitted)
     // Decode stored search for proper comparison
-    $stored_search_array = grid_search_from_json(if_isset($r, '{}', 'search_setup'), $dbEncoding);
+    $stored_search_array = grid_search_from_json(ifset($r, 'search_setup', '{}'), $dbEncoding);
     if (!is_array($stored_search_array)) {
         $stored_search_array = array();
     }
