@@ -19,6 +19,8 @@ use PHPUnit\Framework\TestCase;
  * History:
  * 20261211 CL/MMR Created (SST-1088, review on PR #1275).
  * 20261211 CL/MMR Codex round 14: pg_query() without @, so a failing query shows its warning as well as the exception.
+ * 20261223 CL/MMR Review (PR #1275): PostgreSQL gives up on a held lock ('busy'); 'failed' when CREATE INDEX left no index;
+ *                 the betweenUpdates.php check accepts CRLF line endings.
  */
 #[RunTestsInSeparateProcesses]
 final class CostPriceHistoryIndexTest extends TestCase
@@ -51,7 +53,13 @@ final class CostPriceHistoryIndexTest extends TestCase
 				}
 				return $r;
 			}
-			function db_modify($q, $where = "", $global = false) { return db_select($q, $where); }
+			function db_modify($q, $where = "", $global = false) {
+				if (!empty($GLOBALS["__cphi_fail_create"]) && strpos($q, "CREATE INDEX") === 0) {
+					// As db_modify() does for a failed write from an includes/opdat* file: logged, and it returns normally.
+					return "0\tquery accepted";
+				}
+				return db_select($q, $where);
+			}
 			function db_fetch_array($r) { return pg_fetch_array($r); }
 			function db_escape_string($s) { return pg_escape_string($GLOBALS["__cphi_conn"], (string) $s); }
 		');
@@ -140,8 +148,42 @@ final class CostPriceHistoryIndexTest extends TestCase
 
 	public function test_betweenUpdates_calls_the_migration(): void
 	{
-		$source = (string) file_get_contents(self::ROOT . '/includes/betweenUpdates.php');
+		$source = str_replace("\r\n", "\n", (string) file_get_contents(self::ROOT . '/includes/betweenUpdates.php'));
 		self::assertStringContainsString("require_once __DIR__ . '/opdat_func/costPriceHistoryIndex.php';\naddCostPriceHistoryIndex(\$db_type);", $source);
+	}
+
+	public function test_postgresql_leaves_it_to_the_next_login_when_another_login_holds_the_lock(): void
+	{
+		self::boot();
+		self::exec(self::TABLE);
+		$other = TestDatabase::connect(TestDatabase::sqlFixture(static::class)->name());
+		try {
+			self::assertSame('t', pg_fetch_result(pg_query($other, "SELECT pg_try_advisory_lock(hashtext('saldi_kostpriser_idx'))"), 0, 0));
+			$started = microtime(true);
+			self::assertSame('busy', addCostPriceHistoryIndex('postgresql', 1), 'it does not wait for ever');
+			$waited = microtime(true) - $started;
+			self::assertGreaterThanOrEqual(0.9, $waited, 'it waited for the lock');
+			self::assertLessThan(10, $waited);
+			self::assertSame(['kostpriser_pkey'], array_keys(self::indexes()), 'nothing is created without the lock');
+			pg_query($other, "SELECT pg_advisory_unlock(hashtext('saldi_kostpriser_idx'))");
+		} finally {
+			pg_close($other);
+		}
+		self::assertSame('added', addCostPriceHistoryIndex('postgresql', 1), 'the next login makes it');
+		self::assertTrue(self::lockIsFree());
+	}
+
+	public function test_postgresql_reports_failed_when_create_index_leaves_no_index(): void
+	{
+		self::boot();
+		self::exec(self::TABLE);
+		$GLOBALS['__cphi_fail_create'] = true;
+		self::assertSame('failed', addCostPriceHistoryIndex('postgresql'), 'not added when the index is not there');
+		self::assertSame(['kostpriser_pkey'], array_keys(self::indexes()));
+		self::assertTrue(self::lockIsFree(), 'the lock is released after a failed CREATE INDEX');
+
+		$GLOBALS['__cphi_fail_create'] = false;
+		self::assertSame('added', addCostPriceHistoryIndex('postgresql'), 'the next login tries again');
 	}
 
 	public function test_mysql_creates_the_index_under_the_lock_or_waits_for_the_next_login(): void
@@ -162,7 +204,7 @@ final class CostPriceHistoryIndexTest extends TestCase
 			}
 			function db_modify($q, $where = "", $global = false) {
 				$GLOBALS["__cphi_log"][] = $q;
-				$GLOBALS["__cphi_index"] = true;
+				$GLOBALS["__cphi_index"] = empty($GLOBALS["__cphi_fail_create"]);
 				return "0\t";
 			}
 			function db_fetch_array($rows) {
@@ -191,11 +233,19 @@ final class CostPriceHistoryIndexTest extends TestCase
 		self::assertStringContainsString('GET_LOCK(', $log[1]);
 		self::assertStringContainsString('information_schema.statistics', $log[2], 'looked up again under the lock');
 		self::assertSame('CREATE INDEX kostpriser_vare_id_transdate_idx ON kostpriser (vare_id, transdate)', $log[3], 'MySQL 8 has no IF NOT EXISTS here');
-		self::assertStringContainsString('RELEASE_LOCK(', $log[4]);
-		self::assertCount(5, $log);
+		self::assertStringContainsString('information_schema.statistics', $log[4], 'and again after CREATE INDEX');
+		self::assertStringContainsString('RELEASE_LOCK(', $log[5]);
+		self::assertCount(6, $log);
 
 		$GLOBALS['__cphi_log'] = [];
 		self::assertSame('present', addCostPriceHistoryIndex('mysqli'), 'the next login adds nothing');
 		self::assertCount(1, $GLOBALS['__cphi_log'], 'and takes no lock');
+
+		// db_modify() logged a failed CREATE INDEX and returned normally: not 'added', the lock is released.
+		$GLOBALS['__cphi_index'] = false;
+		$GLOBALS['__cphi_fail_create'] = true;
+		$GLOBALS['__cphi_log'] = [];
+		self::assertSame('failed', addCostPriceHistoryIndex('mysqli'));
+		self::assertStringContainsString('RELEASE_LOCK(', end($GLOBALS['__cphi_log']));
 	}
 }

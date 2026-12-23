@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/opdat_func/costPriceHistoryIndex.php --- ver 5.1.1 --- 2026-12-11 ---
+// --- includes/opdat_func/costPriceHistoryIndex.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -23,6 +23,7 @@
 // Copyright (c) 2026 Danosoft ApS
 // ----------------------------------------------------------------------
 // 20261211 CL/MMR SST-1088 Review (PR #1275): kostpriser_vare_id_transdate_idx added once, called from betweenUpdates.php.
+// 20261223 CL/MMR SST-1088 Review (PR #1275): PostgreSQL waits at most 30 s for the lock, as MySQL does ('busy'), and 'added' only when the index is there afterwards ('failed' otherwise).
 
 require_once __DIR__ . '/databaseDialect.php';
 
@@ -34,13 +35,17 @@ if (!function_exists('addCostPriceHistoryIndex')) {
 	 * includes/opretfunc.php only creates it for companies made after this change.
 	 *
 	 * Runs at every login until the index is there (one lookup when it is). Two first logins at once: one creates
-	 * it under a per-database lock, the other finds it once it holds the lock.
+	 * it under a per-database lock, the other finds it once it holds the lock. A login waits at most $waitSeconds for
+	 * the lock, so it never hangs behind a CREATE INDEX that itself waits on an open transaction.
 	 *
 	 * @param string $dbType $db_type from includes/connect.php ('postgresql', 'mysql' or 'mysqli').
-	 * @return string 'present', 'added' or 'busy' (the MySQL lock was not granted; the next login tries again).
+	 * @param int $waitSeconds How long to wait for the lock (tests use less).
+	 * @return string 'present', 'added', 'busy' (the lock was not granted in time) or 'failed' (CREATE INDEX ran, but
+	 *                the index is not there; db_modify() logged the error). After 'busy' or 'failed' the next login tries again.
 	 */
-	function addCostPriceHistoryIndex($dbType) {
+	function addCostPriceHistoryIndex($dbType, $waitSeconds = 30) {
 		$dbType = (string) $dbType;
+		$waitSeconds = max(0, (int) $waitSeconds);
 		$index = 'kostpriser_vare_id_transdate_idx';
 		$present = function () use ($dbType, $index) {
 			return (bool) db_fetch_array(db_select(opdat_index_query($dbType, 'kostpriser', $index), __FILE__ . " linje " . __LINE__));
@@ -51,14 +56,26 @@ if (!function_exists('addCostPriceHistoryIndex')) {
 		if (opdat_is_mysql($dbType)) {
 			// GET_LOCK is server-wide, so the name carries the database.
 			$lockName = "CONCAT('saldi:kostpriser_idx:', MD5(DATABASE()))";
-			$locked = db_fetch_array(db_select("SELECT GET_LOCK($lockName, 30) AS acquired", __FILE__ . " linje " . __LINE__));
+			$locked = db_fetch_array(db_select("SELECT GET_LOCK($lockName, $waitSeconds) AS acquired", __FILE__ . " linje " . __LINE__));
 			if ((int) ifset($locked, 'acquired', 0) !== 1) {
 				return 'busy';
 			}
 			$unlock = "SELECT RELEASE_LOCK($lockName)";
 		} else {
 			// Advisory locks are per database. Two logins creating the same index at once would collide in the catalog.
-			db_select("SELECT pg_advisory_lock(hashtext('saldi_kostpriser_idx'))", __FILE__ . " linje " . __LINE__);
+			// pg_advisory_lock() has no timeout, so the lock is tried until the deadline, as GET_LOCK() waits above.
+			$deadline = microtime(true) + $waitSeconds;
+			while (true) {
+				$locked = db_fetch_array(db_select("SELECT pg_try_advisory_lock(hashtext('saldi_kostpriser_idx')) AS acquired", __FILE__ . " linje " . __LINE__));
+				$acquired = ifset($locked, 'acquired', 'f');
+				if ($acquired === true || $acquired === 't') {
+					break;
+				}
+				if (microtime(true) >= $deadline) {
+					return 'busy';
+				}
+				usleep(200000);
+			}
 			$unlock = "SELECT pg_advisory_unlock(hashtext('saldi_kostpriser_idx'))";
 		}
 		try {
@@ -67,8 +84,9 @@ if (!function_exists('addCostPriceHistoryIndex')) {
 				return 'present';
 			}
 			// MySQL has no CREATE INDEX IF NOT EXISTS; the lock and the lookup above stand in for it.
+			// db_modify() logs a failed write from an includes/opdat* file and returns normally, so the index is looked up again.
 			db_modify("CREATE INDEX $index ON kostpriser (vare_id, transdate)", __FILE__ . " linje " . __LINE__);
-			return 'added';
+			return $present() ? 'added' : 'failed';
 		} finally {
 			db_select($unlock, __FILE__ . " linje " . __LINE__);
 		}
