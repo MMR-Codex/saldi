@@ -23,7 +23,7 @@
 // 20261203 CL/MMR SST-1052 ncftpCanRun() and ncftpRun() write one line to the PHP error log when ncftp is not started (a refused value, or proc_open() not available), without the values.
 // 20261224 CL/MMR SST-1099 ncftp goes on after a cd that fails and still exits with 0, so a file could land in, and be checked in, the wrong folder.
 //                 ncftpPutVerified() now sends the folder path in the put and the get instead of cd lines (ncftpFolderCommands()), so a folder that cannot be opened makes the upload fail.
-//                 New ncftpGetFile() fetches a file the same way and never leaves an older download in its place.
+//                 New ncftpGetFile() fetches a file the same way into a fresh folder; neither an older nor a broken download counts as the file.
 
 if (!function_exists('ftpValueIsSafe')) {
 	/**
@@ -201,8 +201,9 @@ if (!function_exists('ncftpGetFile')) {
 	/**
 	 * Fetches $remoteName from the folder that $dirCommands lead to (e.g. ['cd bilag', 'cd kladde_7']) into
 	 * $workDir/$remoteName. The folder is part of the get (ncftpFolderCommands()), so a folder that cannot be opened
-	 * fetches nothing, and a file left at $workDir/$remoteName by an earlier request is removed first, so it cannot be
-	 * taken for this one (SST-1099).
+	 * fetches nothing (SST-1099). A file left at $workDir/$remoteName by an earlier request is removed first, and when
+	 * it cannot be removed nothing is fetched. The file is fetched into a fresh folder and only moved into place when
+	 * ncftp exited with 0 and the file is there, so neither an older nor a broken download can count as this one.
 	 *
 	 * @param string   $host
 	 * @param string   $user
@@ -211,7 +212,7 @@ if (!function_exists('ncftpGetFile')) {
 	 * @param string   $workDir     local folder the file is fetched into
 	 * @param string   $remoteName  file name on the server, without a folder
 	 * @param string   $logFile     ncftp log, relative to $workDir or absolute
-	 * @return bool True when the file is at $workDir/$remoteName afterwards.
+	 * @return bool True when this call placed the fetched file at $workDir/$remoteName.
 	 */
 	function ncftpGetFile($host, $user, $pass, $dirCommands, $workDir, $remoteName, $logFile) {
 		if (!ncftpCanRun($host, $user, $pass, $dirCommands)) {
@@ -227,12 +228,32 @@ if (!function_exists('ncftpGetFile')) {
 		if (!ncftpCanRun($host, $user, $pass, $commands)) {
 			return false;
 		}
-		$target = rtrim($workDir, '/') . '/' . $remoteName;
-		if (is_file($target)) {
-			unlink($target);
+		$base = realpath($workDir);
+		$target = "$base/$remoteName";
+		// The fresh folder and the move need a writable folder; an older file there must go before anything is fetched.
+		if ($base === false || !is_writable($base) || (is_dir($target) && !is_link($target))) {
+			return false;
 		}
-		ncftpRun($host, $user, $pass, $commands, $workDir, $logFile);
-		return is_file($target);
+		if ((file_exists($target) || is_link($target)) && !unlink($target)) {
+			return false;
+		}
+		if (substr($logFile, 0, 1) !== '/') {
+			$logFile = "$base/$logFile";
+		}
+		$stage = $base . '/ftpget_' . bin2hex(random_bytes(8));
+		$ok = mkdir($stage, 0700)
+			&& ncftpRun($host, $user, $pass, $commands, $stage, $logFile)
+			&& is_file("$stage/$remoteName")
+			&& rename("$stage/$remoteName", $target);
+		if (is_dir($stage)) {
+			foreach (scandir($stage) as $entry) {
+				if ($entry !== '.' && $entry !== '..' && is_file("$stage/$entry")) {
+					unlink("$stage/$entry");
+				}
+			}
+			rmdir($stage);
+		}
+		return $ok;
 	}
 }
 

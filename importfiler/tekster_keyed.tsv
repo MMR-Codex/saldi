@@ -7,6 +7,7 @@ account.delete_has_entries	Kontoen har åbne poster eller ordrer og kan ikke sle
 account.lookup.no_letter_or_digit	Skriv et bogstav eller et tal for at søge.	Type a letter or a digit to search.	Skriv en bokstav eller et tall for å søke.
 account.lookup.prefix_hint	Søger kun på begyndelsen af kontonr. og navn. Skriv mindst %s tegn for at søge i hele navnet.	Searching only the start of the account no. and name. Type at least %s characters to search the whole name.	Søker bare på begynnelsen av kontonr. og navn. Skriv minst %s tegn for å søke i hele navnet.
 account.lookup.too_short	Skriv mindst %s tegn for at søge.	Type at least %s characters to search.	Skriv minst %s tegn for å søke.
+attachment.ftp_fetch_failed	Bilaget kunne ikke hentes fra FTP-serveren. Tjek, at mappen findes, og at FTP-brugeren har adgang til den.	The voucher could not be fetched from the FTP server. Check that the folder exists and that the FTP user has access to it.	Bilaget kunne ikke hentes fra FTP-serveren. Sjekk at mappen finnes, og at FTP-brukeren har tilgang til den.
 audit.data.bulk	Mange ændringer på én gang	Many changes at once	Mange endringer på én gang
 audit.data.created	Oprettet	Created	Opprettet
 audit.data.credited	Krediteret	Credited	Kreditert

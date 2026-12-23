@@ -396,6 +396,58 @@ final class ncftpFunc extends TestCase
         $this->assertSame('old download', file_get_contents($this->work . '/bilag_26'), 'nothing removed when nothing is fetched');
     }
 
+    /**
+     * @return array<string, array{0: string}>
+     */
+    public static function failingGets(): array
+    {
+        return array('get exits 5' => array('get-fails'), 'get writes part and exits 7' => array('get-partial'));
+    }
+
+    /**
+     * A get that ncftp reports as failed counts as nothing fetched, even when it left part of the file (round 1).
+     *
+     * @dataProvider failingGets
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('failingGets')]
+    public function testGetFileRejectsAFailedGet(string $mode): void
+    {
+        $this->useServerStub($mode);
+        mkdir($this->root . '/bin/server/bilag/kladde_7', 0777, true);
+        file_put_contents($this->root . '/bin/server/bilag/kladde_7/bilag_26', 'the whole file');
+        file_put_contents($this->work . '/bilag_26', 'old download');
+        $this->assertFalse(ncftpGetFile('h', 'u', 'p', array('cd bilag', 'cd kladde_7'), $this->work, 'bilag_26', 'ftplog.txt'));
+        $this->assertFileDoesNotExist($this->work . '/bilag_26');
+        $this->assertSame(array('ftplog.txt'), array_values(array_diff(scandir($this->work), array('.', '..'))), 'no work folder or part left');
+    }
+
+    /**
+     * An older download that cannot be removed stops the fetch, so it cannot be taken for this one (round 1).
+     */
+    public function testGetFileStopsWhenTheOlderFileCannotBeRemoved(): void
+    {
+        $this->useServerStub();
+        mkdir($this->root . '/bin/server/bilag/kladde_7', 0777, true);
+        file_put_contents($this->root . '/bin/server/bilag/kladde_7/bilag_26', 'new');
+        // A folder in the file's place cannot be removed by unlink.
+        mkdir($this->work . '/bilag_26');
+        $this->assertFalse(ncftpGetFile('h', 'u', 'p', array('cd bilag', 'cd kladde_7'), $this->work, 'bilag_26', 'ftplog.txt'));
+        $this->assertDirectoryExists($this->work . '/bilag_26');
+        $this->assertFileDoesNotExist($this->root . '/bin/stdin_all', 'nothing fetched');
+        rmdir($this->work . '/bilag_26');
+
+        // A folder that may not be written in (not testable as root, who may write anyway).
+        file_put_contents($this->work . '/bilag_26', 'old download');
+        chmod($this->work, 0555);
+        clearstatcache();
+        if (!is_writable($this->work)) {
+            $this->assertFalse(ncftpGetFile('h', 'u', 'p', array('cd bilag', 'cd kladde_7'), $this->work, 'bilag_26', 'ftplog.txt'));
+            $this->assertSame('old download', file_get_contents($this->work . '/bilag_26'));
+            $this->assertFileDoesNotExist($this->root . '/bin/stdin_all', 'nothing fetched');
+        }
+        chmod($this->work, 0777);
+    }
+
     public function testFolderCommands(): void
     {
         $this->assertSame(array(array('mkdir bilag', 'mkdir bilag/kladde_7'), 'bilag/kladde_7'), ncftpFolderCommands(array('mkdir bilag', 'cd bilag', 'mkdir kladde_7', 'cd kladde_7')));

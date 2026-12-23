@@ -38,7 +38,7 @@
 // 20261104 CL/ASR An attachment folder that cannot be made shows the error box (includes/errorReport.php) instead of the text with the phone number; it comes again on the page the refresh leads to.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261130 CL/MMR SST-1052 vis_bilag: a voucher on external FTP is fetched with ncftpRun() (no shell), the file is copied in PHP.
-// 20261224 CL/MMR SST-1099 vis_bilag: the voucher on external FTP is fetched with ncftpGetFile(), so a folder that cannot be opened shows no file instead of one from the login folder or an earlier download.
+// 20261224 CL/MMR SST-1099 vis_bilag: the voucher on external FTP is fetched with ncftpGetFile(); when it cannot be fetched (e.g. a folder that cannot be opened) the page says so instead of showing a file from the login folder or an earlier download.
 @session_start();
 $s_id=session_id();
 $css="../css/standard.css";
@@ -390,6 +390,7 @@ function vis_bilag($kilde_id,$kilde,$bilag_id,$fokus,$filnavn,$nfs_mappe){
 	global $db;
 	global $bruger_id;
 	global $exec_path;
+	global $sprog_id;
 
 	$readOnly=0;
 	
@@ -412,7 +413,7 @@ function vis_bilag($kilde_id,$kilde,$bilag_id,$fokus,$filnavn,$nfs_mappe){
 		$google_docs=$r['box7'];
 		$fra="../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe."/".$bilagfilnavn;
 		$til="../temp/".$db."/".$filnavn;
-			system ("cp '$fra' '$til'\n");
+		system ("cp '$fra' '$til'\n");
 	} else {
 		$box1=$r['box1'];
 		$box2=$r['box2'];
@@ -427,9 +428,12 @@ function vis_bilag($kilde_id,$kilde,$bilag_id,$fokus,$filnavn,$nfs_mappe){
 			$bilagfilnavn="doc_".$bilag_id;
 		}
 		require_once(__DIR__ . '/ncftpFunc.php');
-		// The folder is part of the get, so a folder that cannot be opened shows no file instead of one from another folder.
-		if (ncftpGetFile($box1, $box2, $box3, array("cd $mappe", "cd $undermappe"), "../temp/$db", $bilagfilnavn, "ftplog.txt")) {
-			copy("../temp/$db/$bilagfilnavn", "../temp/$db/$filnavn");
+		// The folder is part of the get, so a folder that cannot be opened fetches nothing. Then the page says so and
+		// shows no file, so an earlier copy with the same name is not offered as this voucher.
+		if (!ncftpGetFile($box1, $box2, $box3, array("cd $mappe", "cd $undermappe"), "../temp/$db", $bilagfilnavn, "ftplog.txt")
+			|| !copy("../temp/$db/$bilagfilnavn", "../temp/$db/$filnavn")) {
+			print "<tr><td width=100% align=\"center\" valign=\"middle\">" . findtekst('attachment.ftp_fetch_failed|Bilaget kunne ikke hentes fra FTP-serveren. Tjek, at mappen findes, og at FTP-brugeren har adgang til den.', $sprog_id) . "</td></tr>\n";
+			return;
 		}
 	}
 	print "<tr><td width=100% height=100% align=\"center\" valign=\"middle\"><iframe frameborder=\"no\" width=\"100%\" height=\"100%\" scrolling=\"auto\" src=\"vis_bilag.php?filnavn=$filnavn&db=$db&bilag_id=$bilag_id&kilde_id=$kilde_id&kilde=$kilde\"></iframe></td></tr>\n";
