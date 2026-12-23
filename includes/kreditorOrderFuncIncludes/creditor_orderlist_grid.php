@@ -13,6 +13,7 @@
 // 20261126 CDX/NTR Pass LATIN9 text through the shared encoding-aware grid text preparation.
 // 20261218 CL/MJ SST-1166 The print rules come from grid/printStyle.php, so a printed list has all the rows of the page shown.
 // 20261218 CL/MMR SST-1190 A column with searchZero (Kontonr) is also searched for «0» in the row and count queries; other columns are unchanged.
+// 20261223 CL/MMR SST-1190 review: the count query removes a LIMIT from the query template only, so a search for the text «LIMIT 1» counts the same rows as it shows.
 
 include_once(__DIR__ . '/../grid/text.php');
 include_once(__DIR__ . '/../grid/printStyle.php');
@@ -1117,8 +1118,9 @@ function build_query($id, $grid_data, $columns, $filters, $searchTerms = [], $so
  * @return string The final count query to return the total number of rows.
  */
 function build_count_query($grid_data, $columns, $filters, $searchTerms = [], $sort) {
-    // Start with the original query and modify it for counting rows
-    $query = $grid_data['query'];
+    // Start with the original query and modify it for counting rows. A LIMIT is removed from the template
+    // before the search terms go in, so a searched text such as «LIMIT 1» is left as typed.
+    $query = preg_replace('/LIMIT \d+/', '', $grid_data['query']);
 
     $filterstring = "";
     $i=0;
@@ -1175,9 +1177,6 @@ function build_count_query($grid_data, $columns, $filters, $searchTerms = [], $s
 
     // Replace sort placeholder with an empty string (count query doesn't need sorting)
     $query = str_replace("{{SORT}}", $sort, $query);
-
-    // Remove the LIMIT clause to count all rows
-    $query = preg_replace('/LIMIT \d+/', '', $query);  // Remove LIMIT
 
     // Add a COUNT wrapper to the query to count the number of rows in the subquery
     $query = "SELECT COUNT(*) as total_items FROM ($query) as subquery";

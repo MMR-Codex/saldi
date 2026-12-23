@@ -1,5 +1,5 @@
 <?php
-// ----------kreditor/kreditorkort.php---ver 5.1.1 --- 2026-11-13 ------
+// ----------kreditor/kreditorkort.php---ver 5.1.1 --- 2026-12-23 ------
 // 	LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -59,6 +59,7 @@
 //                The form carries the version of the row its fields are drawn from, and the save compares it and writes in one transaction that locks the account first.
 //                The version comes straight after the account's id, before the contact persons, so a post that PHP cuts at max_input_vars still has it; a Gem without one is refused.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261223 CL/MMR SST-1190 review: the Fakturaliste links search the supplier orders for the stored account number, URL-encoded and not trimmed, so a padded account finds its own orders.
 
 @session_start();
 $s_id = session_id();
@@ -343,6 +344,8 @@ if ($id > 0) {
 	$r = db_fetch_array($q);
 	$accountCard = $r ?: array(); // the row the fields are drawn from, for the form's version (account_card_version_field())
 	$kontonr = trim($r['kontonr']);
+	// SST-1190: the Kontonr search of the order list is exact, so its links pass the stored value as it is.
+	$kontonrSearch = urlencode((string) $r['kontonr']);
 	$firmanavn = htmlentities(trim($r['firmanavn']), ENT_COMPAT, $charset);
 	$addr1 = htmlentities(trim($r['addr1']), ENT_COMPAT, $charset);
 	$addr2 = htmlentities(trim($r['addr2']), ENT_COMPAT, $charset);
@@ -602,7 +605,7 @@ if ($menu == 'T') {
 	print "<a href='rapport.php?rapportart=kontokort&layout=grid&konto_fra=$kontonr&konto_til=$kontonr&returside=../kreditor/kreditorkort.php?id=$id' title='$tekst'><button type='button' class='cred-footer-btn' style='$buttonStyle'>" . findtekst(133, $sprog_id) . "</button></a>";
 	if (substr($rettigheder, 5, 1) == '1') {
 		$tekst = findtekst(129, $sprog_id);
-		print "<a href='ordreliste.php?konto_id=$id&search[kredorliste_faktura][kontonr]=$kontonr&valg=faktura&returside=../kreditor/kreditorkort.php?id=$id' title='$tekst'><button type='button' class='cred-footer-btn' style='$buttonStyle'>" . findtekst(134, $sprog_id) . "</button></a>";
+		print "<a href='ordreliste.php?konto_id=$id&search[kredorliste_faktura][kontonr]=$kontonrSearch&valg=faktura&returside=../kreditor/kreditorkort.php?id=$id' title='$tekst'><button type='button' class='cred-footer-btn' style='$buttonStyle'>" . findtekst(134, $sprog_id) . "</button></a>";
 	}
 	print "</div>";
 	print "</td></tr>";
@@ -615,8 +618,8 @@ if ($menu == 'T') {
 	else print "<td width=\"10%\" $top_bund  title=\"$tekst\"><a href=rapport.php?rapportart=kontokort&layout=grid&konto_fra=$kontonr&konto_til=$kontonr&returside=../kreditor/kreditorkort.php?id=$id>" . findtekst(133, $sprog_id) . "</td>\n";
 	if (substr($rettigheder, 5, 1) == '1') {
 		$tekst = findtekst(129, $sprog_id);
-	if ($popup) print "<td width=\"10%\" $top_bund onClick=\"javascript:d_ordrer=window.open('ordreliste.php?konto_id=$id&search[kredorliste_faktura][kontonr]=$kontonr&valg=faktura','d_ordrer','" . $jsvars . "');d_ordrer.focus();\" onMouseOver=\"this.style.cursor = 'pointer'\" title=\"$tekst\">" . findtekst(134, $sprog_id) . "</td>\n";
-		else print "<td width=\"10%\" $top_bund  title=\"$tekst\"><a href=ordreliste.php?konto_id=$id&search[kredorliste_faktura][kontonr]=$kontonr&valg=faktura&returside=../kreditor/kreditorkort.php?id=$id>" . findtekst(134, $sprog_id) . "</td>\n";
+	if ($popup) print "<td width=\"10%\" $top_bund onClick=\"javascript:d_ordrer=window.open('ordreliste.php?konto_id=$id&search[kredorliste_faktura][kontonr]=$kontonrSearch&valg=faktura','d_ordrer','" . $jsvars . "');d_ordrer.focus();\" onMouseOver=\"this.style.cursor = 'pointer'\" title=\"$tekst\">" . findtekst(134, $sprog_id) . "</td>\n";
+		else print "<td width=\"10%\" $top_bund  title=\"$tekst\"><a href=ordreliste.php?konto_id=$id&search[kredorliste_faktura][kontonr]=$kontonrSearch&valg=faktura&returside=../kreditor/kreditorkort.php?id=$id>" . findtekst(134, $sprog_id) . "</td>\n";
 	} else print "<td width=\"10%\" $stor_knap_bg><span style=\"color:#999;\">" . findtekst(134, $sprog_id) . "</span></td>\n";
 	print "<td width=\"40%\" $top_bund>&nbsp;</td>";
 }

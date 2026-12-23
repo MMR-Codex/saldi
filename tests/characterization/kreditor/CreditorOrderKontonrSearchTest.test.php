@@ -3,6 +3,8 @@
 //                 Ranges with account numbers above float precision and of 30 digits keep their bounds (Codex r1).
 //                 Ranges round decimal and exponent accounts like the old search, and 0 is searched through the grid's real row and count queries (Codex r2).
 //                 Exponents with leading zeros and a tiny 1e-10000 compare like PostgreSQL's numeric (Codex r3).
+// 20261223 CL/MMR SST-1190 review: an exact search keeps its spaces, an empty range bound is 0, «LIMIT 1» gives the same rows and count.
+//                 The creditor card's Fakturaliste links pass the stored account number untrimmed.
 //
 // Before, the fixed column was type number, so the grid searched round(ordrer.kontonr::numeric, 0) and the first such order stopped the whole search.
 // ordrer is built in a private schema on the shared SQL fixture database, with kontonr as text as in a customer database.
@@ -55,6 +57,7 @@ namespace Saldi\Tests\CreditorOrderKontonrSearch {
         private const LIST_PAGE = __DIR__ . '/../../../kreditor/ordreliste.php';
         private const HELPER = __DIR__ . '/../../../includes/kreditorOrderFuncIncludes/creditorOrderKontonrSearch.php';
         private const GRID = __DIR__ . '/../../../includes/kreditorOrderFuncIncludes/creditor_orderlist_grid.php';
+        private const CARD = __DIR__ . '/../../../kreditor/kreditorkort.php';
         private const FIXTURE = 'CreditorOrderKontonrSearchFixture';
 
         private string $schema = '';
@@ -155,6 +158,12 @@ namespace Saldi\Tests\CreditorOrderKontonrSearch {
                 'range from zero (1e-10000 rounds to 0)' => array('0:1', array(18, 25)),
                 'leading zeros are kept for an exact search' => array('02000', array(13)),
                 'range with spaces' => array(' 12000 : 20001 ', array(2, 6)),
+                'exact search keeps the spaces of a padded account (review)' => array(' 1500 ', array(10)),
+                'exact search without the spaces does not find the padded account' => array('1500', array()),
+                'empty lower bound is 0, as before (review)' => array(':2000', array(1, 5, 10, 13, 17, 18, 19, 20, 21, 22, 23, 24, 25)),
+                'empty lower bound with semicolon' => array(';2000', array(1, 5, 10, 13, 17, 18, 19, 20, 21, 22, 23, 24, 25)),
+                'empty upper bound is 0, as before, so nothing from 1000 to 0' => array('1000:', array()),
+                'both bounds empty is 0 to 0' => array(':', array(18, 25)),
                 'no match' => array('99', array()),
                 'range without a match' => array('3:4', array()),
             );
@@ -217,6 +226,31 @@ namespace Saldi\Tests\CreditorOrderKontonrSearch {
             $got = self::gridSearch(array('kontonr' => '99', 'firmanavn' => ''));
             self::assertSame(array(), $got['rows']);
             self::assertSame(0, $got['count']);
+        }
+
+        public function testAPaddedKontonrIsFoundInTheRowAndCountQueries(): void
+        {
+            $got = self::gridSearch(array('kontonr' => ' 1500 ', 'firmanavn' => ''));
+            self::assertSame(array(10), $got['rows']);
+            self::assertSame(1, $got['count']);
+        }
+
+        public function testTheCountQueryKeepsTheTextLimitInASearch(): void
+        {
+            // The count used to remove «LIMIT 1» from the searched text too, so it counted the order with an empty kontonr.
+            $got = self::gridSearch(array('kontonr' => 'LIMIT 1', 'firmanavn' => ''));
+            self::assertSame(array(), $got['rows']);
+            self::assertSame(0, $got['count']);
+            self::assertStringContainsString("ordrer.kontonr = 'LIMIT 1'", $got['sql']);
+        }
+
+        public function testTheCreditorCardLinksPassTheStoredAccountNumber(): void
+        {
+            $card = file_get_contents(self::CARD);
+            self::assertNotFalse($card);
+            self::assertStringContainsString("\$kontonrSearch = urlencode((string) \$r['kontonr']);", $card);
+            self::assertSame(3, substr_count($card, 'search[kredorliste_faktura][kontonr]=$kontonrSearch&'));
+            self::assertStringNotContainsString('search[kredorliste_faktura][kontonr]=$kontonr&', $card, 'a link still passes the trimmed account number');
         }
 
         public function testTheColumnIsShownAsText(): void

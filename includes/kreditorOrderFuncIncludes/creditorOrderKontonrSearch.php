@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/kreditorOrderFuncIncludes/creditorOrderKontonrSearch.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- includes/kreditorOrderFuncIncludes/creditorOrderKontonrSearch.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -26,6 +26,8 @@
 //                 A range compares the numbers digit by digit, so long account numbers are not rounded (Codex r1).
 //                 A range rounds a stored decimal or exponent account to a whole number first, as round(kontonr::numeric, 0) did, and the order codes come from SupplierOrderArt (Codex r2).
 //                 An exponent with leading zeros (1e00003) counts as its value in a range (Codex r3).
+// 20261223 CL/MMR SST-1190 review: an exact search keeps the typed text with its spaces, so a stored ' 1500 ' can be found.
+//                 An empty range bound counts as 0 as before (:2000 finds 0 to 2000).
 
 require_once __DIR__ . '/../constants/SupplierOrderArt.php';
 
@@ -129,20 +131,25 @@ if (!function_exists('creditorOrderKontonrSearch')) {
 	 * The WHERE condition for a search in the Kontonr column of Kreditor > Ordrer (kreditor/ordreliste.php).
 	 *
 	 * ordrer.kontonr is text, and one supplier order with an empty kontonr or letters in it made the old
-	 * `round(ordrer.kontonr::numeric, 0)` search fail for the whole list. A single term is matched exactly
-	 * (as the creditor card's link pre-fills it, so 2000 does not also find 12000 or 20001). A range
-	 * «1000:2000» (or «1000;2000») of two numbers is compared in PHP over the supplier orders' kontonr values,
-	 * each rounded to a whole number as the old search did, so SQL never casts; values that are not numbers
-	 * (empty, letters) are left out of a range.
+	 * `round(ordrer.kontonr::numeric, 0)` search fail for the whole list. A single term is matched exactly,
+	 * spaces included (as the creditor card's link pre-fills it, so 2000 does not also find 12000 or 20001,
+	 * and a stored ' 1500 ' is found by its own text). A range «1000:2000» (or «1000;2000») of two numbers is
+	 * compared in PHP over the supplier orders' kontonr values, each rounded to a whole number as the old
+	 * search did, so SQL never casts; values that are not numbers (empty, letters) are left out of a range.
+	 * An empty bound counts as 0, like the old usdecimal(''): «:2000» is 0 to 2000, «1000:» finds nothing.
 	 *
 	 * @param string $term The search term as the grid passes it (already through addslashes()).
 	 * @return string SQL condition on ordrer.kontonr.
 	 */
 	function creditorOrderKontonrSearch($term) {
-		$term = trim(stripslashes((string) $term));
+		$term = stripslashes((string) $term);
 		$range = explode(':', str_replace(';', ':', $term), 2);
-		$from = (count($range) == 2) ? creditorOrderKontonrNumber($range[0], true) : null;
-		$to = (count($range) == 2) ? creditorOrderKontonrNumber($range[1], true) : null;
+		$from = $to = null;
+		if (count($range) == 2) {
+			// An empty bound is 0, as usdecimal('') made it in the old numeric search.
+			$from = creditorOrderKontonrNumber((trim($range[0]) === '') ? '0' : $range[0], true);
+			$to = creditorOrderKontonrNumber((trim($range[1]) === '') ? '0' : $range[1], true);
+		}
 		if ($from !== null && $to !== null) {
 			$matches = array();
 			$qtxt = "SELECT DISTINCT kontonr FROM ordrer WHERE (art = '" . \SupplierOrderArt::ORDER . "' OR art = '" . \SupplierOrderArt::CREDIT_NOTE . "') AND kontonr IS NOT NULL";
@@ -159,6 +166,7 @@ if (!function_exists('creditorOrderKontonrSearch')) {
 			}
 			return $matches ? "ordrer.kontonr IN ('" . implode("','", $matches) . "')" : "1=0";
 		}
+		// The exact text, not trimmed: a kontonr stored with spaces around it is found by its stored value.
 		return "ordrer.kontonr = '" . db_escape_string($term) . "'";
 	}
 }
