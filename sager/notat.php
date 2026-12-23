@@ -43,6 +43,11 @@
 // 20261218 CL/MMR SST-955 Load jquery.clearable.js in the head of every Dagbog view, because jquery.notat.js calls .clearable() on all of them.
 // 20261223 CL/MMR SST-945 A user whose group has neither the notes right nor the case right is refused, so a Montør no longer opens the Dagbog by its address.
 
+/**
+ * Injected by ../includes/online.php, included below:
+ * @var string|null $sag_rettigheder
+ */
+
 @session_start();
 $s_id = session_id();
 
@@ -60,9 +65,9 @@ $menu_certificering    = NULL;
 $menu_medarbejdermappe = NULL;
 
 $modulnr = 0;
-include("../includes/connect.php");
-include("../includes/online.php");
-include("../includes/std_func.php");
+include(__DIR__ . "/../includes/connect.php");
+include(__DIR__ . "/../includes/online.php");
+include(__DIR__ . "/../includes/std_func.php");
 include_once(__DIR__ . '/sagerIncludes/sagerPageAccess.php');
 # SST-945 Dagbog is the notes right's tab, and the case page links its notes here for the case right.
 sager_require_any_right($sag_rettigheder, [SagerPermission::MANAGE_NOTES, SagerPermission::MANAGE_CASES]);

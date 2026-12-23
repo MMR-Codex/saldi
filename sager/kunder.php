@@ -38,6 +38,11 @@
 // 20261105 CL/MMR SD-807 The CVR lookup's overwrite question and its two buttons follow the user's language.
 // 20261223 CL/MMR SST-945 A user whose group has neither the customers right nor the case right is refused, so a Montør no longer opens the customer list by its address.
 
+/**
+ * Injected by ../includes/online.php, included below:
+ * @var string|null $sag_rettigheder
+ */
+
 	@session_start();	# Skal angives oeverst i filen??!!
 	$s_id = session_id();
 
@@ -57,9 +62,9 @@
 	$pbs                = NULL;
 	$tlf                = NULL;
 	$modulnr            = 0;
-	include("../includes/connect.php");
-	include("../includes/online.php");
-	include("../includes/std_func.php");
+	include(__DIR__ . "/../includes/connect.php");
+	include(__DIR__ . "/../includes/online.php");
+	include(__DIR__ . "/../includes/std_func.php");
 	include_once(__DIR__ . '/sagerIncludes/sagerPageAccess.php');
 	# SST-945 Kunder is the customers right's tab, and the case page opens its customer's card here for the case right.
 	sager_require_any_right($sag_rettigheder, [SagerPermission::MANAGE_CUSTOMERS, SagerPermission::MANAGE_CASES]);

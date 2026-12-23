@@ -1,5 +1,12 @@
 <?php
 // 20261223 CL/MMR SST-945 Only a user with the case right opens the templates, and a template is deleted by a POST with the session's token, not by a link.
+//                 The case id is read once, so a delete posted without one returns to the list without a warning.
+
+/**
+ * Injected by ../includes/online.php, included below:
+ * @var string|null $sag_rettigheder
+ */
+
 @session_start();	# Skal angives oeverst i filen??!!
 	$s_id=session_id();
 
@@ -14,9 +21,9 @@
 	$menu_ansatte=NULL;
 
 	$modulnr=0;
-	include("../includes/connect.php");
-	include("../includes/online.php");
-	include("../includes/std_func.php");
+	include(__DIR__ . "/../includes/connect.php");
+	include(__DIR__ . "/../includes/online.php");
+	include(__DIR__ . "/../includes/std_func.php");
 	include_once(__DIR__ . '/sagerIncludes/sagerPageAccess.php');
 	# SST-945 The templates are reached from the offer, which the case right opens.
 	sager_require_any_right($sag_rettigheder, [SagerPermission::MANAGE_CASES]);
@@ -42,18 +49,29 @@ function selectTemplates() {
 	}
 }
 
-if (isset($_POST['delete'])) {
+/**
+ * Deletes the template a Slet button posted, once the session's token is checked, and returns to the list.
+ *
+ * @param int        $templateId The sagstekster id the button posted.
+ * @param int        $caseId     The case the list was opened from, kept in the address the list returns to.
+ * @param int|string $sprogId    The user's language id.
+ * @return string The message to show under the list when the delete failed; a delete that succeeds ends the request
+ *                with a redirect.
+ */
+function handleTemplateDelete(int $templateId, int $caseId, $sprogId): string {
 	perm_require_post_csrf(false);
-	$result = deleteTemplate((int)$_POST['delete']);
+	$result = deleteTemplate($templateId);
 	if ($result) {
-		header('location:template_list.php?sag_id=' . (int)if_isset($_GET['sag_id']));
+		header('location:template_list.php?sag_id=' . $caseId);
 		exit();
-	} else {
-		$error = '<p>'.findtekst('803|Skabelon', $sprog_id).' '.$result.'</p>';
 	}
+	return '<p>' . findtekst('803|Skabelon', $sprogId) . ' ' . $result . '</p>';
 }
 
-$id=if_isset($_GET['sag_id']);
+$id = (int)ifset($_GET, 'sag_id', 0);
+if (isset($_POST['delete'])) {
+	$error = handleTemplateDelete((int)$_POST['delete'], $id, $sprog_id);
+}
 /*
 echo '<pre>';
 print_r($template);
