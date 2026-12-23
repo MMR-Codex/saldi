@@ -99,9 +99,9 @@
 // 20261203 CL/SZ SST-987 (master merge): SST-865's Update-company-error file for a refused update gets the key replaced too (easyubl_webhook_redact()).
 // 20261207 CL/SZ SST-987 (master merge): the SST-1003/SST-1038 logs (easyUblLogSafe(), easyUblLogAnswer()) also go through easyubl_webhook_redact().
 //                The new non-2xx log of updateCompany() does too, so no log keeps the webhook key.
-// 20261223 CL/MMR SST-1006 A refused company update (a 2xx answer with hasEndpointPeppol false) is kept in settings easyUBL/updateCompanyRefused
-//                 and shown on peppol.php (easyUblRefusalNotice(), text einvoice.company_update_refused). A new log file is only written when
-//                 EasyUBL's answer changes or the last file could not be written, and the notice goes when EasyUBL accepts the update.
+// 20261223 CL/MMR SST-1006 A refused company update (a 2xx answer with hasEndpointPeppol false) is kept in settings easyUBL/updateCompanyRefused and shown on peppol.php (text einvoice.company_update_refused).
+//                 A new log file is only written when EasyUBL's answer changes or the last file could not be written.
+//                 The notice goes when EasyUBL accepts the update.
     @session_start();
     $s_id=session_id();
     include("../includes/connect.php");
