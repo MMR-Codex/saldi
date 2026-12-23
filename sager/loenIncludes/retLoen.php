@@ -57,6 +57,7 @@
 //                The real slip, not its rejected copy, is linked, so it is not counted again on the next akkordafregning.
 // 20261221 CL/SZ SST-970 The Sum row adds up the piecework share of each employee row, so its «Akkord» cell is no longer empty; both totals start at 0.
 // 20261222 CL/SZ SST-971 An akkordafregning no longer prints its SQL, slip ids and dates at the top of the page for the user «saldi» (debug lines removed).
+// 20261221 CL/SZ SST-975 A saved slip opened from the list reads its task number (opg_nr), so Overfør is shown without pressing Gem first.
 
 function ret_loen() {
 	global $brugernavn;
@@ -676,6 +677,7 @@ function ret_loen() {
 		$hvem         = $r['hvem'];
 		$sag_id       = (int)$r['sag_id'];
 		$opg_id       = (int)$r['opg_id'];
+		$opg_nr       = (int)$r['opg_nr']; # 20261221 SST-975 the Overfør button asks for it
 		$sag_ref      = $r['sag_ref'];
 		$loendate     = $r['loendate'];
 		$oprettet     = $r['oprettet'];
