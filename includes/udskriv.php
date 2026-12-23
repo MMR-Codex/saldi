@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/udskriv.php --- ver 5.1.1 --- 2026-12-01---
+// --- includes/udskriv.php --- ver 5.1.1 --- 2026-12-10---
 // LICENS
 //
 // This program is free software. You can redistribute it and / or
@@ -57,12 +57,15 @@
 // 20261104 CL/ASR A PDF print that cannot be made shows the error box (includes/errorReport.php) with a report to Saldi instead of "Kontakt support"; Tilbage stays below it.
 // 20261105 CL/MMR SD-807 The PDF error texts and the print choice screen (Luk, Udskriftsvalg) are shown in the user's language.
 //                 The print-batch error is escaped in the page charset.
+// 20261109 CL/SZ MB-137 historik() escapes the order's contact and reference before looking them up in ansatte.
 // 20261112 CL/MMR SST-1015 Removed the DIAG error_log line written on every print.
 // 20261113 CDX/NTR Keep error reporting and translate the PDF fallback in the page charset.
 // 20261120 CDX/NTR Prepare non-A4 backgrounds as real PDFs and rebuild invalid cached copies.
 // 20261120 CDX/NTR Extract background preparation into a directly testable helper.
 // 20261127 CDX/NTR Return single POS delivery-note PDFs to the same checkout sale in both menu layouts.
+// 20261130 CL/MMR SST-1052 historik(): the document is uploaded and checked with ncftpRun() (no shell); files are moved in PHP and ps2pdf gets a quoted file name.
 // 20261201 CDX/NTR Use the checkout's explicit return URL for delivery notes.
+// 20261210 CL/SZ MB-137 historik() escapes the order's contact and reference without encoding conversion (db_escape_string(..., false)), so a LATIN9 database keeps their bytes (CodeRabbit).
 
 @session_start();
 $s_id=session_id();
@@ -507,8 +510,8 @@ global $exec_path;
 	$r=db_fetch_array(db_select("select * from ordrer where id='$id'",__FILE__ . " linje " . __LINE__));
 	$kundeordnr=$r['kundeordnr'];
 	$konto_id=$r['konto_id'];
-	$kontakt=$r['kontakt'];
-	$ref=$r['ref'];
+	$kontakt=db_escape_string($r['kontakt'] ?? '', false);
+	$ref=db_escape_string($r['ref'] ?? '', false);
 	$status=$r['status'];
 	$art=$r['art'];
 
@@ -540,33 +543,48 @@ global $exec_path;
 	$undermappe="debitor_$konto_id";
 	$ftpfilnavn="doc_".$bilag_id;
 
-	$fp=fopen("../temp/$db/ftpscript.$bruger_id","w");
-	if ($fp) {
-		fwrite ($fp,"mkdir $mappe\ncd $mappe\nmkdir $undermappe\ncd $undermappe\nput $ftpfilnavn\nbye\n");
-	}
-	fclose($fp);
+	require_once(__DIR__ . '/ncftpFunc.php');
+	$ftpDir="../temp/$db";
 	$pdfnavn=$ftpfilnavn.".pdf";
-	$kommando="cd \"../temp/$db\"\nrm \"$ftpfilnavn\"\nmv \"../$filnavn\" \"$ftpfilnavn\"\n$ps2pdf \"$ftpfilnavn\"\n rm \"$ftpfilnavn\"\nmv \"$pdfnavn\" \"$ftpfilnavn\"\n$exec_path/ncftp ftp://".$box2.":".$box3."@".$box1." < ftpscript.$bruger_id > ftplog\nrm $ftpfilnavn\n";#rm ftpscript.$bruger_id";
-	system ($kommando);
-		$fp=fopen("../temp/$db/ftpscript.$bruger_id","w");
-		if ($fp) {
-			fwrite ($fp, "cd $mappe\ncd $undermappe\nget $ftpfilnavn\nbye\n");
+	$putDirCommands = array("mkdir $mappe", "cd $mappe", "mkdir $undermappe", "cd $undermappe");
+	$getDirCommands = array("cd $mappe", "cd $undermappe");
+	$verified = false;
+	// The print file is only touched when ncftp can run. The PDF is uploaded and checked by downloading it again
+	// (ncftpPutVerified()); it is only removed after that, otherwise it stays as <name>.pdf.
+	if (ncftpCanRun($box1, $box2, $box3, array_merge($putDirCommands, array("put $ftpfilnavn", "bye")))) {
+		// A file left by an earlier run must not be taken for this print's PDF.
+		foreach (array($ftpfilnavn, $pdfnavn) as $old) {
+			if (is_file("$ftpDir/$old")) {
+				unlink("$ftpDir/$old");
+			}
 		}
-		fclose($fp);
-		$kommando="cd ../temp/$db\n$exec_path/ncftp ftp://".$box2.":".$box3."@".$box1." < ftpscript.$bruger_id >> ftplog\n";
-		system ($kommando);
-		$langt_filnavn="../temp/$db/".$ftpfilnavn;
-		if (file_exists($langt_filnavn)) {
-			$tmp=explode("/",$filnavn);
-			$filnavn=($tmp[count($tmp)-1]);
-			$filnavn.=".pdf";
-			$filnavn=db_escape_string($filnavn);
-			db_modify("update historik set dokument='$filnavn' where id='$bilag_id'",__FILE__ . " linje " . __LINE__);
-			$alerttekst=findtekst(490,$sprog_id);
-			print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
-		} else {
-			$alerttekst=findtekst(506,$sprog_id);
-			print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
+		if (file_exists("$ftpDir/../$filnavn")) {
+			rename("$ftpDir/../$filnavn", "$ftpDir/$ftpfilnavn");
 		}
+		system("cd ".escapeshellarg($ftpDir)."\n$ps2pdf ".escapeshellarg($ftpfilnavn)."\n");
+		// As before: the original is removed even when ps2pdf made no PDF, so only a PDF can be uploaded.
+		if (file_exists("$ftpDir/$ftpfilnavn")) {
+			unlink("$ftpDir/$ftpfilnavn");
+		}
+		if (is_file("$ftpDir/$pdfnavn")) {
+			$verified = ncftpPutVerified($box1, $box2, $box3, $putDirCommands, $getDirCommands, $ftpDir, $pdfnavn, $ftpfilnavn, "ftplog");
+			if ($verified) {
+				unlink("$ftpDir/$pdfnavn");
+			}
+		}
+	}
+	$langt_filnavn="../temp/$db/".$ftpfilnavn;
+	if ($verified) {
+		$tmp=explode("/",$filnavn);
+		$filnavn=($tmp[count($tmp)-1]);
+		$filnavn.=".pdf";
+		$filnavn=db_escape_string($filnavn);
+		db_modify("update historik set dokument='$filnavn' where id='$bilag_id'",__FILE__ . " linje " . __LINE__);
+		$alerttekst=findtekst(490,$sprog_id);
+		print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
+	} else {
+		$alerttekst=findtekst(506,$sprog_id);
+		print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
+	}
 }
 ?>

@@ -2,6 +2,8 @@
 // 20261027 CL/LH An invoice pick's "Fortryd" puts back the momskode of the side it puts back (PR #848 review).
 // 20261027 CL/LH (CodeRabbit, #890) A failed earlier VAT lookup must not clear the code a newer lookup of the same account set.
 // 20261103 CL/LH SD-796 An invoice in another currency than the line fills Beløb and Valuta; one in the line's currency still offers them.
+// 20261207 CL/MMR SST-1022 A pick in the lookup moves the cursor past Moms (tabindex -1), a hidden column and a disabled field, as Tab does.
+// 20261216 CL/MMR SST-1047 "Opret kreditor" stays under the recent postings when a kreditor search finds nothing, and only then.
 import { test, expect } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 
@@ -83,6 +85,60 @@ test('ordinary supplier lookup retains the selected account type', async ({ page
     await expect(field).toHaveValue('990003');
     await expect(page.locator('[name=k_ty1]')).toHaveValue('K');
 });
+
+// A journal line as kassekladde.php prints it: each Moms select has tabindex="-1", so Tab goes from Debet to the
+// Kredit type field and from Kredit to Fakturanr. options.hideTypes hides the type fields' column (as the gear can
+// hide a column), and options.disableInvoice disables Fakturanr.
+async function openJournalLine(page, options = {}) {
+    await page.route('http://saldi.test/**', route => {
+        if (route.request().url().includes('accountSearch.php')) {
+            return route.fulfill({ json: { results: [{ kontonr: '1000', beskrivelse: 'Lookup account', moms: 'K1', accountType: 'F' }] } });
+        }
+        const typeCell = options.hideTypes ? ' style="display:none"' : '';
+        const invoiceState = options.disableInvoice ? ' disabled' : '';
+        return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body>
+            <form id="kassekladde"><table><tr>
+            <td><input name="besk1"></td>
+            <td${typeCell}><input name="d_ty1"></td><td><input name="debe1"></td>
+            <td><select name="dvat1" tabindex="-1"><option value=""></option><option value="K1">K1</option></select></td>
+            <td${typeCell}><input name="k_ty1"></td><td><input name="kred1"></td>
+            <td><select name="kvat1" tabindex="-1"><option value=""></option><option value="K1">K1</option></select></td>
+            <td><input type="hidden" name="fakt_id1"><input name="fakt1"${invoiceState}></td><td><input name="belo1"></td>
+            </tr></table></form></body></html>` });
+    });
+    await page.goto('http://saldi.test/finans/kassekladde.php');
+    await page.evaluate(() => { window.saldiAutocompleteOptions = { showLastPostings: false, showAccountLookup: true }; });
+    await page.addScriptTag({ path: script });
+}
+
+// Where the cursor lands after a pick, for each side, by mouse and by arrow down + Enter
+const tabTargets = [
+    { name: 'the next field', options: {}, debet: 'k_ty1', kredit: 'fakt1' },
+    { name: 'past a hidden column and a disabled field', options: { hideTypes: true, disableInvoice: true }, debet: 'kred1', kredit: 'belo1' },
+];
+for (const target of tabTargets) {
+    for (const side of ['debet', 'kredit']) {
+        for (const how of ['click', 'Enter']) {
+            test(`${side} lookup pick by ${how} skips Moms and moves to ${target.name}`, async ({ page }) => {
+                await openJournalLine(page, target.options);
+                const field = page.locator(`[name=${side === 'debet' ? 'debe1' : 'kred1'}]`);
+                await field.click();
+                await field.fill('1000');
+                const item = page.locator('.account-autocomplete-item[data-kontonr="1000"]:visible');
+                await expect(item).toHaveCount(1);
+                if (how === 'click') {
+                    await item.click();
+                } else {
+                    await field.press('ArrowDown');
+                    await expect(page.locator('.account-autocomplete-item.selected:visible')).toHaveAttribute('data-kontonr', '1000');
+                    await field.press('Enter');
+                }
+                await expect(field).toHaveValue('1000');
+                await expect(page.locator(`[name=${target[side]}]`)).toBeFocused();
+            });
+        }
+    }
+}
 
 test('a failed earlier VAT lookup does not clear the code a newer lookup of the same account set', async ({ page }) => {
     await openForm(page, 'kredit', 'F', []);
@@ -246,4 +302,100 @@ test('invoice pick: in the line\'s currency a different amount is kept and offer
     await expect(page.locator('.autofill-notice-conflict')).toContainText('Beløb 1.000,00');
     await page.locator('.autofill-notice-action', { hasText: 'Brug fakturaens værdier' }).click();
     await expect(page.locator('[name=belo1]')).toHaveValue('1000,00');
+});
+
+// SST-1047: a journal line whose Debet field has recent postings (options.rows) and a kreditorFromCvr.js stand-in.
+// accountSearch.php answers options.results; window.createKreditorDialog keeps what openDialog() was given.
+async function openCreateKreditorLine(page, options) {
+    await page.route('http://saldi.test/**', route => {
+        if (route.request().url().includes('accountSearch.php')) {
+            return route.fulfill({ json: { results: options.results || [] } });
+        }
+        return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body>
+            <form id="kassekladde">
+            <input name="d_ty1"><input name="debe1">
+            <select name="dvat1" tabindex="-1"><option value=""></option></select>
+            <input name="k_ty1" value="F"><input name="kred1" value="26202">
+            <select name="kvat1" tabindex="-1"><option value=""></option></select>
+            <input name="belo1">
+            </form></body></html>` });
+    });
+    await page.goto('http://saldi.test/finans/kassekladde.php');
+    await page.locator('[name=d_ty1]').fill(options.type);
+    await page.locator('[name=debe1]').evaluate((input, opts) => {
+        input.dataset.lastPostings = JSON.stringify({ heading: 'Sidste 5 posteringer for konto: 26202', rows: opts.rows });
+        window.saldiAutocompleteOptions = { showLastPostings: true, showAccountLookup: opts.lookup };
+        window.saldiKreditorCvr = { texts: { create: 'Opret kreditor' } };
+        window.kreditorFromCvr = {
+            openDialog: function (dialogOptions) {
+                window.createKreditorDialog = dialogOptions;
+            }
+        };
+    }, { rows: options.rows, lookup: options.lookup });
+    await page.addScriptTag({ path: script });
+}
+
+const recentPostings = [{ kontonr: '26202', art: 'F', dato: '24-11-2026', bilag: '775', tekst: 'Prior payment' }];
+
+test('kreditor search without a match shows "Opret kreditor" under the recent postings', async ({ page }) => {
+    await openCreateKreditorLine(page, { type: 'K', rows: recentPostings, lookup: true });
+    await page.locator('[name=debe1]').fill('al company');
+    const button = page.locator('.account-autocomplete-create-kreditor:visible');
+    await expect(button).toHaveCount(1);
+    await expect(page.locator('.account-autocomplete-last-posting-item:visible')).toHaveCount(1);
+    // The button comes after the recent postings table
+    const buttonBelowTable = await button.evaluate(el => {
+        const table = el.closest('.account-autocomplete-dropdown').querySelector('.account-autocomplete-table');
+        return !!(table && (table.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+    });
+    expect(buttonBelowTable).toBe(true);
+    await button.click();
+    const company = await page.evaluate(() => window.createKreditorDialog && window.createKreditorDialog.company);
+    expect(company).toEqual({ firmanavn: 'al company' });
+    // Only a created kreditor goes into the field
+    await expect(page.locator('[name=debe1]')).toHaveValue('al company');
+    await page.evaluate(() => window.createKreditorDialog.onCreated({ kontonr: '30001' }));
+    await expect(page.locator('[name=debe1]')).toHaveValue('30001');
+});
+
+test('eight digits under the recent postings open the dialog with a CVR number', async ({ page }) => {
+    await openCreateKreditorLine(page, { type: 'K', rows: recentPostings, lookup: true });
+    await page.locator('[name=debe1]').fill('12345678');
+    await page.locator('.account-autocomplete-create-kreditor:visible').click();
+    const company = await page.evaluate(() => window.createKreditorDialog.company);
+    expect(company).toEqual({ cvrnr: '12345678' });
+});
+
+const noCreateButton = [
+    { name: 'with the account lookup off', type: 'K', lookup: false, results: [], text: 'al company' },
+    { name: 'when a kreditor matches', type: 'K', lookup: true, results: [{ kontonr: '30001', beskrivelse: 'Al Company ApS' }], text: 'al company' },
+    { name: 'on a finance search', type: 'F', lookup: true, results: [], text: 'al company' },
+    { name: 'on a debitor search', type: 'D', lookup: true, results: [], text: 'al company' },
+];
+for (const scenario of noCreateButton) {
+    test(`recent postings show no "Opret kreditor" ${scenario.name}`, async ({ page }) => {
+        await openCreateKreditorLine(page, { type: scenario.type, rows: recentPostings, lookup: scenario.lookup, results: scenario.results });
+        const searched = scenario.lookup ? page.waitForResponse(response => response.url().includes('accountSearch.php')) : null;
+        await page.locator('[name=debe1]').fill(scenario.text);
+        await searched;
+        // Let the debounced search or its answer render before checking for the absent button
+        await page.waitForTimeout(500);
+        await expect(page.locator('.account-autocomplete-last-posting-item:visible')).toHaveCount(1);
+        await expect(page.locator('.account-autocomplete-create-kreditor')).toHaveCount(0);
+    });
+}
+
+test('recent postings show no "Opret kreditor" for an empty search', async ({ page }) => {
+    await openCreateKreditorLine(page, { type: 'K', rows: recentPostings, lookup: true });
+    await page.locator('[name=debe1]').click();
+    await page.waitForTimeout(500);
+    await expect(page.locator('.account-autocomplete-last-posting-item:visible')).toHaveCount(1);
+    await expect(page.locator('.account-autocomplete-create-kreditor')).toHaveCount(0);
+});
+
+test('without recent postings a kreditor search without a match still shows "Opret kreditor"', async ({ page }) => {
+    await openCreateKreditorLine(page, { type: 'K', rows: [], lookup: true });
+    await page.locator('[name=debe1]').fill('al company');
+    await expect(page.locator('.account-autocomplete-no-results:visible')).toHaveCount(1);
+    await expect(page.locator('.account-autocomplete-create-kreditor:visible')).toHaveCount(1);
 });

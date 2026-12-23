@@ -4,7 +4,7 @@
 //                     \__ \/ _ \| |_| |) | | _ | |) |  <
 //                     |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- systemdata/importer_varer.php --- ver 5.1.1 --- 2026-11-17 ---
+// --- systemdata/importer_varer.php --- ver 5.1.1 --- 2026-12-16 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -75,6 +75,9 @@
 //                A line the number checks reject (kostpris, salgspris, montage, min_lager ...) is now listed too; numbers such as 123.0 and 1E+05 find their item again (itemImport.php).
 //                An existing item keeps its item number: the update no longer writes the sheet's spelling over it (since 20140201/20161015 abc renamed ABC and 123 renamed 000123); new items get the sheet's number as before.
 // 20261117 CL/LH Codex review 3: a number cell is checked before salgspris_incl_moms converts it, so a rejected price is listed; a last line "0" without a newline is read, and item number 0 can be created.
+// 20261204 CL/MMR SST-1087 Sets follow their parts after an import: kostpris is recalculated from the parts and vejl. pris gets the change (Havemøbelland, sets kept old cost prices).
+// 20261214 CL/SS MB-222 A new item is stored open as '0' (ItemClosed::OPEN), not '', the value the item card showed as Udgået.
+// 20261216 CL/MMR SST-1059 The preview escapes every cell from the file (htmlspecialchars with the page's charset, as the list of skipped lines does), so HTML in a supplier's file shows as text.
 @session_start();
 $s_id=session_id();
 ini_set('max_execution_time', 120);
@@ -87,6 +90,7 @@ $permission_key = 'settings.import_export';
 include("../includes/online.php");
 include("../includes/std_func.php");
 include_once(__DIR__ . "/../includes/itemImport.php");
+require_once __DIR__ . '/../includes/constants/ItemClosed.php';
 include("../includes/topline_settings.php");
 $returside="settingsSection.php?s=import_export.data";
 $csvFile = NULL;
@@ -518,8 +522,9 @@ if ($fp) {
 				elseif (($skriv_linje==2)||($feltfejl[$y])) $color="#e00000"; // red
 				elseif ((($filterOption=='only_unknown_products')&&($known))||(($filterOption=='only_existing_product')&&(!$known))) $color="#e00000"; // red
 				elseif ($known) $color="#00e000"; // green
-				if ($feltnavn[$y]) {print "<td><span style=\"color: $color;\">$felt[$y]&nbsp;</span></td>";}
-				else {print "<td align=center><span style=\"color: rgb(153, 153, 153);\">$felt[$y]&nbsp;</span></td>";}
+				$cell = htmlspecialchars($felt[$y], ENT_QUOTES | ENT_SUBSTITUTE, $enc); # 20261216 SST-1059 a cell from the file is text, not HTML
+				if ($feltnavn[$y]) {print "<td><span style=\"color: $color;\">$cell&nbsp;</span></td>";}
+				else {print "<td align=center><span style=\"color: rgb(153, 153, 153);\">$cell&nbsp;</span></td>";}
 			}
 			print "</tr>";
 		}
@@ -609,9 +614,43 @@ while($r=db_fetch_array($q)){
 }
 $enc = ($charset == 'UTF-8') ? 'UTF-8' : 'ISO-8859-1';
 $itemIndex = itemImportIndex($v_nr, $enc); # 20261117 the preview's resolver: exact item number first, other matches only when unique
+# 20261204 SST-1087 Lock the file's existing items and every set above them in one id order before anything is written,
+# the same order the item card and purchase invoice posting use, so an import and a save at the same moment wait for each other.
+include_once(__DIR__ . '/../lager/productCardIncludes/updateParentPrice.php');
+$varenrCol = -1;
+foreach ($feltnavn as $y => $fn) {
+	if (strtolower(trim((string) $fn)) == 'varenr') {
+		$varenrCol = $y;
+		break;
+	}
+}
+# The import reads a private copy of the upload, opened once and read twice through the same handle (rewound below), so the
+# rows that are locked are the rows that are written, even if a new upload replaces the shared file while the lock waits.
+$fp = false;
+$snapshot = tempnam(sys_get_temp_dir(), 'saldi_import_');
+if ($snapshot && copy($filnavn, $snapshot)) {
+	$fp = fopen($snapshot, "r");
+	unlink($snapshot); // the open handle keeps the contents
+} else {
+	if ($snapshot) unlink($snapshot);
+	$fp = fopen("$filnavn", "r");
+}
+if ($varenrCol >= 0 && $fp) {
+	$lockIds = array();
+	while (($lockLine = fgets($fp)) !== false) {
+		if (!itemImportIsRow($lockLine)) continue;
+		$cells = opdel($splitter, itemImportLine($lockLine, $tegnset, $charset));
+		$cell = isset($cells[$varenrCol]) ? trim($cells[$varenrCol]) : '';
+		if (substr($cell, 0, 1) == '"' && substr($cell, -1) == '"') $cell = substr($cell, 1, strlen($cell) - 2);
+		if ($cell === '') continue;
+		$lockMatch = itemImportResolve($itemIndex, $cell, $enc);
+		if (!empty($lockMatch['id'])) $lockIds[(int) $lockMatch['id']] = (int) $lockMatch['id'];
+	}
+	rewind($fp);
+	if ($lockIds) lockSetsAbove(array_values($lockIds), true);
+}
 
 
-$fp=fopen("$filnavn","r");
 if ($fp) {
 	$kontonumre=array();
 	$x=0;
@@ -619,6 +658,7 @@ if ($fp) {
 	$lokation=0;
 	$varenr="";
 	$salgspris_isset=$tier_price_isset=$retail_price_isset=$kostpris_isset=false;
+	$setPriceOld = array();
 	while (!feof($fp)) {
 		$skriv_linje=0;
 		$varenr=''; # 20261117 a line never inherits the item number, cells or new-item flag of the line before
@@ -801,12 +841,16 @@ if ($fp) {
 				}
 			}
 			$vare_a=$vare_a.",lukket";
-			$vare_b=$vare_b.",''";
+			$vare_b=$vare_b.",'" . ItemClosed::OPEN . "'";
 			$vare_id = (int)$match['id']; #20140201 any letter case, #20161015 leading zeros; 20261117 exact first, others only when unique
 			if ($vare_id) {// update existing product
 				if (($filterOption=='all_products')||($filterOption!='only_unknown_products')) {
 					$upd_antal++;
 					if ($upd) { # 20261117 nothing to set when only varenr and campaign columns are mapped
+						if (!isset($setPriceOld[$vare_id])) { # 20261204 prices before the import, so the sets can follow afterwards
+							$r0 = db_fetch_array(db_select("select kostpris, retail_price from varer where id='$vare_id'",__FILE__ . " linje " . __LINE__));
+							$setPriceOld[$vare_id] = array((float)$r0['kostpris'], (float)$r0['retail_price']);
+						}
 						$qtxt="update varer set $upd where id='$vare_id'";
 						db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 					}
@@ -928,6 +972,19 @@ if ($fp) {
 #xit;
 fclose($fp);
 #xit;
+# 20261204 Sets follow their parts: cost is recalculated, vejl. pris gets the change. A set whose own vejl. pris came from the file keeps it.
+if (!empty($setPriceOld)) {
+	include_once(__DIR__ . '/../lager/productCardIncludes/updateParentPrice.php');
+	$skipRetail = $retail_price_isset ? $setPriceOld : array();
+	$changed = array(); # read every item's own change first, so a set in the file does not pass on a change it inherited from a part
+	foreach ($setPriceOld as $itemId => $old) {
+		$r0 = db_fetch_array(db_select("select kostpris, retail_price from varer where id='$itemId'",__FILE__ . " linje " . __LINE__));
+		$retailDiff = (float)$r0['retail_price'] - $old[1];
+		if ((float)$r0['kostpris'] != $old[0] || $retailDiff != 0) $changed[$itemId] = $retailDiff;
+	}
+	if ($changed) lockSetsAbove(array_keys($changed)); # all sets of all items, in one fixed order
+	foreach ($changed as $itemId => $retailDiff) updateParentPrice($itemId, 0, $retailDiff, array(), $skipRetail);
+}
 transaktion('commit');
 print "</tbody></table>";
 print "</td></tr>";
