@@ -1,5 +1,5 @@
 <?php
-// --- includes/bilag.php --- ver 5.1.1 --- 2026-11-30 ---
+// --- includes/bilag.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -38,6 +38,7 @@
 // 20261104 CL/ASR An attachment folder that cannot be made shows the error box (includes/errorReport.php) instead of the text with the phone number; it comes again on the page the refresh leads to.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261130 CL/MMR SST-1052 vis_bilag: a voucher on external FTP is fetched with ncftpRun() (no shell), the file is copied in PHP.
+// 20261224 CL/MMR SST-1099 vis_bilag: the voucher on external FTP is fetched with ncftpGetFile(), so a folder that cannot be opened shows no file instead of one from the login folder or an earlier download.
 @session_start();
 $s_id=session_id();
 $css="../css/standard.css";
@@ -426,8 +427,8 @@ function vis_bilag($kilde_id,$kilde,$bilag_id,$fokus,$filnavn,$nfs_mappe){
 			$bilagfilnavn="doc_".$bilag_id;
 		}
 		require_once(__DIR__ . '/ncftpFunc.php');
-		ncftpRun($box1, $box2, $box3, array("cd $mappe", "cd $undermappe", "get $bilagfilnavn", "bye"), "../temp/$db", "ftplog.txt");
-		if (file_exists("../temp/$db/$bilagfilnavn")) {
+		// The folder is part of the get, so a folder that cannot be opened shows no file instead of one from another folder.
+		if (ncftpGetFile($box1, $box2, $box3, array("cd $mappe", "cd $undermappe"), "../temp/$db", $bilagfilnavn, "ftplog.txt")) {
 			copy("../temp/$db/$bilagfilnavn", "../temp/$db/$filnavn");
 		}
 	}
