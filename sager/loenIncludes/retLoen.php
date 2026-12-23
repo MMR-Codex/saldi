@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/loenIncludes/retLoen.php --- ver 5.1.1 --- 2026-12-22 ---
+// --- sager/loenIncludes/retLoen.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -54,6 +54,9 @@
 // 20261218 LOE SST-937 (review) The four slip dates are trimmed before the date rows are drawn, so a space-only value omits the row and does not hide the approved date.
 // 20261218 LOE SST-937 (review) The trimmed dates are display-only ($visOprettet, $visAfsluttet, $visGodkendt, $visAfvist), so the rest of the page still uses the stored values.
 // 20261222 CL/SZ SST-971 An akkordafregning no longer prints its SQL, slip ids and dates at the top of the page for the user «saldi» (debug lines removed).
+// 20261223 CL/MMR SST-981 Slet reads the slip as it is stored, locked until commit, and deletes it only when it is exactly as the form showed it.
+//                 A slip another user (or another window) filled in, transferred or deleted after the form was opened is not deleted.
+//                 The form carries the slip's fingerprint (loenSletTilstand()) from where Slet is shown, and loenMaaSlettes() decides.
 
 function ret_loen() {
 	global $brugernavn;
@@ -654,7 +657,16 @@ function ret_loen() {
 			print "<meta http-equiv=\"refresh\" content=\"0;URL=loen.php?funktion=loenliste\">";
 		}
 	} elseif ($slet=if_isset($_POST['slet'])) {
-		if ($id=if_isset($_POST['id'])) {
+		if ($id=(int)if_isset($_POST['id'],0)) {
+			// 20261223 SST-981: the slip as it is stored now, locked until commit; filled in, transferred or deleted since the form was opened means no delete.
+			$sletGemt = loenSletTilstand($id, true);
+			if (!loenMaaSlettes($sletGemt, ifset($_POST, 'slet_tilstand', ''))) {
+				transaktion('commit');
+				$sletTilbage = $sletGemt['slip'] ? "loen.php?id=$id&funktion=ret_loen" : "loen.php?funktion=loenliste";
+				print "<script type='text/javascript'>alert(" . jsString(array(findtekst('wage.slip.delete_changed_since_opened|Sedlen er ændret af en anden eller i et andet vindue, efter du åbnede den, og er ikke slettet. Sedlen vises nu, som den er gemt.', $sprog_id))) . ");</script>";
+				print "<meta http-equiv=\"refresh\" content=\"0;URL=$sletTilbage\">";
+				exit;
+			}
 			db_modify("delete from loen where id='$id'",__FILE__ . " linje " . __LINE__);
 			db_modify("delete from loen_enheder where loen_id='$id'",__FILE__ . " linje " . __LINE__);
 		}
@@ -1690,6 +1702,8 @@ function ret_loen() {
 							}
 							print "<input name=\"gem\" type=\"submit\" class=\"button gray medium\" value=\"".findtekst('3|Gem', $sprog_id)."\" >";
 							if (!$sum && !$a_sum && $id) {
+								$sletTilstand = loenSletTilstand($id); # 20261223 SST-981 the slip as Slet is shown; Slet deletes only this
+								print "<input type=\"hidden\" name=\"slet_tilstand\" value=\"" . htmlspecialchars($sletTilstand['tilstand']) . "\">";
 								print "<input name=\"slet\" type=\"submit\" class=\"button gray medium textSpaceLarge\"
 								value=\"".findtekst('1099|Slet', $sprog_id)."\" onclick=\"return confirm('".findtekst('3036|Bekræft sletning', $sprog_id)."')\">"; // Indsat $id, så slet først kommer frem efter der er trykket gem
 							}
@@ -1951,6 +1965,51 @@ function akkDyrtidUdenDatoTekst($slips, $sprog_id) {
 	$tekst.= lcfirst(findtekst('2248|Nr.', $sprog_id)) . " " . implode(', ', $links) . ". ";
 	$tekst.= findtekst('8462|Akkordafregningen kan ikke overføres, før sedlerne har en dato. En overført seddel skal først afvises af en godkender.', $sprog_id) . "</p>\n";
 	return $tekst;
+}
+
+/**
+ * SST-981: the wage slip as it is stored, with a fingerprint of the loen row and all its loen_enheder lines.
+ * The page puts the fingerprint in the form where Slet is shown; Slet reads it again before it deletes.
+ *
+ * @param int|string $id The wage slip (loen.id).
+ * @param bool $laas Lock the slip and its lines until commit (Slet), or only read them (the page).
+ * @return array{tilstand: string, slip: array<string, mixed>|false} tilstand is '' when the slip does not exist.
+ */
+function loenSletTilstand($id, $laas = false) {
+	$id = (int)$id;
+	$forUpdate = $laas ? ' for update' : '';
+	$slip = db_fetch_array(db_select("select * from loen where id='$id'$forUpdate", __FILE__ . " linje " . __LINE__));
+	if (!$slip) {
+		return array('tilstand' => '', 'slip' => false);
+	}
+	$data = array($slip);
+	$q = db_select("select * from loen_enheder where loen_id='$id' order by id$forUpdate", __FILE__ . " linje " . __LINE__);
+	while ($r = db_fetch_array($q)) {
+		$data[] = $r;
+	}
+	return array('tilstand' => hash('sha256', serialize($data)), 'slip' => $slip);
+}
+
+/**
+ * SST-981: whether Slet may delete the slip as it is stored now.
+ * Slet is only shown on a slip that is not transferred and has no amount, so the slip must still be exactly as the form showed it,
+ * and it must not be transferred, approved, rejected or settled.
+ *
+ * @param array{tilstand: string, slip: array<string, mixed>|false} $gemt From loenSletTilstand($id, true).
+ * @param mixed $formTilstand The fingerprint the form was drawn with (POST slet_tilstand).
+ * @return bool True when the slip may be deleted.
+ */
+function loenMaaSlettes($gemt, $formTilstand) {
+	$slip = $gemt['slip'] ?? false;
+	if (!$slip || !is_string($formTilstand) || $formTilstand === '' || !hash_equals((string)$gemt['tilstand'], $formTilstand)) {
+		return false;
+	}
+	foreach (array('afsluttet', 'godkendt', 'afvist', 'afregnet') as $felt) {
+		if (trim((string)ifset($slip, $felt, ''))) {
+			return false;
+		}
+	}
+	return true;
 }
 
 ?>

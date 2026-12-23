@@ -10158,3 +10158,4 @@ wage.overtime.no_slips	Ingen godkendte sedler i perioden.	No approved slips in t
 wage.overtime.note	Kun godkendte sedler tæller med. Overtid er timer med overtidstillæg.	Only approved slips are counted. Overtime is hours with overtime supplement.	Kun godkjente sedler telles med. Overtid er timer med overtidstillegg.
 wage.overtime.title	Overtid og løn pr. sag	Overtime and wages per project	Overtid og lønn per sak
 wage.overtime.total	Overtid i alt	Total overtime	Overtid totalt
+wage.slip.delete_changed_since_opened	Sedlen er ændret af en anden eller i et andet vindue, efter du åbnede den, og er ikke slettet. Sedlen vises nu, som den er gemt.	The slip was changed by someone else or in another window after you opened it, and it has not been deleted. The slip now shows what is saved.	Seddelen er endret av en annen eller i et annet vindu etter at du åpnet den, og er ikke slettet. Seddelen vises nå slik den er lagret.
