@@ -160,7 +160,7 @@ if (!function_exists('fixVatReportRange')) {
 			$firstRun = db_fetch_array(db_select($flagQuery, __FILE__ . " linje " . __LINE__));
 			$recheck = (bool) $firstRun; // flagged before SST-1109: only its 7680..7830 rows are judged again
 			$recheckRows = true;
-			if ($recheck && preg_match('/: (\d+) changed,/', (string) ($firstRun['var_description'] ?? ''), $m) && (int) $m[1] === 0) {
+			if ($recheck && preg_match('/: (\d+) changed,/', (string) ifset($firstRun, 'var_description', ''), $m) && (int) $m[1] === 0) {
 				$recheckRows = false; // the first run extended no row
 			}
 			transaktion('begin');

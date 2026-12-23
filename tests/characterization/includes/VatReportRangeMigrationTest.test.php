@@ -53,6 +53,7 @@ final class VatReportRangeMigrationTest extends TestCase
                 $GLOBALS['vatRangeState']->transactions[] = $operation;
             }
         }
+        require_once __DIR__ . '/../../../includes/std_func.php';
         require_once __DIR__ . '/../../../includes/opdat_func/fixVatReportRange.php';
     }
 
@@ -193,7 +194,7 @@ final class VatReportRangeMigrationTest extends TestCase
     {
         $flags = [];
         foreach ($this->state->settings as $row) {
-            $flags[$row['var_name']] = $row['var_description'] ?? '';
+            $flags[$row['var_name']] = (string) ifset($row, 'var_description', '');
         }
         return $flags;
     }
@@ -559,10 +560,23 @@ final class VatReportRangeMigrationTest extends TestCase
         self::assertArrayHasKey('vat_report_range_duties_s', $this->flags());
     }
 
-    public function testAFlaggedLedgerWithoutACountIsChecked(): void
+    /** @return array<string, array{0: string|null|false}> The old flag's var_description: empty, NULL, or no such key. */
+    public static function summariesWithoutACount(): array
+    {
+        return ['empty' => [''], 'null' => [null], 'missing' => [false]];
+    }
+
+    #[DataProvider('summariesWithoutACount')]
+    public function testAFlaggedLedgerWithoutACountIsChecked(string|null|false $description): void
     {
         $this->standardYear(1, [7800 => 'D']);
-        $this->flaggedBeforeDutyCheck('');
+        $this->flaggedBeforeDutyCheck((string) $description);
+        $last = count($this->state->settings) - 1;
+        if ($description === null) {
+            $this->state->settings[$last]['var_description'] = null;
+        } elseif ($description === false) {
+            unset($this->state->settings[$last]['var_description']);
+        }
         $id = $this->reportRange(1, '7680', '7830');
         self::assertSame('done', fixVatReportRange('mysqli'));
         self::assertSame(['7680', '7740'], $this->range($id));
