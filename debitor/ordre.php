@@ -315,6 +315,8 @@
 //                 The text field with suggestions (#20260807) only suggested names that began with the text in the field, so with the first contact filled in the others could not be seen.
 //                 A saved name that is not a contact is kept in the text field, and Att. tlf. follows the picked contact.
 //                 The contact query starts $a_email as an empty array, so the e-mail list of a case order for a customer without contacts no longer gets an «Array» option.
+//                 Review (sawaneh1, CodeRabbit): the Att. field is escaped in the page charset, so æøå in a contact name on a LATIN9 regnskab survive the next Gem.
+//                 Each contact keeps its own mobile, also when two contacts have the same name, and a locked original quote with an empty Att. is not given the first contact.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -5610,7 +5612,7 @@ function ordreside($id, $regnskab)
 				'custom' => findtekst('debtor.order.contact_custom|-- Skriv selv --', $sprog_id),
 				'placeholder' => findtekst('debtor.order.contact_custom_placeholder|Skriv navn...', $sprog_id),
 				'list' => findtekst('debtor.order.contact_list|Liste', $sprog_id),
-			), !empty($disabled));
+			), !empty($disabled), $charset); #20261223 the page charset, so a LATIN9 name is kept
 		}
 		if (!$kundeordnr) $kundeordnr = '';
 		$kundeordnr_display = (is_numeric($kundeordnr) ? intval($kundeordnr) : $kundeordnr);

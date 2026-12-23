@@ -1,5 +1,6 @@
 <?php
 // 20261223 CL/MMR SST-1223 Att. on a sales order lists every contact of the customer, also when Att. is filled in.
+// 20261223 CL/MMR SST-1223 Review: LATIN9 names are kept byte for byte, each option carries its own mobile, and a locked order with an empty Att. stays empty.
 
 namespace Saldi\Tests\OrderContactField;
 
@@ -42,7 +43,7 @@ final class OrderContactFieldTest extends TestCase
 		self::assertSame(array('Peter', 'Hans', ''), $this->values($xpath->query('//select[@id="kontakt_select"]/option')));
 	}
 
-	public function testNamesWithQuotesAndMarkupRoundTripAndTheirPhoneIsMapped(): void
+	public function testNamesWithQuotesAndMarkupRoundTripAndTheirPhoneIsOnTheOption(): void
 	{
 		$name = 'O\'Brien "<script>alert(1)</script>" & Æøå';
 		$html = $this->html($name, array('Peter', $name), array('11111111', "33 '33"), '');
@@ -50,9 +51,31 @@ final class OrderContactFieldTest extends TestCase
 		self::assertSame($name, $this->hiddenValue($xpath));
 		self::assertSame($name, $xpath->query('//select[@id="kontakt_select"]/option[@selected]')->item(0)->getAttribute('value'));
 		self::assertSame($name, $xpath->query('//select[@id="kontakt_select"]/option[@selected]')->item(0)->textContent);
-		self::assertSame(2, $xpath->query('//script')->length, 'a name must not add a script element');
-		$map = $this->phoneMap($html);
-		self::assertSame(array('Peter' => '11111111', $name => "33 '33"), $map);
+		self::assertSame(1, $xpath->query('//script')->length, 'a name must not add a script element');
+		self::assertSame(array('11111111', "33 '33", ''), $this->phones($xpath));
+		self::assertStringNotContainsString('kontaktTlfMap', $html, 'the phone comes from the picked option, not a name lookup');
+	}
+
+	public function testTwoContactsWithTheSameNameEachKeepTheirOwnMobile(): void
+	{
+		$xpath = $this->render('', array('Hans', 'Hans', 'hasOwnProperty'), array('11111111', '22222222', '33333333'), '');
+		self::assertSame(array('Hans', 'Hans', 'hasOwnProperty', ''), $this->values($xpath->query('//select[@id="kontakt_select"]/option')));
+		self::assertSame(array('11111111', '22222222', '33333333', ''), $this->phones($xpath));
+		self::assertSame(1, $xpath->query('//select[@id="kontakt_select"]/option[@selected]')->length);
+	}
+
+	public function testLatin9NamesKeepTheirBytesInThePageCharset(): void
+	{
+		$soren = "S\xF8ren"; # «Søren» as a LATIN9 regnskab returns it
+		$html = $this->html($soren, array('Peter', $soren, "\xC6blegaard"), array('11111111', '22222222', '33333333'), '22222222', false, 'ISO-8859-1');
+		self::assertStringNotContainsString("\xEF\xBF\xBD", $html, 'no byte may become U+FFFD');
+		self::assertStringContainsString("name=\"kontakt\" id=\"kontakt_hidden\" value=\"S\xF8ren\"", $html);
+		self::assertStringContainsString("<option value=\"S\xF8ren\" data-tlf=\"22222222\" selected>S\xF8ren</option>", $html);
+		self::assertStringContainsString("<option value=\"\xC6blegaard\" data-tlf=\"33333333\">\xC6blegaard</option>", $html);
+		$xpath = $this->xpath(mb_convert_encoding($html, 'UTF-8', 'ISO-8859-1'));
+		self::assertSame('Søren', $this->hiddenValue($xpath));
+		self::assertSame('Søren', $xpath->query('//select[@id="kontakt_select"]/option[@selected]')->item(0)->getAttribute('value'));
+		self::assertStringContainsString('display:none', $xpath->query('//input[@id="kontakt_custom"]')->item(0)->getAttribute('style'), 'the saved LATIN9 contact is found in the list');
 	}
 
 	public function testAContactMayHaveTheNameOfTheFreeTextChoice(): void
@@ -75,11 +98,26 @@ final class OrderContactFieldTest extends TestCase
 		self::assertTrue($xpath->query('//input[@name="kontakt_tlf"]')->item(0)->hasAttribute('disabled'));
 	}
 
+	public function testLockedOrderWithAnEmptyAttIsNotGivenTheFirstContact(): void
+	{
+		$xpath = $this->render('', array('Peter', 'Hans'), array('111', '222'), '', true);
+		self::assertSame('', $this->hiddenValue($xpath), 'Gem on a locked original quote must not post a contact it did not have');
+		self::assertSame(0, $xpath->query('//select[@id="kontakt_select"]/option[@selected and not(@data-kontakt-custom)]')->length);
+		$custom = $xpath->query('//input[@id="kontakt_custom"]')->item(0);
+		self::assertSame('', $custom->getAttribute('value'));
+		self::assertStringNotContainsString('display:none', $custom->getAttribute('style'), 'the empty Att. is shown as it is stored');
+		self::assertTrue($custom->hasAttribute('disabled'));
+		self::assertStringContainsString('display:none', $xpath->query('//a[@id="kontakt_back_link"]')->item(0)->getAttribute('style'));
+		$open = $this->render('', array('Peter', 'Hans'), array('111', '222'), '');
+		self::assertSame('Peter', $this->hiddenValue($open), 'an open order still starts on the first contact');
+	}
+
 	public function testOrderPageUsesTheDropdownForCustomersWithContacts(): void
 	{
 		$source = file_get_contents(self::ORDER_PAGE);
 		self::assertFalse(str_contains($source, "list='kontakt_options'"), 'Att. is still a text field with suggestions (datalist)');
 		self::assertStringContainsString('print renderOrderContactField($kontakt, $a_kontakt_raw, $a_mobil, $kontakt_tlf', $source);
+		self::assertStringContainsString('), !empty($disabled), $charset);', $source, 'the page charset is passed on');
 		self::assertStringContainsString("\$a_kontakt_raw[\$x] = (string) \$r['navn'];", $source);
 		self::assertStringContainsString('$a_email = $a_kontakt = $a_kontakt_raw = $a_mobil = array();', $source);
 	}
@@ -89,7 +127,7 @@ final class OrderContactFieldTest extends TestCase
 		return $this->xpath($this->html($contact, $contacts, $mobiles, $phone, $disabled));
 	}
 
-	private function html($contact, array $contacts, array $mobiles, $phone, $disabled = false): string
+	private function html($contact, array $contacts, array $mobiles, $phone, $disabled = false, $charset = 'UTF-8'): string
 	{
 		self::assertFileExists(self::HELPER);
 		require_once self::HELPER;
@@ -99,7 +137,7 @@ final class OrderContactFieldTest extends TestCase
 			'custom' => '-- Skriv selv --',
 			'placeholder' => 'Skriv navn...',
 			'list' => 'Liste',
-		), $disabled);
+		), $disabled, $charset);
 	}
 
 	private function xpath(string $html): \DOMXPath
@@ -130,14 +168,13 @@ final class OrderContactFieldTest extends TestCase
 		return $values;
 	}
 
-	/** @return array<string, string> */
-	private function phoneMap(string $html): array
+	/** @return string[] The data-tlf of each option in the dropdown («Skriv selv» has none, so ''). */
+	private function phones(\DOMXPath $xpath): array
 	{
-		preg_match_all('/^kontaktTlfMap\[(.*)\] = (.*);$/m', $html, $matches, PREG_SET_ORDER);
-		$map = array();
-		foreach ($matches as $match) {
-			$map[json_decode($match[1], true)] = json_decode($match[2], true);
+		$phones = array();
+		foreach ($xpath->query('//select[@id="kontakt_select"]/option') as $option) {
+			$phones[] = $option->getAttribute('data-tlf');
 		}
-		return $map;
+		return $phones;
 	}
 }
