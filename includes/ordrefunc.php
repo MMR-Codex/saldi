@@ -220,6 +220,7 @@
 //                 The checks and the deletion run in one transaction with the order row locked, and a delivery seen after the deletion rolls it back.
 //                 The stock reversal is gone: it only ran for an order with a delivery, which is now always refused (it failed on an undefined variant_id).
 //                 The order id must be a whole positive number (digits only) and is used as an integer in SQL.
+//                 A delivery row counts when it is found, not by its id, so a row with id 0 also refuses the deletion (Codex).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -6308,11 +6309,11 @@ function slet_ordre($ordre_id)
 		print tekstboks($txt);
 		return ($txt);
 	}
-	// Any delivery (batch_salg row) stops the deletion, whatever its id.
+	// Any delivery (batch_salg row) stops the deletion, whatever its id (also 0).
 	$txt = "Der er leveret varer på ordre $ordrenr - den kan ikke slettes";
 	$qtxt = "select id from batch_salg where ordre_id = $ordre_id limit 1";
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-	if (!empty($r['id'])) {
+	if ($r) {
 		transaktion('rollback');
 		print tekstboks($txt);
 		return ($txt);
@@ -6325,7 +6326,7 @@ function slet_ordre($ordre_id)
 
 	// A delivery that became visible while the order was being deleted also stops the deletion.
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-	if (!empty($r['id'])) {
+	if ($r) {
 		transaktion('rollback');
 		print tekstboks($txt);
 		return ($txt);
