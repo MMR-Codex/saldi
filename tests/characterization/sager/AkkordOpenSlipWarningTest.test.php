@@ -82,6 +82,17 @@ final class AkkordOpenSlipWarningTest extends TestCase
         self::assertSame("select sag_nr,opg_nr,opg_id from loen where id='52'", $GLOBALS['__queries'][1] ?? '');
     }
 
+    public function testADraftSavedWithOnlyItsCaseKeepsTheCaseButNotTheTakenTask(): void
+    {
+        // the page shows the task list only once the slip has a case, so a new slip is saved with its case first;
+        // picking a task that is taken keeps the case, so the user only has to pick a free task
+        self::boot([['id' => 41, 'nummer' => '905'], ['sag_nr' => '2001', 'opg_nr' => '0', 'opg_id' => '0']]);
+        $svar = akkAabenSeddelTjek(52, 2001, 3, 77);
+        self::assertSame('905', $svar['nummer']);
+        self::assertTrue($svar['flyttet']);
+        self::assertSame([2001, 0, 0], [$svar['sag_nr'], $svar['opg_nr'], $svar['opg_id']]);
+    }
+
     public function testAStoredSlipAlreadyOnThatCaseAndTaskKeepsItAndOnlyGetsTheMessage(): void
     {
         // two open slips that already share a task (as before this fix) must not lose their case on the next Gem
