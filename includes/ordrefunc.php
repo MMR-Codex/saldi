@@ -255,9 +255,9 @@
 // 20261218 CL/MMR SST-1171 batch_kob(): the text values read from the database are escaped with db_escape_string(..., false), so a LATIN9 ledger keeps their bytes (Saul's review on #1447).
 // 20261221 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped.
 // 20261221 CL/SZ SST-1167 CodeRabbit: bogfor() gives opret_ordrelinje() the surcharge at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
-// 20261224 CL/MMR SST-1176 opret_ordrelinje() takes an optional $variantItemId: when set, the variant barcode is only looked up among that item's variants,
-//                 so the variant picked in the order's item lookup is saved even when another item has a variant with the same barcode. Other callers are unchanged.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
+// 20261224 CL/MMR SST-1176 opret_ordrelinje() takes an optional $variantItemId: when set, the variant barcode is only looked up among that item's variants, so the variant picked in the order's item lookup is saved even when another item has a variant with the same barcode.
+//                 Other callers are unchanged.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock

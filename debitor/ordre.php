@@ -321,8 +321,7 @@
 //                 The pick is read in the request block ($lookupPick), the prefill is orderLookupPrefill(), and the new line's description placeholder is HTML-escaped, so a double quote in a variant text no longer cuts it off (Codex r1).
 // 20261223 CL/MMR SST-1063 Review: the alert for a line that could not be added converts its text from ISO-8859-15 only when it is not valid UTF-8.
 //                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
-// 20261224 CL/MMR SST-1176 Codex final re-test: the new line carries the picked item and variant barcode (pick_item0, pick_vsc0) to Gem, which gives opret_ordrelinje() the item
-//                 while the posted number is still that barcode and the item still has the variant, so the variant shown is the one saved when two items share a barcode.
+// 20261224 CL/MMR SST-1176 Codex final re-test: the new line carries the picked item and variant barcode (pick_item0, pick_vsc0) to Gem, which gives opret_ordrelinje() the item while the posted number is still that barcode and the item still has the variant, so the variant shown is the one saved when two items share a barcode.
 //                 An edited number drops the pick. The prefilled price follows opret_ordrelinje(): a timed offer (varetilbud) first, then an active campaign price, then the item's or variant's price.
 
 /**

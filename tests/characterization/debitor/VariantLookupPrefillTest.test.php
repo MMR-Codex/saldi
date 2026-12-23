@@ -16,8 +16,8 @@
 // History:
 // 20261219 CL/MMR SST-1176 Created.
 // 20261219 CL/MMR SST-1176 A variant text with a double quote is shown and saved in full (Codex r1).
-// 20261224 CL/MMR SST-1176 Codex final re-test: two items with the same variant barcode save the picked one, a gone variant drops the pick,
-//                 and the new line shows the timed offer or campaign price that Gem saves.
+// 20261224 CL/MMR SST-1176 Codex final re-test: two items with the same variant barcode save the picked one, and a gone variant drops the pick.
+//                 The new line shows the timed offer or campaign price that Gem saves.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
