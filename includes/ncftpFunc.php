@@ -1,5 +1,5 @@
 <?php
-// --- includes/ncftpFunc.php --- ver 5.1.1 --- 2026-12-03 ---
+// --- includes/ncftpFunc.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -21,6 +21,9 @@
 //                 ncftpCanRun() lets a caller check the values before it moves local files; ftpCommandValueIsSafe() also refuses ";" in folder and file names.
 //                 ncftpPutVerified() uploads a file and checks it by downloading it again into a fresh folder.
 // 20261203 CL/MMR SST-1052 ncftpCanRun() and ncftpRun() write one line to the PHP error log when ncftp is not started (a refused value, or proc_open() not available), without the values.
+// 20261224 CL/MMR SST-1099 ncftp goes on after a cd that fails and still exits with 0, so a file could land in, and be checked in, the wrong folder.
+//                 ncftpPutVerified() now sends the folder path in the put and the get instead of cd lines (ncftpFolderCommands()), so a folder that cannot be opened makes the upload fail.
+//                 New ncftpGetFile() fetches a file the same way and never leaves an older download in its place.
 
 if (!function_exists('ftpValueIsSafe')) {
 	/**
@@ -130,6 +133,109 @@ if (!function_exists('ncftpRun')) {
 	}
 }
 
+if (!function_exists('ncftpFolderCommands')) {
+	/**
+	 * Turns folder commands such as ['mkdir bilag', 'cd bilag', 'mkdir kladde_7', 'cd kladde_7'] into commands that do
+	 * not change folder, ['mkdir bilag', 'mkdir bilag/kladde_7'], plus the folder the cd lines lead to, 'bilag/kladde_7'.
+	 * ncftp reports a cd that fails, goes on in the folder it was in and still exits with 0, so a put or get after a
+	 * failed cd works on the wrong folder (SST-1099). With the folder in the put and get themselves, a folder that
+	 * cannot be opened makes the transfer fail instead.
+	 * A mkdir after a cd gets the folder in front of its name; other commands are kept as they are. A cd with nothing
+	 * after it is left out (ncftp only prints its usage for it).
+	 *
+	 * @param mixed $commands
+	 * @return array{0: string[], 1: string}|false The commands without cd lines and the folder ('' for the login
+	 *         folder); false when $commands is not a list, or a cd folder holds a space, a quote, a backslash or one of
+	 *         * ? [ ], which ncftp reads as more than one name or as a pattern (a cd like that never opened the folder).
+	 */
+	function ncftpFolderCommands($commands) {
+		if (!is_array($commands)) {
+			return false;
+		}
+		$kept = array();
+		$folder = '';
+		foreach ($commands as $command) {
+			$command = (string) $command;
+			if (preg_match('/^cd(?:\s+(.*))?$/s', $command, $match)) {
+				$name = isset($match[1]) ? rtrim($match[1]) : '';
+				if ($name === '') {
+					continue;
+				}
+				if (preg_match('/[\s"\'\\\\*?\[\]]/', $name)) {
+					return false;
+				}
+				if (substr($name, 0, 1) === '/') {
+					$folder = rtrim($name, '/');
+					$folder = ($folder === '') ? '/' : $folder;
+				} else {
+					$folder = ncftpRemotePath($folder, rtrim($name, '/'));
+				}
+			} elseif ($folder !== '' && preg_match('/^mkdir\s+(\S.*)$/s', $command, $match)) {
+				$kept[] = 'mkdir ' . ncftpRemotePath($folder, $match[1]);
+			} else {
+				$kept[] = $command;
+			}
+		}
+		return array($kept, $folder);
+	}
+}
+
+if (!function_exists('ncftpRemotePath')) {
+	/**
+	 * Puts a folder from ncftpFolderCommands() in front of a name: ('bilag/kladde_7', 'bilag_12') gives
+	 * 'bilag/kladde_7/bilag_12', ('', 'bilag_12') gives 'bilag_12' and ('/', 'x') gives '/x'.
+	 *
+	 * @param string $folder
+	 * @param string $name
+	 * @return string
+	 */
+	function ncftpRemotePath($folder, $name) {
+		if ($folder === '') {
+			return $name;
+		}
+		return ($folder === '/') ? '/' . $name : $folder . '/' . $name;
+	}
+}
+
+if (!function_exists('ncftpGetFile')) {
+	/**
+	 * Fetches $remoteName from the folder that $dirCommands lead to (e.g. ['cd bilag', 'cd kladde_7']) into
+	 * $workDir/$remoteName. The folder is part of the get (ncftpFolderCommands()), so a folder that cannot be opened
+	 * fetches nothing, and a file left at $workDir/$remoteName by an earlier request is removed first, so it cannot be
+	 * taken for this one (SST-1099).
+	 *
+	 * @param string   $host
+	 * @param string   $user
+	 * @param string   $pass
+	 * @param string[] $dirCommands commands before the get, e.g. ['cd bilag', 'cd kladde_7']
+	 * @param string   $workDir     local folder the file is fetched into
+	 * @param string   $remoteName  file name on the server, without a folder
+	 * @param string   $logFile     ncftp log, relative to $workDir or absolute
+	 * @return bool True when the file is at $workDir/$remoteName afterwards.
+	 */
+	function ncftpGetFile($host, $user, $pass, $dirCommands, $workDir, $remoteName, $logFile) {
+		if (!ncftpCanRun($host, $user, $pass, $dirCommands)) {
+			return false;
+		}
+		$folderCommands = ncftpFolderCommands($dirCommands);
+		if ($folderCommands === false || $remoteName === '' || strpos((string) $remoteName, '/') !== false || !is_dir($workDir)) {
+			return false;
+		}
+		list($commands, $folder) = $folderCommands;
+		$commands[] = 'get ' . ncftpRemotePath($folder, $remoteName);
+		$commands[] = 'bye';
+		if (!ncftpCanRun($host, $user, $pass, $commands)) {
+			return false;
+		}
+		$target = rtrim($workDir, '/') . '/' . $remoteName;
+		if (is_file($target)) {
+			unlink($target);
+		}
+		ncftpRun($host, $user, $pass, $commands, $workDir, $logFile);
+		return is_file($target);
+	}
+}
+
 if (!function_exists('ncftpPutVerified')) {
 	/**
 	 * Uploads $workDir/$localName to the FTP server as $remoteName and checks it by downloading it again.
@@ -137,6 +243,9 @@ if (!function_exists('ncftpPutVerified')) {
 	 * left from an earlier request nor a failed step can count as success. $workDir/$localName itself is never moved or
 	 * removed here. Only when the put worked, the get worked and the copy is identical to the original is the checked
 	 * copy placed at $workDir/$remoteName (where the old shell sequence left it) and true returned.
+	 * The cd lines in $putDirCommands and $getDirCommands are not sent: the folder they lead to is put in front of the
+	 * name in the put and the get (ncftpFolderCommands()), so a folder that cannot be opened makes the upload fail
+	 * instead of placing the file, and finding it again, wherever ncftp stood (SST-1099).
 	 *
 	 * @param string   $host
 	 * @param string   $user
@@ -150,8 +259,17 @@ if (!function_exists('ncftpPutVerified')) {
 	 * @return bool
 	 */
 	function ncftpPutVerified($host, $user, $pass, $putDirCommands, $getDirCommands, $workDir, $localName, $remoteName, $logFile) {
-		$putCommands = array_merge($putDirCommands, array("put $remoteName", 'bye'));
-		$getCommands = array_merge($getDirCommands, array("get $remoteName", 'bye'));
+		if (!ncftpCanRun($host, $user, $pass, $putDirCommands) || !ncftpCanRun($host, $user, $pass, $getDirCommands)) {
+			return false;
+		}
+		$putFolder = ncftpFolderCommands($putDirCommands);
+		$getFolder = ncftpFolderCommands($getDirCommands);
+		if ($putFolder === false || $getFolder === false) {
+			return false;
+		}
+		// Without a folder the put is sent as before; with one, put -z names the file on the server with its folder.
+		$putCommands = array_merge($putFolder[0], array(($putFolder[1] === '') ? "put $remoteName" : "put -z $remoteName " . ncftpRemotePath($putFolder[1], $remoteName), 'bye'));
+		$getCommands = array_merge($getFolder[0], array('get ' . ncftpRemotePath($getFolder[1], $remoteName), 'bye'));
 		$source = rtrim($workDir, '/') . '/' . $localName;
 		if (!ncftpCanRun($host, $user, $pass, $putCommands) || !ncftpCanRun($host, $user, $pass, $getCommands)
 			|| $remoteName === '' || strpos($remoteName, '/') !== false || !is_file($source) || !is_dir($workDir)) {

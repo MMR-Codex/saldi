@@ -218,21 +218,32 @@ final class ncftpFunc extends TestCase
     }
 
     /**
-     * Replaces the recording stub with a small FTP stand-in: put copies into bin/server, get copies back.
-     * bin/mode can make it fail: "put-fails", "get-fails", "get-partial" (writes half the file, exits 7), "get-other".
+     * Replaces the recording stub with a small FTP stand-in on bin/server that behaves like ncftp: a cd into a folder
+     * that does not exist is reported and the stand-in goes on in the folder it was in, and it exits with 0 anyway.
+     * put [-z <local> <remote>] and get <path> work relative to the current folder; get saves under the base name.
+     * Every call appends its commands to bin/stdin_all.
+     * bin/mode can make it fail: "put-fails", "get-fails", "get-partial" (writes half the file, exits 7), "get-other",
+     * "no-mkdir" (the user may not make folders).
      */
     private function useServerStub(string $mode = ''): void
     {
         $stub = "#!/bin/sh\n"
-            . "dir=\$(dirname \"\$0\"); mkdir -p \"\$dir/server\"; mode=\$(cat \"\$dir/mode\" 2>/dev/null)\n"
+            . "dir=\$(dirname \"\$0\"); srv=\"\$dir/server\"; mkdir -p \"\$srv\"; mode=\$(cat \"\$dir/mode\" 2>/dev/null); cwd=.\n"
             . "while IFS= read -r line; do\n"
+            . "  printf '%s\\n' \"\$line\" >> \"\$dir/stdin_all\"\n"
             . "  set -- \$line\n"
             . "  case \"\$1\" in\n"
-            . "    put) [ \"\$mode\" = put-fails ] && exit 3; cp \"\$2\" \"\$dir/server/\$2\" || exit 4 ;;\n"
-            . "    get) [ \"\$mode\" = get-fails ] && exit 5\n"
-            . "         if [ \"\$mode\" = get-partial ]; then head -c 3 \"\$dir/server/\$2\" > \"\$2\"; exit 7; fi\n"
-            . "         if [ \"\$mode\" = get-other ]; then echo other > \"\$2\"; exit 0; fi\n"
-            . "         cp \"\$dir/server/\$2\" \"\$2\" || exit 6 ;;\n"
+            . "    mkdir) [ \"\$mode\" = no-mkdir ] && { echo \"Could not mkdir \$2\"; continue; }; mkdir \"\$srv/\$cwd/\$2\" 2>/dev/null ;;\n"
+            . "    cd) if [ -d \"\$srv/\$cwd/\$2\" ]; then cwd=\"\$cwd/\$2\"; else echo \"Could not chdir to \$2\"; fi ;;\n"
+            . "    put) [ \"\$mode\" = put-fails ] && exit 3\n"
+            . "         if [ \"\$2\" = -z ]; then local=\$3; remote=\$4; else local=\$2; remote=\$2; fi\n"
+            . "         [ -d \"\$(dirname \"\$srv/\$cwd/\$remote\")\" ] || { echo \"put \$remote: No such file or directory\"; continue; }\n"
+            . "         cp \"\$local\" \"\$srv/\$cwd/\$remote\" || exit 4 ;;\n"
+            . "    get) [ \"\$mode\" = get-fails ] && exit 5; local=\$(basename \"\$2\")\n"
+            . "         [ -f \"\$srv/\$cwd/\$2\" ] || { echo \"get \$2: No such file or directory\"; continue; }\n"
+            . "         if [ \"\$mode\" = get-partial ]; then head -c 3 \"\$srv/\$cwd/\$2\" > \"\$local\"; exit 7; fi\n"
+            . "         if [ \"\$mode\" = get-other ]; then echo other > \"\$local\"; exit 0; fi\n"
+            . "         cp \"\$srv/\$cwd/\$2\" \"\$local\" || exit 6 ;;\n"
             . "  esac\n"
             . "done\n"
             . "exit 0\n";
@@ -250,7 +261,7 @@ final class ncftpFunc extends TestCase
         $this->useServerStub();
         file_put_contents($this->work . '/upload.pdf', '%PDF-1.4 new');
         $this->assertTrue($this->putVerified());
-        $this->assertSame('%PDF-1.4 new', file_get_contents($this->root . '/bin/server/bilag_26'));
+        $this->assertSame('%PDF-1.4 new', file_get_contents($this->root . '/bin/server/bilag/bilag_26'));
         $this->assertSame('%PDF-1.4 new', file_get_contents($this->work . '/bilag_26'));
         $this->assertFileExists($this->work . '/upload.pdf', 'the caller decides about the original');
         $this->assertSame(array('bilag_26', 'ftplog', 'upload.pdf'), array_values(array_diff(scandir($this->work), array('.', '..'))), 'no work folders left');
@@ -287,7 +298,7 @@ final class ncftpFunc extends TestCase
         $this->assertFalse($this->putVerified());
         $this->assertFileExists($this->work . '/upload.pdf');
         $this->assertDirectoryExists($this->work . '/bilag_26');
-        $this->assertFileDoesNotExist($this->root . '/bin/server/bilag_26', 'nothing is sent');
+        $this->assertFileDoesNotExist($this->root . '/bin/stdin_all', 'nothing is sent');
     }
 
     public function testPutVerifiedRefusesUnsafeValuesAndMissingFiles(): void
@@ -297,7 +308,109 @@ final class ncftpFunc extends TestCase
         $this->assertFalse(ncftpPutVerified('h', 'u', 'p', array("cd bilag\t"), array('cd bilag'), $this->work, 'upload.pdf', 'bilag_26', 'ftplog'));
         $this->assertFalse(ncftpPutVerified('h', 'u', 'p', array(), array(), $this->work, 'missing.pdf', 'bilag_26', 'ftplog'));
         $this->assertFalse(ncftpPutVerified('h', 'u', 'p', array(), array(), $this->work, 'upload.pdf', '../x', 'ftplog'));
+        $this->assertFileDoesNotExist($this->root . '/bin/stdin_all');
+    }
+
+    /**
+     * SST-1099: ncftp goes on after a cd that fails and exits with 0. When the folder cannot be made or opened, the
+     * upload must fail, nothing may land in the login folder, and an older download must not count as the check.
+     */
+    public function testPutVerifiedFailsWhenTheFolderCannotBeOpened(): void
+    {
+        $this->useServerStub('no-mkdir');
+        file_put_contents($this->work . '/upload.pdf', '%PDF-1.4 new');
+        file_put_contents($this->work . '/bilag_26', 'old download');
+        $this->assertFalse(ncftpPutVerified('h', 'u', 'p', array('mkdir bilag', 'cd bilag', 'mkdir kladde_7', 'cd kladde_7'), array('cd bilag', 'cd kladde_7'), $this->work, 'upload.pdf', 'bilag_26', 'ftplog'));
+        $this->assertFileDoesNotExist($this->root . '/bin/server/bilag_26', 'nothing in the login folder');
+        $this->assertSame('%PDF-1.4 new', file_get_contents($this->work . '/upload.pdf'));
+        $this->assertSame('old download', file_get_contents($this->work . '/bilag_26'));
+    }
+
+    /**
+     * SST-1099: the first folder exists, the second cannot be made. The file must not land in the first folder.
+     */
+    public function testPutVerifiedFailsWhenOnlyTheSecondFolderCannotBeOpened(): void
+    {
+        $this->useServerStub('no-mkdir');
+        mkdir($this->root . '/bin/server/bilag', 0777, true);
+        file_put_contents($this->work . '/upload.pdf', '%PDF-1.4 new');
+        $this->assertFalse(ncftpPutVerified('h', 'u', 'p', array('mkdir bilag', 'cd bilag', 'mkdir kladde_7', 'cd kladde_7'), array('cd bilag', 'cd kladde_7'), $this->work, 'upload.pdf', 'bilag_26', 'ftplog'));
+        $this->assertSame(array(), array_values(array_diff(scandir($this->root . '/bin/server/bilag'), array('.', '..'))));
         $this->assertFileDoesNotExist($this->root . '/bin/server/bilag_26');
+    }
+
+    public function testPutVerifiedSendsTheFolderInThePutAndTheGet(): void
+    {
+        $this->useServerStub();
+        file_put_contents($this->work . '/upload.pdf', '%PDF-1.4 new');
+        $this->assertTrue(ncftpPutVerified('h', 'u', 'p', array('mkdir bilag', 'cd bilag', 'mkdir kladde_7', 'cd kladde_7'), array('cd bilag', 'cd kladde_7'), $this->work, 'upload.pdf', 'bilag_26', 'ftplog'));
+        $this->assertSame('%PDF-1.4 new', file_get_contents($this->root . '/bin/server/bilag/kladde_7/bilag_26'));
+        $this->assertSame("mkdir bilag\nmkdir bilag/kladde_7\nput -z bilag_26 bilag/kladde_7/bilag_26\nbye\nget bilag/kladde_7/bilag_26\nbye\n", file_get_contents($this->root . '/bin/stdin_all'));
+    }
+
+    /**
+     * Without cd lines (the OIOUBL upload) the commands are the same as before.
+     */
+    public function testPutVerifiedWithoutFolderSendsThePlainPut(): void
+    {
+        $this->useServerStub();
+        file_put_contents($this->work . '/faktura.xml', '<xml/>');
+        $this->assertTrue(ncftpPutVerified('h', 'u', 'p', array('set confirm-close no'), array(), $this->work, 'faktura.xml', 'faktura.xml', 'oioftplog'));
+        $this->assertSame("set confirm-close no\nput faktura.xml\nbye\nget faktura.xml\nbye\n", file_get_contents($this->root . '/bin/stdin_all'));
+    }
+
+    public function testGetFileFetchesFromTheFolder(): void
+    {
+        $this->useServerStub();
+        mkdir($this->root . '/bin/server/bilag/kladde_7', 0777, true);
+        file_put_contents($this->root . '/bin/server/bilag/kladde_7/bilag_26', 'right one');
+        file_put_contents($this->work . '/bilag_26', 'old download');
+        $this->assertTrue(ncftpGetFile('h', 'u', 'p', array('cd bilag', 'cd kladde_7'), $this->work, 'bilag_26', 'ftplog.txt'));
+        $this->assertSame('right one', file_get_contents($this->work . '/bilag_26'));
+        $this->assertSame("get bilag/kladde_7/bilag_26\nbye\n", file_get_contents($this->root . '/bin/stdin_all'));
+    }
+
+    /**
+     * SST-1099: when the folder cannot be opened, neither a file with the same name in the login folder nor an older
+     * download is shown.
+     */
+    public function testGetFileFetchesNothingWhenTheFolderCannotBeOpened(): void
+    {
+        $this->useServerStub();
+        mkdir($this->root . '/bin/server', 0777, true);
+        file_put_contents($this->root . '/bin/server/bilag_26', 'misplaced');
+        file_put_contents($this->work . '/bilag_26', 'old download');
+        $this->assertFalse(ncftpGetFile('h', 'u', 'p', array('cd bilag', 'cd kladde_7'), $this->work, 'bilag_26', 'ftplog.txt'));
+        $this->assertFileDoesNotExist($this->work . '/bilag_26');
+    }
+
+    public function testGetFileRefusesUnsafeValues(): void
+    {
+        $this->useServerStub();
+        file_put_contents($this->work . '/bilag_26', 'old download');
+        $this->assertFalse(ncftpGetFile('h', 'u', 'p', array('cd bilag;x'), $this->work, 'bilag_26', 'ftplog.txt'));
+        $this->assertFalse(ncftpGetFile('h', 'u', 'p', array('cd my folder'), $this->work, 'bilag_26', 'ftplog.txt'));
+        $this->assertFalse(ncftpGetFile('h', 'u', 'p', array('cd bilag'), $this->work, '../bilag_26', 'ftplog.txt'));
+        $this->assertFalse(ncftpGetFile('h', 'u', 'p', array('cd bilag'), $this->root . '/missing', 'bilag_26', 'ftplog.txt'));
+        $this->assertFileDoesNotExist($this->root . '/bin/stdin_all');
+        $this->assertSame('old download', file_get_contents($this->work . '/bilag_26'), 'nothing removed when nothing is fetched');
+    }
+
+    public function testFolderCommands(): void
+    {
+        $this->assertSame(array(array('mkdir bilag', 'mkdir bilag/kladde_7'), 'bilag/kladde_7'), ncftpFolderCommands(array('mkdir bilag', 'cd bilag', 'mkdir kladde_7', 'cd kladde_7')));
+        $this->assertSame(array(array('set confirm-close no'), ''), ncftpFolderCommands(array('set confirm-close no')));
+        $this->assertSame(array(array(), 'kladde_7'), ncftpFolderCommands(array('cd ', 'cd', 'cd kladde_7')), 'a cd without a folder is left out');
+        $this->assertSame(array(array(), '/srv/bilag'), ncftpFolderCommands(array('cd /srv/', 'cd bilag')));
+        $this->assertSame(array(array(), '/x'), ncftpFolderCommands(array('cd bilag', 'cd /', 'cd x')));
+        $this->assertSame(array(array(), "Arkiv+2026/(2026)/bilag\xc3\xa6"), ncftpFolderCommands(array('cd Arkiv+2026', 'cd (2026)', "cd bilag\xc3\xa6")));
+        foreach (array('cd my folder', 'cd "bilag"', "cd 'bilag'", 'cd a\\b', 'cd bil*', 'cd bil?', 'cd [b]') as $line) {
+            $this->assertFalse(ncftpFolderCommands(array($line)), $line);
+        }
+        $this->assertFalse(ncftpFolderCommands(false));
+        $this->assertSame('bilag/x', ncftpRemotePath('bilag', 'x'));
+        $this->assertSame('x', ncftpRemotePath('', 'x'));
+        $this->assertSame('/x', ncftpRemotePath('/', 'x'));
     }
 
     /**
