@@ -14,6 +14,10 @@
 //                A creditor may share a debtor's email and phone.
 // 20261105 CL/LH The create response of a debtor and a creditor carries the kontonr it stored.
 // 20261111 CDX/NTR Give each REST class its own fresh database.
+// 20261222 CL/SS SST-1225 Only the main contact e-mail (type hoved or no type) is synced to the customer's email, wherever it is in the list.
+// 20261222 CL/SS SST-1225 CodeRabbit: the response carries the main contact e-mail that was saved; a PUT of only the email changes or removes the main contact e-mail too.
+//                With two main contact e-mails, an empty email removes the first and the second becomes the customer email.
+//                A PUT without contactEmails keeps the rows.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -116,7 +120,32 @@ final class CustomersEndpointTest extends TestCase
         $this->assertSame([['art' => 'D']], $rows, 'stored as a debtor (art D)');
     }
 
-    public function test_contact_emails_round_trip_and_first_one_becomes_the_primary_email(): void
+    /** @return list<array{email:string, email_type:string}> the customer's contact e-mails as the API reads them back */
+    private function contactEmails(int $id): array
+    {
+        $read = $this->read(self::CUSTOMERS, $id);
+        $this->assertSame(200, $read['status'], $read['body']);
+        return array_map(static fn(array $e): array => ['email' => $e['email'], 'email_type' => $e['email_type']], $read['json']['data']['kontakt_emails']);
+    }
+
+    private function storedEmail(int $id): string
+    {
+        $tenant = RestApiEnv::connect(RestApiEnv::testDb());
+        $rows = RestApiEnv::rows($tenant, 'SELECT email FROM adresser WHERE id = $1', [$id]);
+        pg_close($tenant);
+        return (string)$rows[0]['email'];
+    }
+
+    /** @return list<int> the ids of the customer's kontakt_emails rows */
+    private function contactEmailIds(int $id): array
+    {
+        $tenant = RestApiEnv::connect(RestApiEnv::testDb());
+        $rows = RestApiEnv::rows($tenant, 'SELECT id FROM kontakt_emails WHERE konto_id = $1 ORDER BY id', [$id]);
+        pg_close($tenant);
+        return array_map('intval', array_column($rows, 'id'));
+    }
+
+    public function test_contact_emails_round_trip_and_a_typed_one_first_does_not_become_the_customer_email(): void
     {
         $body = $this->customerBody('emails');
         $body['contactEmails'] = [
@@ -127,13 +156,138 @@ final class CustomersEndpointTest extends TestCase
         $this->assertSame(201, $create['status'], $create['body']);
         $id = (int)$create['json']['data']['id'];
 
-        $read = $this->read(self::CUSTOMERS, $id);
+        $this->assertSame([
+            ['email' => 'faktura@example.invalid', 'email_type' => 'faktura'],
+            ['email' => 'ordre@example.invalid', 'email_type' => 'ordre'],
+        ], $this->contactEmails($id));
+        $this->assertSame($body['email'], $this->read(self::CUSTOMERS, $id)['json']['data']['email'], 'the customer email is the one the request sent');
+    }
 
-        $this->assertSame(200, $read['status'], $read['body']);
-        $emails = $read['json']['data']['kontakt_emails'];
-        $this->assertSame(['faktura@example.invalid', 'ordre@example.invalid'], array_column($emails, 'email'));
-        $this->assertSame(['faktura', 'ordre'], array_column($emails, 'email_type'));
-        $this->assertSame('faktura@example.invalid', $read['json']['data']['email'], 'first contact email is synced to adresser.email');
+    public function test_the_main_contact_email_is_the_customer_email_also_last_in_the_list(): void
+    {
+        $body = $this->customerBody('mainlast');
+        $body['contactEmails'] = [
+            ['email' => 'ordre@example.invalid', 'email_type' => 'ordre'],
+            ['email' => 'main-' . $body['phone'] . '@example.invalid', 'email_type' => 'hoved'],
+        ];
+        $create = $this->create(self::CUSTOMERS, $body);
+        $this->assertSame(201, $create['status'], $create['body']);
+        $id = (int)$create['json']['data']['id'];
+
+        $this->assertSame('main-' . $body['phone'] . '@example.invalid', $this->storedEmail($id));
+    }
+
+    public function test_a_put_without_contact_emails_keeps_the_rows_and_the_customer_email(): void
+    {
+        $body = $this->customerBody('notesonly');
+        $body['contactEmails'] = [['email' => 'ordre@example.invalid', 'email_type' => 'ordre']];
+        $create = $this->create(self::CUSTOMERS, $body);
+        $this->assertSame(201, $create['status'], $create['body']);
+        $id = (int)$create['json']['data']['id'];
+        $ids = $this->contactEmailIds($id);
+
+        $put = RestApiEnv::http('PUT', self::CUSTOMERS . '?id=' . $id, ['notes' => 'SST-1225'], RestApiEnv::authHeaders());
+
+        $this->assertSame(200, $put['status'], $put['body']);
+        $this->assertSame($ids, $this->contactEmailIds($id), 'the contact e-mails are not written again');
+        $this->assertSame([['email' => 'ordre@example.invalid', 'email_type' => 'ordre']], $this->contactEmails($id));
+        $this->assertSame($body['email'], $this->storedEmail($id), 'the Ordre address does not become the customer email');
+    }
+
+    public function test_a_put_with_only_the_email_changes_the_customer_email_and_keeps_the_rows(): void
+    {
+        $body = $this->customerBody('emailonly');
+        $body['contactEmails'] = [['email' => 'ordre@example.invalid', 'email_type' => 'ordre']];
+        $create = $this->create(self::CUSTOMERS, $body);
+        $this->assertSame(201, $create['status'], $create['body']);
+        $id = (int)$create['json']['data']['id'];
+        $new = 'ny-' . $body['phone'] . '@example.invalid';
+
+        $put = RestApiEnv::http('PUT', self::CUSTOMERS . '?id=' . $id, ['email' => $new], RestApiEnv::authHeaders());
+
+        $this->assertSame(200, $put['status'], $put['body']);
+        $this->assertSame($new, $this->storedEmail($id));
+        $this->assertSame([['email' => 'ordre@example.invalid', 'email_type' => 'ordre']], $this->contactEmails($id));
+    }
+
+    public function test_the_response_carries_the_main_contact_email_that_became_the_customer_email(): void
+    {
+        $body = $this->customerBody('response');
+        $main = 'main-' . $body['phone'] . '@example.invalid';
+        $body['contactEmails'] = [
+            ['email' => $body['email'], 'email_type' => 'ordre'],
+            ['email' => $main, 'email_type' => 'hoved'],
+        ];
+        $create = $this->create(self::CUSTOMERS, $body);
+        $this->assertSame(201, $create['status'], $create['body']);
+        $id = (int)$create['json']['data']['id'];
+
+        $this->assertSame($main, $this->storedEmail($id));
+        $this->assertSame($main, $create['json']['data']['email'], 'the response says what was saved (it said the request\'s email)');
+    }
+
+    public function test_a_put_with_only_the_email_changes_the_main_contact_email_too(): void
+    {
+        $body = $this->customerBody('emailmain');
+        $body['contactEmails'] = [
+            ['email' => 'ordre@example.invalid', 'email_type' => 'ordre'],
+            ['email' => $body['email'], 'email_type' => 'hoved'],
+        ];
+        $create = $this->create(self::CUSTOMERS, $body);
+        $this->assertSame(201, $create['status'], $create['body']);
+        $id = (int)$create['json']['data']['id'];
+        $ids = $this->contactEmailIds($id);
+        $new = 'ny-' . $body['phone'] . '@example.invalid';
+
+        $put = RestApiEnv::http('PUT', self::CUSTOMERS . '?id=' . $id, ['email' => $new], RestApiEnv::authHeaders());
+
+        $this->assertSame(200, $put['status'], $put['body']);
+        $this->assertSame($new, $this->storedEmail($id));
+        $this->assertSame([
+            ['email' => 'ordre@example.invalid', 'email_type' => 'ordre'],
+            ['email' => $new, 'email_type' => 'hoved'],
+        ], $this->contactEmails($id), 'the main contact e-mail is the new address, as the card\'s E-mail field would make it');
+        $this->assertSame($ids, $this->contactEmailIds($id), 'the rows keep their ids');
+        $this->assertSame([['ordre@example.invalid', 'ordre'], [$new, 'hoved']], array_map(static fn(array $e): array => [$e['email'], $e['email_type']], $put['json']['data']['kontakt_emails']), 'the response lists the rows as saved');
+    }
+
+    public function test_a_put_with_an_empty_email_removes_the_main_contact_email(): void
+    {
+        $body = $this->customerBody('emailempty');
+        $body['contactEmails'] = [
+            ['email' => 'ordre@example.invalid', 'email_type' => 'ordre'],
+            ['email' => $body['email'], 'email_type' => 'hoved'],
+        ];
+        $create = $this->create(self::CUSTOMERS, $body);
+        $this->assertSame(201, $create['status'], $create['body']);
+        $id = (int)$create['json']['data']['id'];
+
+        $put = RestApiEnv::http('PUT', self::CUSTOMERS . '?id=' . $id, ['email' => ''], RestApiEnv::authHeaders());
+
+        $this->assertSame(200, $put['status'], $put['body']);
+        $this->assertSame('', $this->storedEmail($id));
+        $this->assertSame([['email' => 'ordre@example.invalid', 'email_type' => 'ordre']], $this->contactEmails($id), 'only the main contact e-mail is removed, as clearing the card\'s E-mail field does');
+        $this->assertSame([['ordre@example.invalid', 'ordre']], array_map(static fn(array $e): array => [$e['email'], $e['email_type']], $put['json']['data']['kontakt_emails']), 'the response no longer lists the removed row');
+    }
+
+    public function test_a_put_with_an_empty_email_makes_a_second_main_contact_email_the_customer_email(): void
+    {
+        $body = $this->customerBody('emailsecond');
+        $second = 'anden-' . $body['phone'] . '@example.invalid';
+        $body['contactEmails'] = [
+            ['email' => $body['email'], 'email_type' => 'hoved'],
+            ['email' => $second, 'email_type' => 'hoved'],
+        ];
+        $create = $this->create(self::CUSTOMERS, $body);
+        $this->assertSame(201, $create['status'], $create['body']);
+        $id = (int)$create['json']['data']['id'];
+
+        $put = RestApiEnv::http('PUT', self::CUSTOMERS . '?id=' . $id, ['email' => ''], RestApiEnv::authHeaders());
+
+        $this->assertSame(200, $put['status'], $put['body']);
+        $this->assertSame([['email' => $second, 'email_type' => 'hoved']], $this->contactEmails($id), 'only the first main contact e-mail is removed');
+        $this->assertSame($second, $this->storedEmail($id), 'the next main contact e-mail becomes the customer email, as on the card, so the lookups and adresser.email agree');
+        $this->assertSame($second, $put['json']['data']['email']);
     }
 
     public function test_create_without_phone_is_rejected_400(): void
