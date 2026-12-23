@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -321,6 +321,9 @@
 //                 The pick is read in the request block ($lookupPick), the prefill is orderLookupPrefill(), and the new line's description placeholder is HTML-escaped, so a double quote in a variant text no longer cuts it off (Codex r1).
 // 20261223 CL/MMR SST-1063 Review: the alert for a line that could not be added converts its text from ISO-8859-15 only when it is not valid UTF-8.
 //                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
+// 20261224 CL/MMR SST-1176 Codex final re-test: the new line carries the picked item and variant barcode (pick_item0, pick_vsc0) to Gem, which gives opret_ordrelinje() the item
+//                 while the posted number is still that barcode and the item still has the variant, so the variant shown is the one saved when two items share a barcode.
+//                 An edited number drops the pick. The prefilled price follows opret_ordrelinje(): a timed offer (varetilbud) first, then an active campaign price, then the item's or variant's price.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -3018,7 +3021,9 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 					$orderLineSaved = true;
 				} else {
 					// Create the orderlinje using opret_ordrelinje
-					$svar = opret_ordrelinje($id, "", $varenr0Raw, $antal[0], $beskrivelse[0], $pris[0], $rabat[0], $procent[0], $art, $momsfri[0], $posnr_ny[0], 0, $incl_moms, "", "", 0, "", "", "", $lager[0], __LINE__);
+					// SST-1176 the variant picked in the item lookup, while the number is still its barcode
+					$pickedVariantItemId = orderPickedVariantItemId((int)ifset($_POST, 'pick_item0', 0), (string)ifset($_POST, 'pick_vsc0', ''), (string)$varenr0Raw);
+					$svar = opret_ordrelinje($id, "", $varenr0Raw, $antal[0], $beskrivelse[0], $pris[0], $rabat[0], $procent[0], $art, $momsfri[0], $posnr_ny[0], 0, $incl_moms, "", "", 0, "", "", "", $lager[0], __LINE__, $pickedVariantItemId);
 
 					// If the order is created with an error display
 					if (!is_numeric($svar)) {
@@ -6899,6 +6904,10 @@ function ordreside($id, $regnskab, array $lookupPick = array())
 					$gruppe = $prefill['gruppe'];
 					$pris[0] = $prefill['pris'];
 					print "<input type=\"hidden\" name=\"indsat\" value=\"" . $_GET['vare_id'] . "\">";
+					if ($prefill['variant_item_id']) { // SST-1176 Gem saves the picked item's variant, not another item's with the same barcode
+						print "<input type=\"hidden\" name=\"pick_item0\" value=\"" . (int)$prefill['variant_item_id'] . "\">";
+						print "<input type=\"hidden\" name=\"pick_vsc0\" value=\"" . htmlspecialchars((string)ifset($lookupPick, 'variant_barcode', ''), ENT_QUOTES, $charset) . "\">";
+					}
 				}
 				if ($incl_moms || isset($_GET['moms'])) {
 					if (isset($_GET['varenr']) || isset($_GET['moms'])) {
@@ -7567,7 +7576,7 @@ function formatOrderUnitPrice($price)
  * @param string $variantBarcode the picked variant's barcode, raw ('' when no variant was picked)
  * @param string $varenr         the item number on the new line, raw
  * @param string $art            the order's art ('DK' for a credit note gets no variant text, as in opret_ordrelinje())
- * @return array{beskrivelse: string, gruppe: int, pris: float|string}
+ * @return array{beskrivelse: string, gruppe: int, pris: float|string, variant_item_id: int} variant_item_id is the picked item when its variant was found, else 0
  */
 function orderLookupPrefill(int $itemId, string $variantBarcode, string $varenr, string $art): array
 {
@@ -7587,6 +7596,7 @@ function orderLookupPrefill(int $itemId, string $variantBarcode, string $varenr,
 		'beskrivelse' => (string)ifset($r, 'beskrivelse', ''),
 		'gruppe'      => (int)ifset($r, 'gruppe', 0),
 		'pris'        => ifset($r, 'salgspris', ''),
+		'variant_item_id' => 0,
 	);
 	if ($variant && $r) {
 		$variantText = array();
@@ -7606,8 +7616,70 @@ function orderLookupPrefill(int $itemId, string $variantBarcode, string $varenr,
 		if ((float)$variant['variant_salgspris'] > 0 && !$mAntal) {
 			$prefill['pris'] = (float)$variant['variant_salgspris'];
 		}
+		$prefill['variant_item_id'] = $itemId;
+	}
+	if ($r) {
+		// The price opret_ordrelinje() saves for a line without a typed price: a timed offer for now, else an active
+		// campaign price (not a percent campaign, which keeps the price and gives a discount), else the price above.
+		$offerPrice = orderLookupOfferPrice($r, time());
+		if ($offerPrice !== NULL) {
+			$prefill['pris'] = $offerPrice;
+		}
 	}
 	return $prefill;
+}
+
+/**
+ * The offer price opret_ordrelinje() (includes/ordrefunc.php) gives a new line without a typed price at $now (SST-1176):
+ * a timed offer in varetilbud for this weekday, date and time first, then the item's campaign price (special_price) when
+ * the campaign period covers $now and it is not a percent campaign. NULL when neither applies.
+ *
+ * @param array<string, mixed> $item the varer row (id, special_price, specialtype, special_from_date/time, special_to_date/time)
+ * @param int                  $now  a Unix timestamp
+ * @return float|null
+ */
+function orderLookupOfferPrice(array $item, int $now)
+{
+	$itemId = (int)ifset($item, 'id', 0);
+	$weekday = date('N', $now);
+	$time = date('H:i:s', $now);
+	$qtxt = "select salgspris from varetilbud where vare_id='$itemId' and ugedag='$weekday' ";
+	$qtxt .= "and startdag<='$now' and slutdag >='$now' and starttid <='$time' and sluttid >='$time'";
+	if ($itemId && $offer = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+		return (float)$offer['salgspris'];
+	}
+	$date = date('Y-m-d', $now);
+	$fromDate = ifset($item, 'special_from_date', '');
+	$toDate = ifset($item, 'special_to_date', '');
+	$inPeriod = ($fromDate < $date || ($fromDate == $date && ifset($item, 'special_from_time', '') <= $time))
+		&& ($toDate > $date || ($toDate == $date && ifset($item, 'special_to_time', '') >= $time));
+	$specialPrice = (float)ifset($item, 'special_price', 0);
+	if ($inPeriod && $specialPrice && ifset($item, 'specialtype', '') != 'percent') {
+		return $specialPrice;
+	}
+	return NULL;
+}
+
+/**
+ * The item whose variant Gem saves for the new line (SST-1176): the item picked in the item lookup (pick_item0), as long
+ * as the posted number is still the picked variant barcode (pick_vsc0) and that item still has a variant with it.
+ * 0 otherwise (nothing picked, the number was edited, or the variant is gone), and opret_ordrelinje() looks the
+ * number up as before.
+ *
+ * @param int    $itemId        the picked item's id from the form
+ * @param string $pickedBarcode the picked variant barcode from the form, raw
+ * @param string $varenr        the posted item number, raw
+ * @return int
+ */
+function orderPickedVariantItemId(int $itemId, string $pickedBarcode, string $varenr): int
+{
+	$pickedBarcode = strtoupper(trim($pickedBarcode));
+	if ($itemId <= 0 || $pickedBarcode === '' || strtoupper(trim($varenr)) !== $pickedBarcode) {
+		return 0;
+	}
+	$qBarcode = db_escape_string($pickedBarcode);
+	$qtxt = "select id from variant_varer where vare_id = '$itemId' and upper(variant_stregkode) = '$qBarcode'";
+	return db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__)) ? $itemId : 0;
 }
 
 /**
