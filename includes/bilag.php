@@ -430,8 +430,9 @@ function vis_bilag($kilde_id,$kilde,$bilag_id,$fokus,$filnavn,$nfs_mappe){
 		require_once(__DIR__ . '/ncftpFunc.php');
 		// The folder is part of the get, so a folder that cannot be opened fetches nothing. Then the page says so and
 		// shows no file, so an earlier copy with the same name is not offered as this voucher.
+		// When the voucher's name is the same as the file name on the server, the fetched file is already the one shown.
 		if (!ncftpGetFile($box1, $box2, $box3, array("cd $mappe", "cd $undermappe"), "../temp/$db", $bilagfilnavn, "ftplog.txt")
-			|| !copy("../temp/$db/$bilagfilnavn", "../temp/$db/$filnavn")) {
+			|| ($filnavn !== $bilagfilnavn && !copy("../temp/$db/$bilagfilnavn", "../temp/$db/$filnavn"))) {
 			print "<tr><td width=100% align=\"center\" valign=\"middle\">" . findtekst('attachment.ftp_fetch_failed|Bilaget kunne ikke hentes fra FTP-serveren. Tjek, at mappen findes, og at FTP-brugeren har adgang til den.', $sprog_id) . "</td></tr>\n";
 			return;
 		}

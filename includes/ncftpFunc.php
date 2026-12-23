@@ -23,7 +23,7 @@
 // 20261203 CL/MMR SST-1052 ncftpCanRun() and ncftpRun() write one line to the PHP error log when ncftp is not started (a refused value, or proc_open() not available), without the values.
 // 20261224 CL/MMR SST-1099 ncftp goes on after a cd that fails and still exits with 0, so a file could land in, and be checked in, the wrong folder.
 //                 ncftpPutVerified() now sends the folder path in the put and the get instead of cd lines (ncftpFolderCommands()), so a folder that cannot be opened makes the upload fail.
-//                 New ncftpGetFile() fetches a file the same way into a fresh folder; neither an older nor a broken download counts as the file.
+//                 New ncftpGetFile() fetches a file the same way into a fresh folder; neither an older nor a broken download (an error line from ncftp for the get) counts as the file.
 
 if (!function_exists('ftpValueIsSafe')) {
 	/**
@@ -203,7 +203,10 @@ if (!function_exists('ncftpGetFile')) {
 	 * $workDir/$remoteName. The folder is part of the get (ncftpFolderCommands()), so a folder that cannot be opened
 	 * fetches nothing (SST-1099). A file left at $workDir/$remoteName by an earlier request is removed first, and when
 	 * it cannot be removed nothing is fetched. The file is fetched into a fresh folder and only moved into place when
-	 * ncftp exited with 0 and the file is there, so neither an older nor a broken download can count as this one.
+	 * ncftp exited with 0, the file is there and ncftp reported no error for the get, so neither an older nor a broken
+	 * download can count as this one. ncftp exits with 0 also when the server breaks off the transfer (426) and keeps
+	 * the part it got; it then writes «get <path>: could not retrieve remote file.» (or «get <path>: server said: ...»)
+	 * to its output, which is what is checked.
 	 *
 	 * @param string   $host
 	 * @param string   $user
@@ -241,8 +244,15 @@ if (!function_exists('ncftpGetFile')) {
 			$logFile = "$base/$logFile";
 		}
 		$stage = $base . '/ftpget_' . bin2hex(random_bytes(8));
-		$ok = mkdir($stage, 0700)
-			&& ncftpRun($host, $user, $pass, $commands, $stage, $logFile)
+		// The get's own output goes to a file of its own next to the fresh folder and is then written to $logFile.
+		$getLog = "$stage.log";
+		$ok = mkdir($stage, 0700) && ncftpRun($host, $user, $pass, $commands, $stage, $getLog);
+		$output = is_file($getLog) ? (string) file_get_contents($getLog) : '';
+		if (is_file($getLog)) {
+			file_put_contents($logFile, $output);
+			unlink($getLog);
+		}
+		$ok = $ok && !preg_match('/^get\s/m', $output)
 			&& is_file("$stage/$remoteName")
 			&& rename("$stage/$remoteName", $target);
 		if (is_dir($stage)) {

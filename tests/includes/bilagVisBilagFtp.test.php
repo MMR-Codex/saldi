@@ -117,11 +117,38 @@ final class bilagVisBilagFtp extends TestCase
         eval(str_replace('__DIR__', var_export($includes, true), $code));
     }
 
-    private function show(): string
+    private function show(string $displayName = 'view.pdf', string $kilde = 'kassekladde'): string
     {
         ob_start();
-        vis_bilag(7, 'kassekladde', 26, '', 'view.pdf', 'bilag');
+        vis_bilag(7, $kilde, 26, '', $displayName, 'bilag');
         return (string) ob_get_clean();
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: string, 2: string}>
+     */
+    public static function sameNames(): array
+    {
+        return array(
+            'journal voucher named bilag_26' => array('kassekladde', 'bilag/kladde_7', 'bilag_26'),
+            'document named doc_26' => array('historik', 'dokumenter/debitor_7', 'doc_26'),
+        );
+    }
+
+    /**
+     * A voucher whose name is the same as its file name on the server is shown from a clean temp folder (round 2).
+     *
+     * @dataProvider sameNames
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('sameNames')]
+    public function testAVoucherNamedLikeTheServerFileIsShown(string $kilde, string $folder, string $name): void
+    {
+        mkdir($this->root . '/bin/server/' . $folder, 0777, true);
+        file_put_contents($this->root . '/bin/server/' . $folder . '/' . $name, 'right voucher');
+        $html = $this->show($name, $kilde);
+        $this->assertStringContainsString('<iframe', $html);
+        $this->assertStringNotContainsString('Bilaget kunne ikke hentes', $html);
+        $this->assertSame('right voucher', file_get_contents($this->root . '/temp/testdb/' . $name));
     }
 
     public function testTheVoucherIsShownFromItsFolder(): void

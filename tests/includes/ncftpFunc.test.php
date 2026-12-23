@@ -223,7 +223,8 @@ final class ncftpFunc extends TestCase
      * put [-z <local> <remote>] and get <path> work relative to the current folder; get saves under the base name.
      * Every call appends its commands to bin/stdin_all.
      * bin/mode can make it fail: "put-fails", "get-fails", "get-partial" (writes half the file, exits 7), "get-other",
-     * "no-mkdir" (the user may not make folders).
+     * "get-aborted" (writes part of the file and reports it like ncftp does after a 426, exit 0), "no-mkdir" (the user
+     * may not make folders).
      */
     private function useServerStub(string $mode = ''): void
     {
@@ -243,6 +244,7 @@ final class ncftpFunc extends TestCase
             . "         [ -f \"\$srv/\$cwd/\$2\" ] || { echo \"get \$2: No such file or directory\"; continue; }\n"
             . "         if [ \"\$mode\" = get-partial ]; then head -c 3 \"\$srv/\$cwd/\$2\" > \"\$local\"; exit 7; fi\n"
             . "         if [ \"\$mode\" = get-other ]; then echo other > \"\$local\"; exit 0; fi\n"
+            . "         if [ \"\$mode\" = get-aborted ]; then head -c 3 \"\$srv/\$cwd/\$2\" > \"\$local\"; echo \"get \$2: could not retrieve remote file.\"; continue; fi\n"
             . "         cp \"\$srv/\$cwd/\$2\" \"\$local\" || exit 6 ;;\n"
             . "  esac\n"
             . "done\n"
@@ -368,6 +370,7 @@ final class ncftpFunc extends TestCase
         $this->assertTrue(ncftpGetFile('h', 'u', 'p', array('cd bilag', 'cd kladde_7'), $this->work, 'bilag_26', 'ftplog.txt'));
         $this->assertSame('right one', file_get_contents($this->work . '/bilag_26'));
         $this->assertSame("get bilag/kladde_7/bilag_26\nbye\n", file_get_contents($this->root . '/bin/stdin_all'));
+        $this->assertSame(array('bilag_26', 'ftplog.txt'), array_values(array_diff(scandir($this->work), array('.', '..'))), 'the log is kept, no work files left');
     }
 
     /**
@@ -401,7 +404,8 @@ final class ncftpFunc extends TestCase
      */
     public static function failingGets(): array
     {
-        return array('get exits 5' => array('get-fails'), 'get writes part and exits 7' => array('get-partial'));
+        return array('get exits 5' => array('get-fails'), 'get writes part and exits 7' => array('get-partial'),
+            'server breaks off, ncftp reports it and exits 0' => array('get-aborted'));
     }
 
     /**
