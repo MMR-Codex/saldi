@@ -53,6 +53,7 @@
 // 20261218 LOE SST-937 The created/transferred/approved/rejected dates go through datotidTilDatoOgTid(), so a text value cannot stop the slip page with a date() TypeError.
 // 20261218 LOE SST-937 (review) The four slip dates are trimmed before the date rows are drawn, so a space-only value omits the row and does not hide the approved date.
 // 20261218 LOE SST-937 (review) The trimmed dates are display-only ($visOprettet, $visAfsluttet, $visGodkendt, $visAfvist), so the rest of the page still uses the stored values.
+// 20261221 CL/SZ SST-970 The Sum row adds up the piecework share of each employee row, so its «Akkord» cell is no longer empty; both totals start at 0.
 // 20261222 CL/SZ SST-971 An akkordafregning no longer prints its SQL, slip ids and dates at the top of the page for the user «saldi» (debug lines removed).
 
 function ret_loen() {
@@ -1312,6 +1313,8 @@ function ret_loen() {
 				}
 				$f_sum = 0;
 				$t_sum = 0;
+				$t_sum_total  = 0; # 20261221 SST-970
+				$aa_sum_total = 0;
 				if ($loen_art!='aconto' && $loen_art!='regulering') $sum=0;
 				$aa = count($ansat_id);
 				if ($aa<1) $aa++;
@@ -1379,7 +1382,8 @@ function ret_loen() {
 					$loen_skur1[$x]+
 					$loen_skur2[$x];
 					###
-					$t_sum_total += $t_belob[$x];
+					$t_sum_total  += $t_belob[$x];
+					$aa_sum_total += $aa_belob[$x]; # 20261221 SST-970
 					###
 					if ($loen_date[$x] && ($loen_km[$x] || $skur1[$x] || $skur2[$x])){ #20180117
 						$t_km = 0;
