@@ -527,10 +527,11 @@ function flytordre($kladde_id, $ordre_id) {
 			$projektantal=$p;
 			if (substr($art,0,1)=='K') {
 				# 20261223 A posnr < 0 line without an account is skipped below and then deleted with the others, so it would
-				# never reach the journal. Stop with a message instead, as kreditor/bogfor.php does (SST-1208)
+				# never reach the journal. Stop with a message instead, as kreditor/bogfor.php does (SST-1208). The amount is
+				# the one the loop below writes, at 3 decimals as the journal keeps it
 				$q = db_select("select pris,antal,rabat from ordrelinjer where ordre_id=" . (int)$id . " and posnr<0 and (bogf_konto is null or bogf_konto=0)",__FILE__ . " linje " . __LINE__);
 				while ($r = db_fetch_array($q)) {
-					if (afrund($r['pris']*$r['antal']-$r['pris']*$r['antal']*$r['rabat']/100,2)) {
+					if (afrund($r['pris']*$r['antal']-($r['pris']*$r['antal']*$r['rabat']/100),3)) {
 						transaktion("rollback");
 						print "<BODY onLoad=\"javascript:alert('Fakturaen er ikke flyttet til kladden: en lagerlinje p&aring; ordren mangler en bogf&oslash;ringskonto. Tjek lagerkontiene p&aring; varegruppen, eller kontakt DANOSOFT p&aring; telefon 4690 2208')\">";
 						return;

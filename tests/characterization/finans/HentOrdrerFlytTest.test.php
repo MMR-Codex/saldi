@@ -77,6 +77,7 @@
 //                Also when its batch rows were deleted since (Codex on PR #1199).
 // 20261208 CL/LH Bogfør prints the refusal through json_encode() in a script block: a Fakturanr with an HTML entity or a script tag on a refused moved invoice reaches the page escaped (review on PR #1199).
 // 20261223 CL/MMR SST-1208 A supplier invoice with a posnr < 0 line that has an amount but no account is not moved and keeps its lines; one with an amount of 0 is moved as before (review on PR #1565).
+//                 Also amounts under one øre, which the journal keeps at 3 decimals (Codex round 2).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -2040,6 +2041,29 @@ final class HentOrdrerFlytTest extends CharacterizationTestCase
         self::rows('UPDATE ordrelinjer SET bogf_konto = CASE WHEN pris > 0 THEN $1::int ELSE $2::int END WHERE ordre_id = $3 AND posnr < 0', [$stock, $offset, $purchase['id']]);
         $this->moveToJournal($purchase['id'], $kladdeId);
         $this->assertSame('4', (string)self::one('SELECT status FROM ordrer WHERE id = $1', [$purchase['id']])['status'], 'then it is moved');
+
+        // amounts under one øre count too: the journal keeps 3 decimals, so three pairs of 0.004 without an account
+        // (NULL here, 0 below) would be 0.012 lost on each side
+        $fraction = $this->deferredPurchase(self::$fx->creditor(), 1, 'KO');
+        $this->addStockLines($fraction['id'], [[null, 0.004], [null, -0.004], [null, 0.004], [null, -0.004], [null, 0.004], [null, -0.004]]);
+        $zeroAccount = $this->deferredPurchase(self::$fx->creditor(), 1, 'KO');
+        $this->addStockLines($zeroAccount['id'], [[0, 0.001], [0, -0.001]]);
+        foreach ([[$fraction['id'], 6], [$zeroAccount['id'], 2]] as [$orderId, $lines]) {
+            $html = $this->hentordrerPage("kladde_id=$kladdeId&ordre_id=$orderId");
+            $this->assertStringContainsString('en lagerlinje p&aring; ordren mangler en bogf&oslash;ringskonto', $html, "order $orderId: the page says why");
+            $this->assertSame([], $this->journalLines($kladdeId, $orderId), "order $orderId: no journal line is written");
+            $this->assertSame('3', (string)self::one('SELECT status FROM ordrer WHERE id = $1', [$orderId])['status'], "order $orderId: it stays at status 3");
+            $this->assertSame((string)$lines, (string)self::one('SELECT count(*) AS n FROM ordrelinjer WHERE ordre_id = $1 AND posnr < 0', [$orderId])['n'], "order $orderId: its stock lines are kept");
+        }
+        self::rows('UPDATE ordrelinjer SET bogf_konto = CASE WHEN pris > 0 THEN $1::int ELSE $2::int END WHERE ordre_id = $3 AND posnr < 0', [$stock, $offset, $fraction['id']]);
+        $this->moveToJournal($fraction['id'], $kladdeId);
+        $stockAmounts = [];
+        foreach ($this->journalLines($kladdeId, $fraction['id']) as [$side, , $account, $amount]) {
+            if (in_array(abs($account), [$stock, $offset], true)) {
+                $stockAmounts[abs($account)] = [$side, $amount];
+            }
+        }
+        $this->assertSame([$stock => ['debet', 0.012], $offset => ['kredit', 0.012]], $stockAmounts, 'with accounts, the three pairs reach the journal as 0.012 on each side');
     }
 
     /** Kassekladde > Gem with "-" in the Bilag field of the given lines, which deletes them (kontroller() in kassekladde.php). */
