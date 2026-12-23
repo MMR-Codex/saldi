@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---------debitor/genfakturer.php-----ver 5.1.1-----2026-11-17------
+// ---------debitor/genfakturer.php-----ver 5.1.1-----2026-12-23------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -44,6 +44,8 @@
 // 20261117 CL/ASR genfakt() copies the lines' rabatart and omvbet and the order's omvbet.
 //                 A discount in kr per unit became a percentage on the copy, and a reverse-charge line was charged VAT.
 //                 With Opdater priser, the copy's total counts a discount in kr per unit as kr.
+// 20261223 CL/MMR SST-1046 Komplet delivers and posts the copy in one transaction: bogfor() runs with $callerOwnsTransaction, and the page commits only when both answered OK and no write failed.
+//                 A copy bogfor() refuses is rolled back, so its delivery no longer takes the stock; a posting that stops the page leaves the transaction uncommitted, so it is rolled back too.
 
 @session_start();
 $s_id=session_id();
@@ -159,15 +161,22 @@ if ($_POST) {
 			list($id,$pbs)=explode(",",genfakt($ordre_id[$q],$org_nr,$fakt_dato,$opdat_pris,$opdat_text,$slet_gfdato,$regnaar,$komplet ? $newDate : null));
 
 			if ($komplet) {
-				levering($id,'on','on');
-				$svar=bogfor($id,'on','on');
+				# SST-1046: delivery and posting are one unit. levering() changes the stock outside any transaction of its own,
+				# so the page owns the transaction and commits only when both answered OK and no write failed.
+				transaktion('begin');
+				$svar=levering($id,'on','on');
+				if ($svar=='OK') $svar=bogfor($id,'on','on',true);
+				if ($svar=='OK' && !empty($GLOBALS['db_modify_fejl'])) $svar="Database write failed while posting order $id";
 				if ($svar != 'OK') {
+					transaktion('rollback');
 					if (strpos($svar,'invoicedate prior to')) $tekst="Genfaktureringsdato før fakturadato";
 					else $tekst="Der er konstateret en ubalance i posteringssummen, kontakt venligst Danosoft på tlf. +45 46902208";
 					// The invoices posted before this one still have to be sent, so the run stops and shows the receipt.
 					$stopText=$tekst." (".html_entity_decode((string)$svar,ENT_QUOTES,'UTF-8').")";
 					break;
 				}
+				transaktion('commit');
+				shopSyncDrainQueue(); # bogfor() leaves the webshop update to the owner of the transaction
 				$r=db_fetch_array(db_select("select fakturanr,udskriv_til from ordrer where id='".(int)$id."'",__FILE__ . " linje " . __LINE__));
 				$posted[]=$r ? $r['fakturanr'] : '';
 			} else {
