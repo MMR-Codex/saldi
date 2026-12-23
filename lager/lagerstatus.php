@@ -79,6 +79,7 @@
 // MB-31 - one <input> per grid search column (see $lsSFields further down); every such box uses this
 // same markup.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261218 CL/MMR SST-1184 $lagervare/$batchvare start as empty arrays, so the report opens (empty) when no item group is stock-tracked instead of stopping with a TypeError.
 // 20261220 CL/MMR SST-1168 Ret skæve lagertal sets the warehouse's stock on one of its lagerstatus rows and the others to 0, as lagerreguler() does; set on every row, two rows of a warehouse were counted twice by the delivery.
 //                 Only stock rows that are locked and read again after the batch balance are written, so a row another user adds meanwhile keeps its stock (Codex, lagerstatusRepairRows()).
 //                 The item card is set from the batches of all the warehouses in one read with the item locked, so a move or a sale committed while the warehouses are repaired is counted once.
@@ -236,6 +237,7 @@ $lsPrintZStock = $zStock;
 $lsPrintShowClosed = $showClosed;
 
 $x=0;
+$lagervare = $batchvare = array(); // SST-1184 stays empty when no item group is stock-tracked; in_array() below needs an array
 $qtxt = "select kodenr, box9 from grupper where art = 'VG' and box8 = 'on' and fiscal_year = '$regnaar'";
 $q1= db_select($qtxt,__FILE__ . " linje " . __LINE__);
 while ($r1=db_fetch_array($q1)) {

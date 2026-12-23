@@ -301,11 +301,15 @@
 // 20261210 CL/MMR MB-178 Review (Greptile): the text lookup exemption at the permission lines reads the id with (int), as the page does.
 // 20261210 CL/MMR SST-1031 Merge of master (SST-967): the print/send handler takes the case card's email raw, as it does the form email, so its update escapes it once.
 //                 The redirect of a general copy of an OT on a case checks the posted order against the case the page was admitted for (sag_workflow_order_ok()) before it reads it.
+// 20261214 CL/MMR SST-1100 The customer card's Bemærkning in the red line under the order header is shown as text (customerNotesHtml()), not as part of the page.
+//                 In the same block: the else after the Valuta row has braces, topline_settings.php is included by __DIR__ and two lines in a commented-out block are indented with tabs.
 // 20261215 CL/SS SST-821 Print (inline) passes this order and its returside to the print, so Tilbage after printing comes back to the order and from there to where it was opened (e.g. Kassespor).
 // 20261217 CL/MMR SST-1083 Opret fragtbrev til Danske Fragtmænd only runs on a POST, under a row lock on the order, and asks DFM nothing when the order already has a consignment.
 //                 fedex_label is set only when DFM saved a consignment (201), and the POST redirects (PRG) and shows the answer once after it.
 //                 The DFM credentials are no longer logged to a fixed debug file outside the regnskab.
 //                 The block reads the posted pickup group as an integer and its optional fields with ifset(), and includes dfm_consignment.php from __DIR__.
+// 20261217 CL/MMR SST-1159 Opening an order without a delivery address no longer stops with «column "shop_id" does not exist» on a database whose ordrer table has no shop_id column.
+//                 There no order counts as a webshop order, so the delivery fields are filled as on any other order.
 // 20261218 CL/MMR Merged master into MB-178.
 
 /**
@@ -575,6 +579,7 @@ include_once(__DIR__ . '/orderIncludes/defaultInvoiceDate.php');
 include_once(__DIR__ . '/orderIncludes/orderLineReplay.php');
 include_once(__DIR__ . '/orderIncludes/einvoiceCvr.php');
 include_once(__DIR__ . '/../includes/stdFunc/orderLinePositions.php');
+include_once(__DIR__ . '/../includes/stdFunc/customerNotes.php');
 
 // AJAX endpoint: clear persisted delivery address fields for an order (ntr variant)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['clear_delivery']) && isset($_POST['id']) && is_numeric($_POST['id'])) {
@@ -5749,13 +5754,13 @@ function ordreside($id, $regnskab)
 		print "<input class='inputbox' style='text-align:right;width:60px' type='text' name='momssats' ";
 		print "value=\"" . dkdecimal($momssats, 2) . "\" onchange='javascript:docChange = true;' $disabled>%</td></tr>\n";
 		/*
-    	print "<tr><td colspan=2>Send pr. mail&nbsp;</td><td><input class = 'inputbox' type=\"checkbox\" name=\"mail_fakt\" onchange=\"javascript:docChange = true;\" $mail_fakt></td>\n";
+		print "<tr><td colspan=2>Send pr. mail&nbsp;</td><td><input class = 'inputbox' type=\"checkbox\" name=\"mail_fakt\" onchange=\"javascript:docChange = true;\" $mail_fakt></td>\n";
 		if ($lev_pbs_nr) {
 			if ($pbs == "FI") $pbs_fi='checked';
 			elseif ($pbs == "BS") $pbs_bs='checked';
 			$title="PBS udsender FI indbetalingskort";
 			if (!$pbs_bs) { #naeste linje ingen apostrof omkring $pbs_fi
-        print "<td colspan=\"2\" title=\"$title\">Faktura via PBS (FI)</td><td title=\"$title\"><input class = 'inputbox' type=\"checkbox\" name=\"pbs_fi\" $pbs_fi onchange=\"javascript:docChange = true;\"></td></tr>\n";
+				print "<td colspan=\"2\" title=\"$title\">Faktura via PBS (FI)</td><td title=\"$title\"><input class = 'inputbox' type=\"checkbox\" name=\"pbs_fi\" $pbs_fi onchange=\"javascript:docChange = true;\"></td></tr>\n";
 				if ($pbs_nr && !$pbs_fi) print "<tr><td colspan=\"2\"><td>\n";
 			}
 			$title="Opkr&aelig;ves via PBS betalingsservice";
@@ -5895,8 +5900,9 @@ function ordreside($id, $regnskab)
 			print "<td><input style=\"width:130px;\" class = 'inputbox' name=\"ny_valuta\" value=\"$valuta\" onfocus=\"document.forms[0].fokus.value=this.name;\"></td><td>";
 			if ($valutakurs != 100) print "($valutakurs)";
 			print "</td>\n";
-		} else //print "<tr><td colspan=\"2\" width=\"200\">\n"; # udkommenteret 15052014
+		} else { //print "<tr><td colspan=\"2\" width=\"200\">\n"; # udkommenteret 15052014
 			print "</tr>\n";
+		}
 		$ansat = array();
 		$r = db_fetch_array(db_select("select id from adresser where art = 'S'", __FILE__ . " linje " . __LINE__));
 		if (isset($r['id'])) {
@@ -6010,7 +6016,7 @@ function ordreside($id, $regnskab)
 		// (address on top, extra fields below). The "Show delivery address" checkbox then
 		// controls only whether the address block is visible, while extra fields always show.
 		$showBothAddrExtra = get_settings_value("showBothAddrExtra", "ordre", "off") === "on";
-		include("../includes/topline_settings.php");
+		include(__DIR__ . '/../includes/topline_settings.php');
 
 		if ($showBothAddrExtra) {
 			// New mode: checkbox governs address visibility, extra fields always below.
@@ -6386,7 +6392,8 @@ function ordreside($id, $regnskab)
 		# SST-967 the notes belong to the order's customer row - the id the page proved - so a number in the
 		# request cannot pull another customer's notes onto this order.
 		$row2 = db_fetch_array(db_select("select notes from adresser where id = '" . (int) $konto_id . "' and art = 'D'", __FILE__ . " linje " . __LINE__)); #20142403-1
-		$notes = str_replace("\n", "<br>", if_isset($row2, NULL, 'notes'));
+		# SST-1100 the note is shown as text, not as part of the page.
+		$notes = customerNotesHtml(ifset($row2, 'notes'), $charset);
 		if ($notes) print "<tr><td colspan=\"3\" witdh=\"100%\" style=\"color: rgb(255,0,0)\">$notes</td></tr>\n";
 		/*
 		$query = db_select("select notes from adresser where kontonr = '$kontonr' and art = 'D'",__FILE__ . " linje " . __LINE__);
@@ -7489,13 +7496,20 @@ function ordreside($id, $regnskab)
 /**
  * Tell whether an order came from a webshop, i.e. it has a shop order id (ordrer.shop_id set and not 0).
  * Such orders are created by insert_shop_order() in api/rest_api.php or through api/v2/ordrer.php.
+ * Some older databases have no shop_id column (includes/opdat_4.0.php never added it there); they hold no such orders.
  *
  * @param int|string|null $orderId The order id (ordrer.id).
  * @return bool True when the order has a non-zero shop_id.
  */
 function orderIsWebshopOrder($orderId) {
+	static $hasShopId = null;
 	$orderId = (int)$orderId;
 	if (!$orderId) return false;
+	if ($hasShopId === null) {
+		include_once(__DIR__ . '/../includes/database/compatibility.php');
+		$hasShopId = db_column_exists('ordrer', 'shop_id');
+	}
+	if (!$hasShopId) return false;
 	$qtxt = "select shop_id from ordrer where id = '$orderId'";
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 	return $r && (int)$r['shop_id'] !== 0;
