@@ -6,7 +6,8 @@
 // disabled, so a browser does not post them; the save used to store Att. (kontakt) from the customer card, clear
 // Att. tlf. (kontakt_tlf), and store the other header fields blank or from the card.
 // Gem on an OT also keeps its delivery date (with and without quick invoicing, also an empty one) and leaves the
-// customer's delivery addresses (delivery_addresses) alone.
+// customer's delivery addresses (delivery_addresses) alone. Opening an OT without a delivery address, or showing its delivery
+// address (Vis leveringsadresse), does not fill it from the customer's primary delivery address.
 // An ordinary order still saves the header as typed, and an order made from the customer still takes the card.
 //
 // Each request runs debitor/ordre.php in a child process (run_debitor_order_page.php) and posts the form the page drew,
@@ -17,6 +18,7 @@
 // 20261223 CL/MMR SST-1227 Created.
 //                 Codex round 1: the delivery date (quick invoicing on and off, an empty one) and the customer's delivery addresses.
 //                 A phone number with an apostrophe, as the live twin escapes the stored values itself.
+//                 Codex round 2: an OT without a delivery address, opened and saved with the delivery address shown.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -61,11 +63,14 @@ final class OriginalQuoteHeaderSaveTest extends CharacterizationTestCase
     private int $caseId = 0;
     /** grupper DIV 3 box4 (hurtigfakturering) before the test, restored in tearDown() */
     private ?array $quickInvoicing = null;
+    /** @var list<array<string, string>> the «Vis leveringsadresse» settings rows before the test, restored in tearDown() */
+    private array $showDelivery = [];
 
     protected function setUp(): void
     {
         $this->quickInvoicing = self::one("SELECT box4 FROM grupper WHERE art = 'DIV' AND kodenr = 3");
         $this->quickInvoicingOn(false);
+        $this->showDelivery = self::rows("SELECT id, var_value FROM settings WHERE var_name = 'vis_lev_addr' AND var_grp = 'ordrer'");
         // The card has no Att. and other details, so a header read from the card shows up in every column.
         $this->debtor = self::$fx->debtor(['betalingsbet' => 'Netto', 'betalingsdage' => 8]);
         self::rows("UPDATE adresser SET kontakt = '', tlf = '99999999', cvrnr = '87654321' WHERE id = $1", [$this->debtor['id']]);
@@ -81,6 +86,15 @@ final class OriginalQuoteHeaderSaveTest extends CharacterizationTestCase
             self::rows("UPDATE grupper SET box4 = $1 WHERE art = 'DIV' AND kodenr = 3", [$this->quickInvoicing['box4']]);
         }
         self::rows('DELETE FROM delivery_addresses WHERE account_id = $1', [$this->debtor['id']]);
+        $keep = array_map(static fn(array $r): int => (int)$r['id'], $this->showDelivery);
+        foreach (self::rows("SELECT id FROM settings WHERE var_name = 'vis_lev_addr' AND var_grp = 'ordrer'") as $r) {
+            if (!in_array((int)$r['id'], $keep, true)) {
+                self::rows('DELETE FROM settings WHERE id = $1', [(int)$r['id']]);
+            }
+        }
+        foreach ($this->showDelivery as $r) {
+            self::rows('UPDATE settings SET var_value = $1 WHERE id = $2', [$r['var_value'], (int)$r['id']]);
+        }
         foreach ($this->orders as $orderId) {
             self::rows('DELETE FROM ordrelinjer WHERE ordre_id = $1', [$orderId]);
             self::rows('DELETE FROM ordrer WHERE id = $1', [$orderId]);
@@ -249,6 +263,56 @@ final class OriginalQuoteHeaderSaveTest extends CharacterizationTestCase
         $this->press($orderId, 'save', 'Gem');
         $this->assertSame($before, $this->deliveryAddresses(), 'nor a second Gem');
         $this->assertSame(self::expected(), $this->header($orderId));
+    }
+
+    /** @return array<string, string> the order's delivery fields */
+    private function delivery(int $orderId): array
+    {
+        return self::one('SELECT lev_navn, lev_addr1, lev_postnr FROM ordrer WHERE id = $1', [$orderId]);
+    }
+
+    /** An order of the given art without a delivery address, for a customer whose primary delivery address is Current. */
+    private function orderWithoutDeliveryAddress(string $art): int
+    {
+        self::rows(
+            "INSERT INTO delivery_addresses (account_id, company_name, address_line1, postal_code, city, country, is_primary, sort_order)
+             VALUES ($1, 'Current', 'Now 1', '1000', 'Kobenhavn K', 'Danmark', true, 0)",
+            [$this->debtor['id']]
+        );
+        $orderId = $this->order($art, true);
+        self::rows(
+            "UPDATE ordrer SET lev_navn = '', lev_addr1 = '', lev_addr2 = '', lev_postnr = '', lev_bynavn = '', lev_land = '',
+                               lev_kontakt = '', lev_email = '' WHERE id = $1",
+            [$orderId]
+        );
+        return $orderId;
+    }
+
+    public function test_showing_the_delivery_address_of_an_original_quote_without_one_leaves_it_empty(): void
+    {
+        $orderId = $this->orderWithoutDeliveryAddress('OT');
+        $addresses = $this->deliveryAddresses();
+        $empty = ['lev_navn' => '', 'lev_addr1' => '', 'lev_postnr' => ''];
+        $expected = array_merge(self::expected(), array_fill_keys(['lev_navn', 'lev_addr1', 'lev_addr2', 'lev_postnr', 'lev_bynavn', 'lev_land', 'lev_kontakt', 'lev_email'], ''));
+
+        $this->page("id=$orderId");
+        $this->assertSame($empty, $this->delivery($orderId), 'opening the OT with the delivery address hidden');
+        $this->press($orderId, 'save', 'Gem', ['vis_lev_addr' => 'on']); // Vis leveringsadresse: the page saves with Gem
+        $this->assertSame($empty, $this->delivery($orderId), 'showing the delivery address');
+        $this->page("id=$orderId");
+        $this->assertSame($empty, $this->delivery($orderId), 'opening the OT with the delivery address shown');
+        $this->press($orderId, 'save', 'Gem');
+        $this->page("id=$orderId");
+        $this->assertSame($expected, $this->header($orderId), 'saving and opening it again keeps the whole header');
+        $this->assertSame($addresses, $this->deliveryAddresses(), 'the customer\'s delivery addresses are unchanged');
+    }
+
+    public function test_an_ordinary_order_without_a_delivery_address_still_takes_the_primary_one_when_it_is_shown(): void
+    {
+        $orderId = $this->orderWithoutDeliveryAddress('DO');
+        $this->press($orderId, 'save', 'Gem', ['vis_lev_addr' => 'on']);
+        $this->page("id=$orderId");
+        $this->assertSame(['lev_navn' => 'Current', 'lev_addr1' => 'Now 1', 'lev_postnr' => '1000'], $this->delivery($orderId), 'as before');
     }
 
     public function test_gem_on_an_ordinary_order_still_saves_its_delivery_address_for_the_customer(): void

@@ -314,7 +314,8 @@
 // 20261223 CL/MMR SST-1227 Gem, Udskriv and Send on an original quote (OT) keep its stored header (name, address, Att., Att. tlf., CVR, EAN, phone, order date, terms, VAT rate and delivery address).
 //                 Those fields are drawn disabled and not posted, so the save no longer stores them blank or reads the customer card again.
 //                 Gem on an OT keeps its delivery date (also with quick invoicing) and no longer changes the customer's delivery addresses.
-//                 The request values read next to the change use ifset(), so a field the OT does not post raises no warning.
+//                 Opening an OT (or showing its delivery address) no longer fills an empty delivery address from the customer's primary one.
+//                 The print/send handler and the request reads of the save use ifset() instead of the legacy if_isset() (not kontonr and konto_id, which #1590 rewrites), so a field the OT does not post raises no warning.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -1461,7 +1462,7 @@ if (($b_submit || isset($_POST['udskriv_til'])) && $id = $_POST['id']) {
 	if ($id && !sag_workflow_order_ok($id)) {
 		sag_workflow_refuse();
 	}
-	$sum = if_isset($_POST, NULL, 'sum');
+	$sum = ifset($_POST, 'sum');
 
 	$phone = trim((string) ifset($_POST, 'phone', ''));
 	$phone = str_replace(' ', '', $phone); # 20261118 SST-1031 escaped once in the update below, after the length limit
@@ -1469,7 +1470,7 @@ if (($b_submit || isset($_POST['udskriv_til'])) && $id = $_POST['id']) {
 	$email = trim($_POST['email']);
 	$email = str_replace(' ', '', $email);
 	if (substr($email, 0, 11) == "debitoripad") {
-		$q = db_select("select email, firmanavn, phone, addr1, postnr, bynavn from ordrer where id='" . (int)if_isset($_GET, 0, 'id') . "'", __FILE__ . " linje " . __LINE__);
+		$q = db_select("select email, firmanavn, phone, addr1, postnr, bynavn from ordrer where id='" . (int)ifset($_GET, 'id', 0) . "'", __FILE__ . " linje " . __LINE__);
 		$r = db_fetch_array($q);
 		$email = $r["email"];
 		$phone = $r["phone"];
@@ -1560,8 +1561,8 @@ if (isset($_POST['opdat_mailtext'])) {
 	if ($id && !sag_workflow_order_ok($id)) {
 		sag_workflow_refuse();
 	}
-	$mail_subj = db_escape_string(if_isset($_POST['mail_subj']));
-	$mail_text = db_escape_string(str_replace("\n", "<br>", if_isset($_POST['mail_text'])));
+	$mail_subj = db_escape_string(ifset($_POST, 'mail_subj'));
+	$mail_text = db_escape_string(str_replace("\n", "<br>", ifset($_POST, 'mail_text')));
 	db_modify("update ordrer set mail_subj='$mail_subj',mail_text='$mail_text' where id='$id'", __FILE__ . " linje " . __LINE__);
 }
 
@@ -1608,7 +1609,7 @@ if (isset($_REQUEST['newAccountNo']) && $newAccountNo = $_REQUEST['newAccountNo'
 
 if ($b_submit) {
 
-	$fokus = if_isset($_POST['fokus']);
+	$fokus = ifset($_POST, 'fokus');
 	if (strstr($b_submit, "Del ordre")) $b_submit = "del_ordre";
 	$ordrenr = $_POST['ordrenr'];
 	$kred_ord_id = $_POST['kred_ord_id'];
@@ -1643,7 +1644,7 @@ if ($b_submit) {
 		$phone = substr($phone, 0, 15);
 	}
 	if (substr($email, 0, 11) == "debitoripad") {
-		$q = db_select("select email, firmanavn, phone, addr1, postnr, bynavn from ordrer where id='" . (int)if_isset($_GET, 0, 'id') . "'", __FILE__ . " linje " . __LINE__);
+		$q = db_select("select email, firmanavn, phone, addr1, postnr, bynavn from ordrer where id='" . (int)ifset($_GET, 'id', 0) . "'", __FILE__ . " linje " . __LINE__);
 		$r = db_fetch_array($q);
 		# 20261118 SST-1031 escaped like the form values they replace; phone is escaped where it is used
 		$email = db_escape_string((string) $r["email"]);
@@ -1658,21 +1659,21 @@ if ($b_submit) {
 	$kontakt = isset($_POST['kontakt']) ? db_escape_string(trim($_POST['kontakt'])) : '';
 	$kontakt_tlf = isset($_POST['kontakt_tlf']) ? db_escape_string(trim($_POST['kontakt_tlf'])) : '';
 	$kundeordnr = isset($_POST['kundeordnr']) ? db_escape_string(trim($_POST['kundeordnr'])) : '';
-	$lev_navn   = db_escape_string(trim(if_isset($_POST, NULL, 'lev_navn')));
-	$lev_addr1  = db_escape_string(trim(if_isset($_POST, NULL, 'lev_addr1')));
-	$lev_addr2  = db_escape_string(trim(if_isset($_POST, NULL, 'lev_addr2')));
-	$lev_postnr = trim(if_isset($_POST, NULL, 'lev_postnr'));
-	$lev_bynavn = trim(if_isset($_POST, NULL, 'lev_bynavn'));
-	$lev_email  = db_escape_string(trim(if_isset($_POST, NULL, 'lev_email')));
-	$lev_land   = db_escape_string(trim(if_isset($_POST, NULL, 'lev_land')));
+	$lev_navn   = db_escape_string(trim(ifset($_POST, 'lev_navn')));
+	$lev_addr1  = db_escape_string(trim(ifset($_POST, 'lev_addr1')));
+	$lev_addr2  = db_escape_string(trim(ifset($_POST, 'lev_addr2')));
+	$lev_postnr = trim(ifset($_POST, 'lev_postnr'));
+	$lev_bynavn = trim(ifset($_POST, 'lev_bynavn'));
+	$lev_email  = db_escape_string(trim(ifset($_POST, 'lev_email')));
+	$lev_land   = db_escape_string(trim(ifset($_POST, 'lev_land')));
 
 
 
 	if ($lev_postnr && !$lev_bynavn) $lev_bynavn = bynavn($lev_postnr);
 	$lev_bynavn = db_escape_string((string) $lev_bynavn); # 20261118 SST-1031 escaped once here, also the bynavn() result,
 	$lev_postnr = db_escape_string((string) $lev_postnr); # as on the account-card path; the queries below use them as they are
-	$lev_kontakt = if_isset($_POST, NULL, 'lev_kontakt') ? db_escape_string(trim($_POST['lev_kontakt'])) : '';
-	$vis_lev_addr = if_isset($_POST, NULL, 'vis_lev_addr');
+	$lev_kontakt = ifset($_POST, 'lev_kontakt') ? db_escape_string(trim($_POST['lev_kontakt'])) : '';
+	$vis_lev_addr = ifset($_POST, 'vis_lev_addr');
 	if ($vis_lev_addr != 'on') $vis_lev_addr = ''; // ordrer.vis_lev_addr er varchar(2) ('on'/''): 'off' fra gemt brugerindstilling overflow'er og vaelter hele ordre-opdateringen
 	update_settings_value("vis_lev_addr", "ordrer", $vis_lev_addr, "If the adress field should be showen as standard value", $bruger_id);
 
@@ -1680,34 +1681,34 @@ if ($b_submit) {
 	$felt_2 = db_escape_string(trim($_POST['felt_2']));
 	$felt_3 = db_escape_string(trim($_POST['felt_3']));
 	$felt_4 = db_escape_string(trim($_POST['felt_4']));
-	$felt_5 = db_escape_string(trim(if_isset($_POST['felt_5'])));
+	$felt_5 = db_escape_string(trim(ifset($_POST, 'felt_5')));
 	if ($vis_saet) {
 		$felt_2 = usdecimal($felt_2, 2);
 		$felt_4 = usdecimal($felt_4, 2);
-		$felt_5 = db_escape_string(trim(if_isset($_POST['kasse'])));
+		$felt_5 = db_escape_string(trim(ifset($_POST, 'kasse')));
 	}
-	$ordredate = usdate(if_isset($_POST['ordredato']));
-	$levdato = trim(if_isset($_POST, NULL, 'levdato'));
+	$ordredate = usdate(ifset($_POST, 'ordredato'));
+	$levdato = trim(ifset($_POST, 'levdato'));
 	#  $genfakt = trim(if_isset($_POST['genfakt']));
-	$fakturadato    = trim(if_isset($_POST, NULL, 'fakturadato'));
+	$fakturadato    = trim(ifset($_POST, 'fakturadato'));
 	if ($b_submit == 'doInvoice' && !$fakturadato) $fakturadato = dkdato(default_invoice_date($id, $ordredate));
-	$cvrnr          = db_escape_string(trim(if_isset($_POST, NULL, 'cvrnr')));
+	$cvrnr          = db_escape_string(trim(ifset($_POST, 'cvrnr')));
 	$procenttillag  = usdecimal($procenttillag, 2);
-	$institution    = db_escape_string(trim(if_isset($_POST, NULL, 'institution')));
-	$moms           = if_isset($_POST, NULL, 'moms') * 1;
-	$betalingsbet   = if_isset($_POST, NULL, 'betalingsbet');
-	$betalingsdage  = if_isset($_POST, NULL, 'betalingsdage') * 1;
-	$valuta         = if_isset($_POST, NULL, 'valuta');
-	$ny_valuta      = if_isset($_POST, NULL, 'ny_valuta');
-	$projekt        = if_isset($_POST, NULL, 'projekt');
+	$institution    = db_escape_string(trim(ifset($_POST, 'institution')));
+	$moms           = ifset($_POST, 'moms') * 1;
+	$betalingsbet   = ifset($_POST, 'betalingsbet');
+	$betalingsdage  = ifset($_POST, 'betalingsdage') * 1;
+	$valuta         = ifset($_POST, 'valuta');
+	$ny_valuta      = ifset($_POST, 'ny_valuta');
+	$projekt        = ifset($_POST, 'projekt');
 	if (!isset($projekt[0])) $projekt[0] = 0;
-	$formularsprog   = if_isset($_POST, 'Dansk', 'sprog');
+	$formularsprog   = ifset($_POST, 'sprog', 'Dansk');
 	
-	$lev_adr         = trim(if_isset($_POST, NULL, 'lev_adr'));
-	$sum             = if_isset($_POST, NULL, 'sum');
+	$lev_adr         = trim(ifset($_POST, 'lev_adr'));
+	$sum             = ifset($_POST, 'sum');
 
-	$linjeantal      = if_isset($_POST, NULL, 'linjeantal');
-	$linje_id        = if_isset($_POST, NULL, 'linje_id');
+	$linjeantal      = ifset($_POST, 'linjeantal');
+	$linje_id        = ifset($_POST, 'linje_id');
 	$linesDrawn      = $_POST['order_lines_drawn'] ?? null; // the ids of the order's lines when the form was drawn
 	# SST-967 a save may touch only the admitted order's own lines.
 	if ($sag_workflow_case_id && $id && !is_array($linje_id) && $linje_id !== null && $linje_id !== '') {
@@ -1730,7 +1731,7 @@ if ($b_submit) {
 		}
 		unset($sst967_line_ids, $q, $r, $sst967_k, $sst967_v);
 	}
-	$kred_linje_id   = if_isset($_POST, NULL, 'kred_linje_id');
+	$kred_linje_id   = ifset($_POST, 'kred_linje_id');
 	# SST-967 a credit-note line may only reference a line of the admitted case: its quantity surfaces in an
 	# alert, so a posted id of another case would disclose it. A credit always credits an order in its own case.
 	if ($sag_workflow_case_id && !is_array($kred_linje_id) && $kred_linje_id !== null && $kred_linje_id !== '') {
@@ -1768,24 +1769,24 @@ if ($b_submit) {
 		}
 		unset($sst967_kred_ids, $sst967_v, $sst967_k);
 	}
-	$posnr           = if_isset($_POST, NULL, 'posnr');
-	$sag_id          = if_isset($_POST, NULL, 'sag_id');
+	$posnr           = ifset($_POST, 'posnr');
+	$sag_id          = ifset($_POST, 'sag_id');
 	# SST-967 the posted case cannot override the case the gate proved, so a copy lands in the admitted case.
 	if (!empty($sag_workflow_case_id)) {
 		$sag_id = (int)$sag_workflow_case_id;
 	}
-	$sagsnr          = if_isset($_POST, NULL, 'sagsnr');
-	$tilbudnr        = if_isset($_POST, NULL, 'tilbudnr');
-	$datotid         = if_isset($_POST, NULL, 'datotid');
-	$nr              = if_isset($_POST, NULL, 'nr');
+	$sagsnr          = ifset($_POST, 'sagsnr');
+	$tilbudnr        = ifset($_POST, 'tilbudnr');
+	$datotid         = ifset($_POST, 'datotid');
+	$nr              = ifset($_POST, 'nr');
 
 	$returside = nav_sanitize_returside(ifset($_POST, 'returside'));
-	if ($status < 3) $status = if_isset($_POST, NULL, 'status');
-	$godkend = if_isset($_POST, NULL, 'godkend');
-	$restordre = if_isset($_POST, NULL, 'restordre');
+	if ($status < 3) $status = ifset($_POST, 'status');
+	$godkend = ifset($_POST, 'godkend');
+	$restordre = ifset($_POST, 'restordre');
 	($restordre) ? $restordre = "1" : $restordre = "0";
-	$omdan_t_fakt = if_isset($_POST, NULL, 'omdan_t_fakt');
-	$kreditnota   = if_isset($_POST, NULL, 'kreditnota');
+	$omdan_t_fakt = ifset($_POST, 'omdan_t_fakt');
+	$kreditnota   = ifset($_POST, 'kreditnota');
 	// Older forms omit ref when no employees are available or the field is disabled.
 	$ref          = trim((string) ($_POST['ref'] ?? $_POST['oldRef'] ?? ''));
 	$performed_by = isset($_POST['performed_by']) && is_string($_POST['performed_by']) ? $_POST['performed_by'] : null;
@@ -1831,32 +1832,32 @@ if ($b_submit) {
 	$mail_text = db_escape_string(str_replace("\n", "<br>", (string) ifset($_POST, 'mail_text')));
 	$enhed         = ifset($_POST, 'enhed');
 	$vare_id       = ifset($_POST, 'vare_id');
-	$antal         = if_isset($_POST, NULL, 'antal');
-	$serienr       = if_isset($_POST, NULL, 'serienr');
-	$samlevare     = if_isset($_POST, NULL, 'samlevare');
-	$folgevare     = if_isset($_POST, NULL, 'folgevare');
-	$momsfri       = if_isset($_POST, NULL, 'momsfri');
-	$tidl_lev      = if_isset($_POST, NULL, 'tidl_lev');
-	$kdo           = if_isset($_POST, NULL, 'kdo');
-	$rabatart      = if_isset($_POST, NULL, 'rabatart');
-	$varemomssats  = if_isset($_POST, NULL, 'varemomssats');
-	$omkunde       = if_isset($_POST, NULL, 'omkunde');
-	$omvbet        = if_isset($_POST, NULL, 'omvbet');
-	$lev_varenr    = if_isset($_POST, NULL, 'lev_varenr');
-	$kostpris      = if_isset($_POST, NULL, 'kostpris');
-	$saet          = if_isset($_POST, NULL, 'saet');
-	$fast_db       = if_isset($_POST, 0, 'fast_db');
-	$samlet_pris   = if_isset($_POST, NULL, 'samlet_pris');
+	$antal         = ifset($_POST, 'antal');
+	$serienr       = ifset($_POST, 'serienr');
+	$samlevare     = ifset($_POST, 'samlevare');
+	$folgevare     = ifset($_POST, 'folgevare');
+	$momsfri       = ifset($_POST, 'momsfri');
+	$tidl_lev      = ifset($_POST, 'tidl_lev');
+	$kdo           = ifset($_POST, 'kdo');
+	$rabatart      = ifset($_POST, 'rabatart');
+	$varemomssats  = ifset($_POST, 'varemomssats');
+	$omkunde       = ifset($_POST, 'omkunde');
+	$omvbet        = ifset($_POST, 'omvbet');
+	$lev_varenr    = ifset($_POST, 'lev_varenr');
+	$kostpris      = ifset($_POST, 'kostpris');
+	$saet          = ifset($_POST, 'saet');
+	$fast_db       = ifset($_POST, 'fast_db', 0);
+	$samlet_pris   = ifset($_POST, 'samlet_pris');
 
 	if ($samlet_pris != '-') $samlet_pris = usdecimal($samlet_pris, 2); #20150317
-	$bruttosum = if_isset($_POST, NULL, 'bruttosum');
-	$ordresum  = if_isset($_POST, NULL, 'ordresum');
-	$lager     = if_isset($_POST, NULL, 'lager');
+	$bruttosum = ifset($_POST, 'bruttosum');
+	$ordresum  = ifset($_POST, 'ordresum');
+	$lager     = ifset($_POST, 'lager');
 
 	if ($ref && $oldRef && $ref != $oldRef) {
 		$qtxt = "select afd from ansatte where navn = '$ref'";
 		$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-		$afd = if_isset($r['afd']);
+		$afd = ifset($r, 'afd');
 		if (get_settings_value("ourRefStockSwitch", "ordre", "off") === "on" && $afd) {
 			$r_afd = db_fetch_array(db_select("select box1 from grupper where kodenr='$afd' and art='AFD'", __FILE__ . " linje " . __LINE__));
 			if ($r_afd && $r_afd['box1']) {
@@ -6120,7 +6121,8 @@ function ordreside($id, $regnskab)
 			// Auto-populate delivery fields if no delivery address set on order yet.
 			// Not on a webshop order: there empty delivery fields mean "deliver to the invoice address" (SST-1050).
 			$blocked_autofill = isset($_SESSION['no_delivery_order_' . $id]) && $_SESSION['no_delivery_order_' . $id];
-			$need_autofill = (!$lev_navn && !$lev_addr1 && !$lev_postnr) && !$blocked_autofill && !orderIsWebshopOrder($id);
+			// SST-1227 nor on an original quote (OT): it keeps the delivery address it was approved with, also an empty one.
+			$need_autofill = (!$lev_navn && !$lev_addr1 && !$lev_postnr) && !$blocked_autofill && !orderIsWebshopOrder($id) && $art != 'OT';
 			if ($need_autofill && $da_primary) {
 				$lev_navn    = htmlspecialchars($da_primary['company_name']);
 				$lev_addr1   = htmlspecialchars($da_primary['address_line1']);
