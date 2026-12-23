@@ -15,6 +15,7 @@
 // History:
 // 20261217 CL/MMR Created (SST-1151).
 // 20261217 CL/MMR Codex round 1: the card's pop-up window and background requests (fetch, XHR) leave the history as before.
+// 20261223 CL/MMR Review (PR #1440): a return to the CRM through historikkort.php (Tilbage on a document page) cuts back to the CRM visit, as before.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -52,6 +53,31 @@ final class CrmLegacyRouteBackChipTest extends CharacterizationTestCase
         $this->assertSame(['/saldi/debitor/debitor.php', '/saldi/debitor/debitorkort.php?id=7', '/saldi/debitor/crm.php?tab=cust&drawer=7'], $res['crm']);
         $this->assertIsArray($res['back'], 'the CRM shows the came-from chip');
         $this->assertSame('/debitor/debitorkort.php?id=7', $res['back']['href'], 'and it leads to the same customer card');
+    }
+
+    public function test_historik_on_a_card_without_returside_also_leads_back_to_the_card(): void
+    {
+        // A card opened with returside=historikkort.php links to historikkort.php?id=… without a returside: the card is
+        // then the last page in the history.
+        $history = ['/saldi/debitor/crm.php?tab=follow', '/saldi/debitor/debitor.php', '/saldi/debitor/debitorkort.php?id=7'];
+        $res = $this->route('debitor/historikkort.php', 'id=7', $history, 'debitor/crm.php?tab=cust&drawer=7');
+
+        $this->assertSame(['/saldi/debitor/debitor.php', '/saldi/debitor/debitorkort.php?id=7'], $res['after']);
+        $this->assertIsArray($res['back']);
+        $this->assertSame('/debitor/debitorkort.php?id=7', $res['back']['href']);
+    }
+
+    public function test_tilbage_from_a_document_returns_to_the_crm_visit(): void
+    {
+        // CRM → a document (includes/documents.php) → Tilbage, which links to historikkort.php?id=…&fokus=…: a return,
+        // not a new visit. The earlier CRM visit stays, and the CRM visit cuts the history back to it, as before
+        // SST-1151 (no chip to the document page just left, and no growing history on every round trip).
+        $history = ['/saldi/debitor/crm.php?tab=cust&drawer=7', '/saldi/includes/documents.php?source=debitor&sourceId=7'];
+        $res = $this->route('debitor/historikkort.php', 'id=7&fokus=', $history, 'debitor/crm.php?tab=cust&drawer=7');
+
+        $this->assertSame($history, $res['after'], 'the redirect is not recorded, the earlier CRM visit stays');
+        $this->assertSame(['/saldi/debitor/crm.php?tab=cust&drawer=7'], $res['crm'], 'the CRM visit cuts back to it');
+        $this->assertFalse($res['back'], 'no chip to the document page');
     }
 
     public function test_the_history_list_route_keeps_the_list_with_its_filter(): void
