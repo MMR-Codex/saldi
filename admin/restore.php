@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- admin/restore.php --- ver 5.1.1 --- 2026-12-20 ---
+// --- admin/restore.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -106,6 +106,7 @@
 // 20261220 CL/MMR SST-1113 Review (Saul 19/12): the kept rows go to temp/restore_log/<db>, a folder only the restore writes to, in UTF-8 also from a LATIN9 connection, and under a .tmp name renamed .json when complete (restore_log_keep_file(), includes/restoreLogKept.php).
 // 20261220 CL/MMR SST-1098 Post/Redirect/Get: every POST is handled before anything of the page is sent and answered with 303 (restore_handle_post()). A message goes to the GET of the page once (restore_flash_take()), the confirmation after an upload to its GET with pending=1, which a reload shows again; a clean restore goes straight to the login page (restore_done_url()), and any other restore that ran (its error page, its failure, a popup window's script, the MySQL migration) is kept in the session for 30 minutes, without psql's output hidden in its HTML comment, and shown on restore.php?restore_result=<key> without the ledger's login (restore_show_result()). The reason typed in the admin panel comes back after a refusal from the session, not from the POST.
 //                 The MySQL migration no longer ends the request with die(): without the ledger's own backup it is refused before anything is done (restore_migration_backup(), text restore.migration_no_backup), and any later failure is thrown; restore_handle_migration() writes the database's message to the server log only and says on the page whether the ledger was changed (restore.migration_failed, or restore.migration_failed_replaced once its database was dropped; a refused DROP DATABASE stops with the ledger as it was (restore_pg_command() reads the result status, no @), the texts are looked up before the migration ends the ledger's sessions, and its progress lines are left out after a failure). pending=1 is compared as the string '1'.
+// 20261222 CL/SZ SST-1053 CodeRabbit: the restored version is read with db_throw_errors, so a backup without a grupper table gives the RestoreImportFailure with psql's errors instead of ending the page in db_select().
 @session_start();
 $s_id=session_id();
 ini_set('display_errors',0);
@@ -1496,7 +1497,16 @@ function restore($filnavn,$backup_encode,$backup_dbtype,$backupdate='',$popupWin
 		} elseif ($db_type === 'mysqli') {
 			mysqli_select_db($connection, $db);
 		}
-		$restoredVersionRow = db_fetch_array(db_select("SELECT box1 FROM grupper WHERE art = 'VE'", __FILE__ . ' linje ' . __LINE__));
+		// a backup without a grupper table fails here: the query throws instead of ending the page, so psql's errors are shown
+		$throwErrors = $GLOBALS['db_throw_errors'] ?? false;
+		$GLOBALS['db_throw_errors'] = true;
+		try {
+			$restoredVersionRow = db_fetch_array(db_select("SELECT box1 FROM grupper WHERE art = 'VE'", __FILE__ . ' linje ' . __LINE__));
+		} catch (RuntimeException $e) {
+			$restoredVersionRow = false;
+		} finally {
+			$GLOBALS['db_throw_errors'] = $throwErrors;
+		}
 		$restoredVersion = trim((string) ifset($restoredVersionRow, 'box1', ''));
 		if ($restoredVersion === '') {
 			throw new RestoreImportFailure('The restored database has no version. The existing data has already been replaced.', $psqlFailureHtml);
