@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-21 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -257,6 +257,8 @@
 //                 An item picked in the lookup (?vare_id=) is escaped in the query that reads it and HTML-escaped in the Varenr field, so a quote no longer breaks either.
 //                 The alert for a line that could not be added is a JavaScript string (jsString()), so an apostrophe in its text no longer breaks it.
 //                 The item number, ialt, the picked item's lager and fast_db are read with ifset() instead of if_isset(), so a missing vare0 no longer warns.
+// 20261223 CL/MMR SST-1063 Review: the alert for a line that could not be added converts its text from ISO-8859-15 only when it is not valid UTF-8.
+//                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -2888,7 +2890,14 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 					$svar = opret_ordrelinje($id, "", $varenr0Raw, $antal[0], $beskrivelse[0], $pris[0], $rabat[0], $procent[0], $art, $momsfri[0], $posnr_ny[0], 0, $incl_moms, "", "", 0, "", "", "", $lager[0], __LINE__);
 
 					// If the order is created with an error display
-					if (!is_numeric($svar)) print "<BODY onLoad=\"javascript:alert(" . htmlspecialchars(jsString([html_entity_decode((string)$svar, ENT_QUOTES, $charset)]), ENT_QUOTES, 'UTF-8') . ")\">";
+					if (!is_numeric($svar)) {
+						// opret_ordrelinje() returns UTF-8 literals from includes/ordrefunc.php and tenant-encoded values ($varenr, findtekst()).
+						// jsString() would convert the whole text from ISO-8859-15 on a LATIN9 ledger and garble the literals' æøå,
+						// so the text is converted only when it is not valid UTF-8 already.
+						$alertText = html_entity_decode((string)$svar, ENT_QUOTES, $charset);
+						if (!mb_check_encoding($alertText, 'UTF-8')) $alertText = mb_convert_encoding($alertText, 'UTF-8', 'ISO-8859-15');
+						print "<BODY onLoad=\"javascript:alert(" . htmlspecialchars(json_encode($alertText, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8') . ")\">";
+					}
 
 					if (is_numeric($svar)) {
 						$orderLineSaved = true;
