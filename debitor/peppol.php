@@ -4,7 +4,7 @@
 // 20260924 Sawaneh    JOB-141: debitor module rights are checked here (online.php) - only a login
 //                     was required before, and a send now also writes ordrer.digital_status.
 // 20261026 CL/MMR SD-774 sendInvoice() gets the page's encoding and language, which its missing-CVR page needs.
-// 20261118 CL/MMR SST-1006 Shows the notice when EasyUBL has refused the company update (easyUblRefusalNotice()).
+// 20261223 CL/MMR SST-1006 Shows the notice when EasyUBL has refused the company update (easyUblRefusalNotice()), looked up before the HTML.
 
 /**
  * Injected by ../includes/connect.php through api.php, included below:
@@ -36,6 +36,8 @@ if(isset($_GET["id"]) && isset($_GET["type"])){
         exit;
     }
 }
+// SST-1006: looked up before any HTML is sent (the first lookup of its text can add it to the tekster table).
+$refusalNotice = easyUblRefusalNotice($sprog_id ?? 1);
 ?>
     <!DOCTYPE html>
     <html lang="en">
@@ -48,7 +50,7 @@ if(isset($_GET["id"]) && isset($_GET["type"])){
     </head>
     <body>
         <div class="container">
-        <?php echo easyUblRefusalNotice($sprog_id ?? 1); // SST-1006 ?>
+        <?php echo $refusalNotice; // SST-1006 ?>
         <ul class="nav nav-tabs">
         <li class="nav-item">
             <?php

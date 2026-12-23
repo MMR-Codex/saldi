@@ -1,5 +1,5 @@
 <?php
-// --- kreditor/ordreliste.php -----ver 5.1.1 ----2026-11-13---------
+// --- kreditor/ordreliste.php -----ver 5.1.1 ----2026-12-18---------
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -40,6 +40,9 @@
 // 20260924 CL/LH MB-60: Only store the last used tab for a real user id (review, PR #638).
 // 20261001 SS Settings insert skipped when a parallel request already added the key (unique index on settings).
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261125 CDX/NTR Let the shared grid prepare text once, preserving search highlighting and literal entities.
+// 20261126 CDX/NTR Render prepared numeric dropdown values without revalidating their highlight markup as a number.
+// 20261218 CL/MMR SST-1156 An added column is a number only when its database type is numeric, not because its name holds nr, id or sum, so searching a text column such as Kundeordnr no longer fails.
 
 ob_start();
 @session_start();
@@ -520,25 +523,25 @@ foreach ($all_db_columns as $field_name => $data_type) {
         };
 
         $column_def['render'] = function ($value, $row, $column) {
-            return "<td align='{$column['align']}'>" . htmlspecialchars($value) . "</td>";
+            return "<td align='{$column['align']}'>$value</td>";
         };
     }
-    // Numeric fields
-    elseif ($data_type == 'numeric' || $data_type == 'integer' ||
-            strpos($field_name, 'sum') !== false ||
-            strpos($field_name, 'nr') !== false ||
-            strpos($field_name, 'id') !== false ||
-            in_array($field_name, ['kostpris', 'moms', 'procenttillag', 'netweight', 'grossweight', 'valutakurs', 'betalingsdage', 'kontakt_tlf', 'phone', 'report_number'])) {
+    // Numeric fields: by the column's own data type, as on the customer list. A text field such as kundeordnr or postnr
+    // searched as a number cast '' to numeric and stopped the list with a database error (SST-1156).
+    elseif (in_array($data_type, ['smallint', 'integer', 'bigint', 'decimal', 'numeric', 'real', 'double precision'])) {
 
         $column_def['type'] = 'number';
         $column_def['align'] = 'right';
-        $column_def['decimalPrecision'] = ($data_type == 'integer') ? 0 : 2;
+        $column_def['decimalPrecision'] = in_array($data_type, ['smallint', 'integer', 'bigint']) ? 0 : 2;
 
         $column_def['valueGetter'] = function ($value, $row, $column) {
             return is_numeric($value) ? $value : 0;
         };
 
         $column_def['render'] = function ($value, $row, $column) {
+            if ($column['type'] === 'dropdown') {
+                return "<td align='{$column['align']}'>$value</td>";
+            }
             if (is_numeric($value)) {
                 $precision = isset($column['decimalPrecision']) ? $column['decimalPrecision'] : 2;
                 $formatted = dkdecimal($value, $precision);
@@ -559,10 +562,11 @@ foreach ($all_db_columns as $field_name => $data_type) {
         };
 
         $column_def['render'] = function ($value, $row, $column) {
-            if ($value == '1' || $value === true) {
+            $status = $row[$column['field']];
+            if ($status == '1' || $status === true) {
                 $display = '✓';
                 $color = '#008000';
-            } elseif ($value == '0' || $value === false) {
+            } elseif ($status == '0' || $status === false) {
                 $display = '✗';
                 $color = '#FF0000';
             } else {
@@ -579,7 +583,7 @@ foreach ($all_db_columns as $field_name => $data_type) {
         };
 
         $column_def['render'] = function ($value, $row, $column) {
-            return "<td align='{$column['align']}'>" . htmlspecialchars($value) . "</td>";
+            return "<td align='{$column['align']}'>$value</td>";
         };
     }
 

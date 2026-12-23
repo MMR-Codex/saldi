@@ -1,11 +1,16 @@
 <?php
-// --- tests/test_account_reset.php --- 2026-10-05 ---
+// --- tests/test_account_reset.php --- 2026-12-19 ---
 // Copyright (c) 2003-2026 Danosoft ApS
 // 20260916 CDX/PHR Verify reset scope and preservation options without database writes.
 // 20260916 CDX/PHR Verify item texts follow the keep-items option.
 // 20260916 CDX/PHR Verify user year reset and tenant-scoped session updates.
 // 20260917 CL/LH Verify the reset is refused on MySQL/MariaDB before any statement is issued.
 // 20261005 SS Verify personal settings (USET) are not deleted by a reset.
+// 20261118 CL/MMR SST-1016 Verify the session update leaves the customer sessions (rettigheder '0', regnskabsaar 0) at year 0.
+// 20261118 CL/MMR SST-1016 The PostgreSQL check uses the shared test database helper (SALDI_CHAR_MASTER_DB); SALDI_CHAR_PGPORT is passed on as PGPORT, an explicit PGPORT wins.
+// 20261124 CL/ASR Verify the CRM's deals, meetings and participants are reset and a user's calendar feed (crm_ical) is not.
+// 20261219 CL/ASR From #1131's review: verify the postings are counted under the lock and returned, and that a failed session update after the commit comes back as a warning, not an exception.
+//                 Begin, lock, count, truncate and commit come in that order in webservice mode, and a failed lock rolls back before anything is deleted.
 require_once(__DIR__ . '/../systemdata/resetAccount.php');
 error_reporting(E_ALL);
 set_error_handler(function ($severity, $message, $file, $line) {
@@ -16,8 +21,8 @@ function resetCheck($condition, $message) {
 		throw new RuntimeException($message);
 	}
 }
-$added = explode(' ', 'documents paperflow pool_files betalingslink voucher voucheruse stripe_catalog stripe_customers stripe_events stripe_import_failures stocklog stockmovement order_stock_warning_log materialer emballage emballage_cat rental rentalclosed rentalitems rentalmail rentalpayment rentalperiod rentalremote rentalremoteperiods rentalreserved rentalsettings kds_records pos_events labels mylabel timereg_breaks timereg_sessions moms_periode_luk notifications datatables tekster');
-$existing = array_merge($added, array('ordrer','transaktioner','grupper','kontoplan','settings','adresser','ansatte','varer','vare_lev','styklister','varetilbud','variant_typer','variant_varer','varianter','brugere','formularer','pos_buttons','varetekster','unexpected_table'));
+$added = explode(' ', 'documents paperflow pool_files betalingslink voucher voucheruse stripe_catalog stripe_customers stripe_events stripe_import_failures stocklog stockmovement order_stock_warning_log materialer emballage emballage_cat rental rentalclosed rentalitems rentalmail rentalpayment rentalperiod rentalremote rentalremoteperiods rentalreserved rentalsettings kds_records pos_events labels mylabel timereg_breaks timereg_sessions moms_periode_luk notifications datatables tekster crm_deals crm_meetings crm_participants');
+$existing = array_merge($added, array('ordrer','transaktioner','grupper','kontoplan','settings','adresser','ansatte','varer','vare_lev','styklister','varetilbud','variant_typer','variant_varer','varianter','brugere','formularer','pos_buttons','varetekster','unexpected_table','crm_ical'));
 foreach (array(false, true) as $keepAccounts) {
 	foreach (array(false, true) as $keepItems) {
 		$sql = accountResetStatements($existing, $keepAccounts, $keepItems, 'postgresql');
@@ -25,7 +30,7 @@ foreach (array(false, true) as $keepAccounts) {
 		foreach ($added as $table) {
 			resetCheck(in_array($table, $truncated, true), 'Missing requested table: ' . $table);
 		}
-		foreach (array('brugere','formularer','pos_buttons','unexpected_table','crm','tabeller') as $table) {
+		foreach (array('brugere','formularer','pos_buttons','unexpected_table','crm','tabeller','crm_ical') as $table) {
 			resetCheck(!in_array($table, $truncated, true), 'Unexpected truncation: ' . $table);
 		}
 		resetCheck(in_array('ansatte', $truncated, true) === !$keepAccounts, 'Keep accounts option');
@@ -46,17 +51,38 @@ function db_escape_string($value) {
 }
 function db_modify($sql, $trace, $global = false) {
 	$GLOBALS['resetStatementsIssued'][] = $sql;
+	$GLOBALS['resetTrace'][] = $sql . (empty($GLOBALS['webservice']) ? '' : ' [ws]');
+	if (!$global && isset($GLOBALS['resetFailSql']) && $GLOBALS['resetFailSql'] === $sql) return "1\tfejl";
 	$GLOBALS['resetSessionTestCall'] = array($sql, $global);
-	return "0\tquery accepted";
+	if ($global) $GLOBALS['resetSessionWebservice'] = !empty($GLOBALS['webservice']);
+	return ($global && !empty($GLOBALS['resetFailSession'])) ? "1\tfejl" : "0\tquery accepted";
 }
 function db_select($sql, $trace) {
 	$GLOBALS['resetStatementsIssued'][] = $sql;
-	return null;
+	$GLOBALS['resetTrace'][] = $sql;
+	return $sql; # the handle is the query; db_fetch_array() answers it from $GLOBALS['resetRows']
+}
+function db_fetch_array($handle) {
+	foreach ($GLOBALS['resetRows'] as $prefix => $rows) {
+		if (strpos((string)$handle, $prefix) !== false) {
+			return array_shift($GLOBALS['resetRows'][$prefix]) ?: false;
+		}
+	}
+	return false;
+}
+function transaktion($what) {
+	$GLOBALS['resetTrace'][] = "tx:$what";
+}
+/** The trace without the steps that do not matter for the order: the table list, the year setup (grupper) and the session update. */
+function resetOrderedTrace() {
+	return array_values(array_filter($GLOBALS['resetTrace'], function ($step) {
+		return strpos($step, 'information_schema') === false && strpos($step, 'grupper') === false && strpos($step, 'online') === false;
+	}));
 }
 resetAccountSessionYear('test_41');
-resetCheck($GLOBALS['resetSessionTestCall'] === array("UPDATE online SET regnskabsaar='1' WHERE db='test_41'", true), 'Session update must target only this tenant in the master database');
+resetCheck($GLOBALS['resetSessionTestCall'] === array("UPDATE online SET regnskabsaar='1' WHERE db='test_41' AND NOT (COALESCE(rettigheder, '') = '0' AND COALESCE(regnskabsaar, -1) = 0)", true), 'Session update must target only this tenant in the master database and skip the customer sessions');
 resetAccountSessionYear("test'41");
-resetCheck($GLOBALS['resetSessionTestCall'][0] === "UPDATE online SET regnskabsaar='1' WHERE db='test''41'", 'Database name must be escaped');
+resetCheck($GLOBALS['resetSessionTestCall'][0] === "UPDATE online SET regnskabsaar='1' WHERE db='test''41' AND NOT (COALESCE(rettigheder, '') = '0' AND COALESCE(regnskabsaar, -1) = 0)", 'Database name must be escaped');
 echo "OK: reset scope, preservation options, user year 1 and tenant-scoped active sessions.\n";
 
 $years = array(
@@ -94,3 +120,93 @@ foreach (array('mysql', 'mysqli', 'MySQLi') as $dbType) {
 	resetCheck($GLOBALS['resetStatementsIssued'] === array(), 'Reset on ' . $dbType . ' must refuse before issuing any statement');
 }
 echo "OK: MySQL/MariaDB reset refused before any statement is issued.\n";
+
+// The PostgreSQL path: the postings are counted after the lock and returned, and a failed session update after the
+// commit is a warning, because the ledger is reset by then (review #1131).
+foreach (array(false, true) as $failSession) {
+	$GLOBALS['resetStatementsIssued'] = array();
+	$GLOBALS['resetTrace'] = array();
+	$GLOBALS['resetFailSession'] = $failSession;
+	$GLOBALS['resetRows'] = array(
+		'information_schema.tables' => array(array('table_name' => 'transaktioner'), array('table_name' => 'grupper')),
+		'count(*) AS n FROM transaktioner' => array(array('n' => '5')),
+		"FROM grupper WHERE art='RA'" => array(array('kodenr' => '1', 'box1' => '1', 'box2' => '2026', 'box3' => '12', 'box4' => '2026', 'box10' => '')),
+	);
+	$warning = 'unset';
+	$deleted = resetAccount(false, false, 'postgresql', 'test_41', $warning);
+	$expected = array('tx:begin', 'LOCK TABLE transaktioner IN ACCESS EXCLUSIVE MODE [ws]', 'SELECT count(*) AS n FROM transaktioner', 'TRUNCATE transaktioner RESTART IDENTITY [ws]', 'tx:commit');
+	resetCheck(resetOrderedTrace() === $expected, 'Begin, lock, count, truncate and commit, in that order and in webservice mode: ' . implode(' | ', resetOrderedTrace()));
+	resetCheck($deleted === 5, 'The counted postings are returned');
+	resetCheck($GLOBALS['resetSessionWebservice'] === true, 'The session update runs in webservice mode, so a failure cannot end the request');
+	resetCheck(empty($GLOBALS['webservice']), 'Webservice mode is switched off again afterwards');
+	if ($failSession) {
+		resetCheck(strpos($warning, 'nulstillet') !== false, 'A failed session update comes back as a warning');
+	} else {
+		resetCheck($warning === '', 'No warning when the session update succeeds');
+	}
+}
+$GLOBALS['resetFailSession'] = false;
+echo "OK: postings counted under the lock and returned; a failed session update after the commit is a warning.\n";
+
+// A failed lock (a cancelled wait) is returned in webservice mode: the reset rolls back and throws before deleting anything (review #1131).
+$GLOBALS['resetTrace'] = array();
+$GLOBALS['resetFailSql'] = 'LOCK TABLE transaktioner IN ACCESS EXCLUSIVE MODE';
+$GLOBALS['resetRows'] = array(
+	'information_schema.tables' => array(array('table_name' => 'transaktioner'), array('table_name' => 'grupper')),
+);
+$thrown = '';
+try {
+	resetAccount(false, false, 'postgresql', 'test_41');
+} catch (RuntimeException $e) {
+	$thrown = $e->getMessage();
+}
+$GLOBALS['resetFailSql'] = null;
+resetCheck($thrown !== '', 'A failed lock must make the reset throw');
+resetCheck(resetOrderedTrace() === array('tx:begin', 'LOCK TABLE transaktioner IN ACCESS EXCLUSIVE MODE [ws]', 'tx:rollback'), 'A failed lock rolls back before any statement deletes: ' . implode(' | ', resetOrderedTrace()));
+resetCheck(empty($GLOBALS['webservice']), 'Webservice mode is switched off again after a failed reset');
+echo "OK: a failed lock rolls the reset back and is reported, not ending the request.\n";
+
+// SST-1016: the reset's session update on a real PostgreSQL online table (a TEMP table, gone with the connection).
+// Three staff and two customer sessions (Mit salg 3024, booking) on the reset account, plus another account's rows;
+// with 4 users allowed, the next login must still fit after the reset.
+require_once(__DIR__ . '/characterization/support/database/TestDatabase.php');
+// The shared helper leaves the port to libpq; keep honouring SALDI_CHAR_PGPORT by handing it on as PGPORT (an explicit PGPORT wins).
+$charPgPort = getenv('SALDI_CHAR_PGPORT');
+if ($charPgPort !== false && $charPgPort !== '' && (string) getenv('PGPORT') === '') {
+	putenv('PGPORT=' . $charPgPort);
+}
+$pgUnavailable = TestDatabase::unavailableReason();
+if ($pgUnavailable !== null) {
+	echo "SKIP: reset session update on PostgreSQL (" . $pgUnavailable . ").\n";
+} else {
+	// The configured test master database (SALDI_CHAR_MASTER_DB), as the characterization tests use it; only a TEMP table is written.
+	$pg = TestDatabase::connect(TestDatabase::masterDb());
+	resetCheck(pg_query($pg, "CREATE TEMP TABLE online (session_id varchar(32), brugernavn text, db text, rettigheder text, regnskabsaar integer, revisor boolean)") !== false, 'TEMP online table');
+	// The unqualified name must resolve to the TEMP table, never to a real online table in that database.
+	resetCheck(pg_fetch_result(pg_query($pg, "SELECT n.nspname LIKE 'pg_temp%' FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = 'online'::regclass"), 0, 0) === 't', 'online must be the TEMP table');
+	$seeded = pg_query($pg, "INSERT INTO online VALUES
+		('s1', 'tom1', 'sst1016_1', '0000011001000000', 10, null),
+		('s2', 'tom2', 'sst1016_1', '1111111111111111', 10, false),
+		('s3', 'tom3', 'sst1016_1', '0', 10, false),
+		('s4', '3024', 'sst1016_1', '0', 0, false),
+		('s5', 'booking', 'sst1016_1', '0', 0, false),
+		('s6', 'anna', 'other_7', '1111111111111111', 5, false),
+		('s7', '4711', 'other_7', '0', 0, false)");
+	resetCheck($seeded !== false, 'Seed rows in the TEMP online table');
+	resetAccountSessionYear('sst1016_1');
+	resetCheck(pg_query($pg, $GLOBALS['resetSessionTestCall'][0]) !== false, 'The reset session update must run on PostgreSQL');
+	$rows = array();
+	$res = pg_query($pg, "SELECT brugernavn, regnskabsaar FROM online ORDER BY session_id");
+	while ($row = pg_fetch_assoc($res)) {
+		$rows[$row['brugernavn']] = (int) $row['regnskabsaar'];
+	}
+	resetCheck($rows === array('tom1' => 1, 'tom2' => 1, 'tom3' => 1, '3024' => 0, 'booking' => 0, 'anna' => 5, '4711' => 0),
+		'Staff of the reset account get year 1, its customer sessions keep year 0, another account is untouched');
+	// The max users count from index/login.php (maxUsersUserSessionCondition()).
+	$res = pg_query($pg, "SELECT COUNT(DISTINCT brugernavn) AS n FROM online WHERE db = 'sst1016_1' AND revisor IS NOT true"
+		. " AND NOT (COALESCE(rettigheder, '') = '0' AND COALESCE(regnskabsaar, -1) = 0)");
+	$counted = (int) pg_fetch_result($res, 0, 'n');
+	resetCheck($counted === 3 && $counted < 4, 'After the reset only the 3 staff count, so a 4th user can log in');
+	pg_close($pg);
+	echo "OK: reset session update on PostgreSQL keeps the customer sessions out of the max users count.\n";
+}

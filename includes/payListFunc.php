@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/payListFunc.php --- Patch 4.0.5 --- 2022.01.31 ---
+// --- includes/payListFunc.php --- ver 5.1.1 --- 2026.12.21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -20,11 +20,29 @@
 // but WITHOUT ANY KIND OF CLAIM OR WARRANTY.
 // See GNU General Public License for more details.
 //
-// Copyright (c) 2003-2022 saldi.dk aps
+// Copyright (c) 2003-2026 Danosoft ApS
 // -----------------------------------------------------------------------------------
 //
 // 20220131 Moved functions from debitor/betalinger.php
 // 20231213 MSC - Implementing new design
+// 20261118 CL/MMR SST-1036: «Se / gem betalingsfil» links get a new random token per export (payFileHref()).
+//                 The file name never changes, so the browser could show a cached older bank file after a new one was made.
+// 20261221 CL/SZ SST-749: New format «Nordea (ISO 20022)» (nordeaIsoExport(), nordeaIsoPrint()), the pain.001 file Nordea Business takes instead of the old UTF file.
+//                The old «Nordea» choice is unchanged.
+//                Its file is written to a temporary name first and named per ledger and user apart; dates are checked, not adjusted (nordeaIsoDate()).
+
+require_once __DIR__ . '/payListNordeaIso.php';
+
+/**
+ * Href for the «Se / gem betalingsfil» link. The bank file always gets the same name, so each export gets a link with
+ * a new random token. A link is never reused for a later export, so the browser cannot show a cached older file.
+ *
+ * @param string $filnavn Path of the bank file that was just written and closed
+ * @return string The path with "?v=<random token>"
+ */
+function payFileHref($filnavn) {
+	return $filnavn . '?v=' . bin2hex(random_bytes(6));
+}
 
 function betalingskontrol($erh,$fra_kto,$egen_ref,$til_kto,$kort_ref,$modt_navn,$belob,$valuta,$betalingsdato) {
 	global $myCtry;
@@ -109,39 +127,39 @@ function udskriv_nordea($db_id,$bruger_id,$liste_id) {
 	while ($r=db_fetch_array($q)) {
 		#$kort_ref = $r['kort_ref'];
 #		if (substr($r['bet_type'], 0, 3)=="ERH") {
-			$x++;
+		$x++;
 #			if ($betalingsdato<$dd)$betalingsdato=$dd;
-			$linje='"0","45","","","","","","","","","","'; #felt 1-11
-			$linje.=$r['modt_navn']; #felt 12 Modtager
-			$linje.='","","","","","'; # felt 13-16 
-			$linje.=substr($r['til_kto'],0,4); # felt 17 Til-regnr
-			$tmp=substr($r['til_kto'],4,10); # 10 Til-konto-nr
-			while (strlen($tmp)<10)$tmp="0".$tmp;
-			$linje.=$tmp; # felt 17 Til-konto-nr
-			$linje.='","","","","","","';  # felt 18-22
-			$linje.=$r['kort_ref']; # felt 23 meddelelse til kunde  
-			$linje.='","';
-			$linje.=$r['kort_ref']; # felt 24   
-			$linje.='","0","';# felt 25
-			$linje.=$r['kort_ref']; # felt 26   
-			$linje.='","","","","","DKK","","'; # felt 27-32
-			$linje.=usdecimal($r['belob'],2); # felt 33;
-			$linje.='","'; #Felt 33
-			$linje.=str_replace("-","",usdate($r['betalingsdato'])); #Felt 34
-			$linje.='","","","'; #Felt 35-36
-			$linje.=substr($r['fra_kto'],0,4); # Felt 37 Til-regnr
-			$tmp=substr($r['fra_kto'],4,10); # Til-konto-nr
-			while (strlen($tmp)<10)$tmp="0".$tmp;
-			$linje.=$tmp; # Felt 37 Til-konto-nr
-			$linje.='","';
-			$linje.=substr($r['egen_ref'],0,20); #Felt 38 (max 20 tegn)
-			$linje.='","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","';
+		$linje='"0","45","","","","","","","","","","'; #felt 1-11
+		$linje.=$r['modt_navn']; #felt 12 Modtager
+		$linje.='","","","","","'; # felt 13-16
+		$linje.=substr($r['til_kto'],0,4); # felt 17 Til-regnr
+		$tmp=substr($r['til_kto'],4,10); # 10 Til-konto-nr
+		while (strlen($tmp)<10)$tmp="0".$tmp;
+		$linje.=$tmp; # felt 17 Til-konto-nr
+		$linje.='","","","","","","';  # felt 18-22
+		$linje.=$r['kort_ref']; # felt 23 meddelelse til kunde
+		$linje.='","';
+		$linje.=$r['kort_ref']; # felt 24
+		$linje.='","0","';# felt 25
+		$linje.=$r['kort_ref']; # felt 26
+		$linje.='","","","","","DKK","","'; # felt 27-32
+		$linje.=usdecimal($r['belob'],2); # felt 33;
+		$linje.='","'; #Felt 33
+		$linje.=str_replace("-","",usdate($r['betalingsdato'])); #Felt 34
+		$linje.='","","","'; #Felt 35-36
+		$linje.=substr($r['fra_kto'],0,4); # Felt 37 Til-regnr
+		$tmp=substr($r['fra_kto'],4,10); # Til-konto-nr
+		while (strlen($tmp)<10)$tmp="0".$tmp;
+		$linje.=$tmp; # Felt 37 Til-konto-nr
+		$linje.='","';
+		$linje.=substr($r['egen_ref'],0,20); #Felt 38 (max 20 tegn)
+		$linje.='","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","","';
 #			$linje.='","","","","","","","","","","","","","","","'; #Felt 39-52
 #			$linje.=$r['kort_ref']; # felt 53 Kort advis
 #			$linje.='","","","","","","","","","","","","","","","","","","","","","","","","","","","0","'; #Felt 54-91
 #			$linje.=$r['kort_ref']; # felt 92 Modtagers identifikation af afsender  
-			$linje.='"';
-			$linje.="\r\n";
+		$linje.='"';
+		$linje.="\r\n";
 		fwrite($fp,$linje);
 	}
 	fclose($fp);
@@ -151,9 +169,135 @@ function udskriv_nordea($db_id,$bruger_id,$liste_id) {
 #		print $fejl_i_liste;
 #		print "</td><td width='20%'><br /></td></tr>\n";
 #	}
-	print "<tr><td width=40%><br></td><td $top_bund title=\"Klik på knappen for at &aring;bne betalingsfilen eller h&oslash;jreklik for at gemme\"> <a href='$filnavn'>Se / gem betalingsfil</a></td><td width=40%><br></td></tr>\n";
+	print "<tr><td width=40%><br></td><td $top_bund title=\"Klik på knappen for at &aring;bne betalingsfilen eller h&oslash;jreklik for at gemme\"> <a href='" . payFileHref($filnavn) . "'>Se / gem betalingsfil</a></td><td width=40%><br></td></tr>\n";
 
 }
+
+/**
+ * A payment line's date (stored as ddmmyyyy) as Y-m-d, or the value as typed when it is not a real date.
+ *
+ * @param string|null $date e.g. "05012027"
+ * @return string e.g. "2027-01-05"; "31022026" comes back unchanged
+ */
+function nordeaIsoDate($date) {
+	$date = trim((string)$date);
+	if (preg_match('/^(\d{2})(\d{2})(\d{4})$/', $date, $dmy) && checkdate((int)$dmy[2], (int)$dmy[1], (int)$dmy[3])) {
+		return "$dmy[3]-$dmy[2]-$dmy[1]";
+	}
+	return $date;
+}
+
+/**
+ * Makes the «Nordea (ISO 20022)» file (pain.001.001.03, see nordeaIsoBuild()) for a payment list. It only reads and
+ * writes the file; the page prints the result with nordeaIsoPrint() and closes the list when a file was made.
+ * Lines are numbered in the order the page lists them. On a LATIN9 ledger the texts are converted to UTF-8 first.
+ *
+ * @param int|string $db_id
+ * @param int|string $bruger_id
+ * @param int|string $liste_id
+ * @param string|null $db_encode The ledger's encoding ('UTF8' or the LATIN9 of older ledgers)
+ * @return array{file: string|null, errors: list<array{line: int, code: string, value: string}>, write_failed: bool}
+ */
+function nordeaIsoExport($db_id, $bruger_id, $liste_id, $db_encode) {
+	$liste_id = (int)$liste_id;
+	$utf8 = static fn($text) => ($db_encode && $db_encode !== 'UTF8') ? mb_convert_encoding((string)$text, 'UTF-8', 'ISO-8859-15') : (string)$text;
+	$r = db_fetch_array(db_select("select firmanavn from adresser where art='S'", __FILE__ . " linje " . __LINE__));
+	$sender = [
+		'name' => $utf8($r['firmanavn'] ?? ''),
+		'agreement' => $utf8(get_settings_value('nordeaAgreement', 'payment_list', '')),
+		'signer' => $utf8(get_settings_value('nordeaSigner', 'payment_list', '')),
+	];
+	$lines = [];
+	$q = db_select("select * from betalinger where liste_id=$liste_id order by modt_navn,betalingsdato,id", __FILE__ . " linje " . __LINE__);
+	while ($r = db_fetch_array($q)) {
+		$lines[] = [
+			'id' => $r['id'],
+			'bet_type' => $r['bet_type'],
+			'fra_kto' => $r['fra_kto'],
+			'egen_ref' => $utf8($r['egen_ref']),
+			'til_kto' => $r['til_kto'],
+			'modt_navn' => $utf8($r['modt_navn']),
+			'kort_ref' => $utf8($r['kort_ref']),
+			'belob_cents' => (int)round(usdecimal($r['belob']) * 100),
+			// usdate() turns an impossible date into another one (31022026 → 2026-02-28); a date that is not a real ddmmyyyy is passed on as typed, so the builder refuses it.
+			'betalingsdato' => nordeaIsoDate($r['betalingsdato']),
+			'valuta' => $r['valuta'],
+		];
+	}
+	$result = nordeaIsoBuild($sender, $lines, "SALDI-$db_id-$liste_id-" . date('YmdHis'), date('Y-m-d\TH:i:s'));
+	if ($result['errors']) {
+		return ['file' => null, 'errors' => $result['errors'], 'write_failed' => false];
+	}
+	// Ledger and user apart, so ledger 1 user 23 and ledger 12 user 3 do not share a file.
+	$filnavn = "../temp/{$db_id}_{$bruger_id}_nordea.xml";
+	// Written beside it first, so a failed write leaves neither a cut-off file nor a damaged earlier one.
+	$tmpnavn = $filnavn . '.' . bin2hex(random_bytes(6)) . '.tmp';
+	if (file_put_contents($tmpnavn, $result['xml']) !== strlen($result['xml']) || !rename($tmpnavn, $filnavn)) {
+		if (file_exists($tmpnavn)) {
+			unlink($tmpnavn);
+		}
+		return ['file' => null, 'errors' => [], 'write_failed' => true];
+	}
+	return ['file' => $filnavn, 'errors' => [], 'write_failed' => false];
+}
+
+/**
+ * Prints the result of nordeaIsoExport(): the «Se / gem betalingsfil» link, or why no file was made.
+ *
+ * @param array{file: string|null, errors: list<array{line: int, code: string, value: string}>, write_failed: bool} $result
+ * @param int|string $sprog_id
+ * @param string|null $top_bund The page's cell style for the link
+ * @param string|null $db_encode The ledger's encoding; the texts are printed in the page's encoding
+ * @return void
+ */
+function nordeaIsoPrint($result, $sprog_id, $top_bund, $db_encode) {
+	$charset = ($db_encode && $db_encode !== 'UTF8') ? 'ISO-8859-15' : 'UTF-8';
+	print "<tr><td colspan=3 height=200 widht=100%><br></td></tr>\n";
+	if ($result['file']) {
+		print "<tr><td width=40%><br></td><td $top_bund title=\"Klik på knappen for at &aring;bne betalingsfilen eller h&oslash;jreklik for at gemme\"> <a href='" . payFileHref($result['file']) . "'>Se / gem betalingsfil</a></td><td width=40%><br></td></tr>\n";
+		return;
+	}
+	if ($result['write_failed']) {
+		print "<tr><td width=20%><br></td><td><b>" . findtekst('paylist.nordea_iso.write_failed|Betalingsfilen kunne ikke gemmes. Listen er ikke lukket.', $sprog_id) . "</b></td><td width=20%><br></td></tr>\n";
+		return;
+	}
+	$texts = [
+		'agreement' => findtekst('paylist.nordea_iso.agreement|Udfyld Nordea-aftalenummer (8 til 18 cifre) under Indstillinger » Kassekladde & betalinger » Betalingslister', $sprog_id),
+		'empty' => findtekst('paylist.nordea_iso.empty|Listen har ingen linjer', $sprog_id),
+		'signer' => findtekst('paylist.nordea_iso.signer|Udfyld Nordea signer-id under Indstillinger » Kassekladde & betalinger » Betalingslister', $sprog_id),
+		'type' => findtekst('paylist.nordea_iso.type|Linje %s har betalingstypen %s, som Nordea (ISO 20022) ikke kan sende', $sprog_id),
+		'from_account' => findtekst('paylist.nordea_iso.from_account|Linje %s: egen konto «%s» er ikke et reg.nr. og kontonummer', $sprog_id),
+		'to_account' => findtekst('paylist.nordea_iso.to_account|Linje %s: modtagers konto «%s» er ikke et reg.nr. og kontonummer', $sprog_id),
+		'creditor' => findtekst('paylist.nordea_iso.creditor|Linje %s: kreditornummeret «%s» skal være op til 8 cifre', $sprog_id),
+		'payment_id' => findtekst('paylist.nordea_iso.payment_id|Linje %s: betalings-id «%s» passer ikke til indbetalingskortet eller har forkert kontrolciffer', $sprog_id),
+		'name' => findtekst('paylist.nordea_iso.name|Linje %s har intet modtagernavn', $sprog_id),
+		'currency' => findtekst('paylist.nordea_iso.currency|Linje %s er i %s; Nordea (ISO 20022) sender kun DKK', $sprog_id),
+		'amount' => findtekst('paylist.nordea_iso.amount|Linje %s: beløbet %s skal være over 0', $sprog_id),
+		'date' => findtekst('paylist.nordea_iso.date|Linje %s: betalingsdatoen «%s» er ikke en gyldig dato (ddmmåååå)', $sprog_id),
+	];
+	print "<tr><td width=20%><br></td><td><b>" . findtekst('paylist.nordea_iso.refused|Betalingsfilen er ikke dannet. Ret disse linjer, og prøv igen:', $sprog_id) . "</b><br>\n";
+	foreach ($result['errors'] as $error) {
+		// The values are UTF-8 from nordeaIsoExport(); the texts come in the page's encoding.
+		$value = $charset === 'UTF-8' ? $error['value'] : mb_convert_encoding($error['value'], 'ISO-8859-15', 'UTF-8');
+		$text = $error['line'] ? sprintf($texts[$error['code']], $error['line'], $value) : $texts[$error['code']];
+		print htmlspecialchars($text, ENT_QUOTES, $charset) . "<br>\n";
+	}
+	print "</td><td width=20%><br></td></tr>\n";
+}
+
+/**
+ * Closes a payment list after its bank file was made («Udskriv og luk»): bogfort 'V' and who closed it.
+ *
+ * @param int|string $liste_id
+ * @param string|null $brugernavn The user who closes it
+ * @return void
+ */
+function closePayList($liste_id, $brugernavn) {
+	$qtxt = "update betalingsliste set bogfort='V', bogfort_af='" . db_escape_string((string)$brugernavn) . "' ";
+	$qtxt .= "where id='" . (int)$liste_id . "' and (bogfort is null or bogfort != 'V')";
+	db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+}
+
 function udskriv_danskebank($db_id,$bruger_id,$liste_id) {
 	$dd=date("Ymd");
 	$filnavn="../temp/$db_id"."$bruger_id".".UTF";
@@ -167,21 +311,21 @@ function udskriv_danskebank($db_id,$bruger_id,$liste_id) {
 	while ($r=db_fetch_array($q)) {
 		#$kort_ref = $r['kort_ref'];
 #		if (substr($r['bet_type'], 0, 3)=="ERH") {
-			$x++;
+		$x++;
 #			if ($betalingsdato<$dd)$betalingsdato=$dd;
-			$linje='"CMBO",'; #felt 1
-			$linje.='"'.$r['fra_kto'].'",'; # Felt 2 Fra-reg+ktonr
-			$linje.='"'.$r['til_kto'].'",'; # Felt 3 Til-reg+ktonr
-			$linje.='"'.str_replace('.','',$r['belob']).'",'; # felt 4; Beløb
-			if (usdate($r['betalingsdato'])>date('Y-m-d')) $linje.='"'.$r['betalingsdato'].'",'; #Felt 5 Betalingsdato DDMMYYYY
-			else $linje.='"",'; #Felt 5 Betaling snarest
-			$linje.='"DKK",'; # felt 6 Valuta
-			$linje.='"",'; # felt 7 Blank = Standard transfer
-			$linje.='"","","","","","","","","","","","",'; # felt 8-19 Ubrugt
-			$linje.='"'.$r['egen_ref'].'",'; # felt 20 meddelelse til egen kto  
-			$linje.='"",'; # felt 21 Ubrugt
-			$linje.='"'.$r['kort_ref'].'"'; # felt 22 meddelelse til kunde  
-			$linje.="\r\n";
+		$linje='"CMBO",'; #felt 1
+		$linje.='"'.$r['fra_kto'].'",'; # Felt 2 Fra-reg+ktonr
+		$linje.='"'.$r['til_kto'].'",'; # Felt 3 Til-reg+ktonr
+		$linje.='"'.str_replace('.','',$r['belob']).'",'; # felt 4; Beløb
+		if (usdate($r['betalingsdato'])>date('Y-m-d')) $linje.='"'.$r['betalingsdato'].'",'; #Felt 5 Betalingsdato DDMMYYYY
+		else $linje.='"",'; #Felt 5 Betaling snarest
+		$linje.='"DKK",'; # felt 6 Valuta
+		$linje.='"",'; # felt 7 Blank = Standard transfer
+		$linje.='"","","","","","","","","","","","",'; # felt 8-19 Ubrugt
+		$linje.='"'.$r['egen_ref'].'",'; # felt 20 meddelelse til egen kto
+		$linje.='"",'; # felt 21 Ubrugt
+		$linje.='"'.$r['kort_ref'].'"'; # felt 22 meddelelse til kunde
+		$linje.="\r\n";
 		fwrite($fp,$linje);
 	}
 	fclose($fp);
@@ -191,31 +335,31 @@ function udskriv_danskebank($db_id,$bruger_id,$liste_id) {
 #		print $fejl_i_liste;
 #		print "</td><td width='20%'><br /></td></tr>\n";
 #	}
-	print "<tr><td width=40%><br></td><td $top_bund title=\"Klik på knappen for at &aring;bne betalingsfilen eller h&oslash;jreklik for at gemme\"> <a href='$filnavn'>Se / gem betalingsfil</a></td><td width=40%><br></td></tr>\n";
+	print "<tr><td width=40%><br></td><td $top_bund title=\"Klik på knappen for at &aring;bne betalingsfilen eller h&oslash;jreklik for at gemme\"> <a href='" . payFileHref($filnavn) . "'>Se / gem betalingsfil</a></td><td width=40%><br></td></tr>\n";
 
 }
 function udskriv_bankdata($db_id,$bruger_id,$liste_id){
 	$filnavn="../temp/$db_id"."$bruger_id".".txt";
 	$fp=fopen("$filnavn","w");
 #		if (substr($r['bet_type'], 0, 3)=="ERH") {
-		$linje='"';
-		$linje.="IB000000000000";
-		$linje.='","';
-		$linje.=date("Ymd");
-		$linje.='","';
-		$tmp='';
-		while (strlen($tmp)<90)$tmp.=' '; #felt3
-		$linje.=$tmp;		
-		$linje.='","';
-		$tmp='';
-		for ($i=0;$i<3;$i++){
-			while (strlen($tmp)<255)$tmp.=' '; #felt4-6
-			$linje.=$tmp;		
-			if ($i<2) $linje.='","';
-		}
-		$linje.='"';
-		$linje.="\r\n";
-		fwrite($fp,$linje);
+	$linje='"';
+	$linje.="IB000000000000";
+	$linje.='","';
+	$linje.=date("Ymd");
+	$linje.='","';
+	$tmp='';
+	while (strlen($tmp)<90)$tmp.=' '; #felt3
+	$linje.=$tmp;
+	$linje.='","';
+	$tmp='';
+	for ($i=0;$i<3;$i++){
+		while (strlen($tmp)<255)$tmp.=' '; #felt4-6
+		$linje.=$tmp;
+		if ($i<2) $linje.='","';
+	}
+	$linje.='"';
+	$linje.="\r\n";
+	fwrite($fp,$linje);
 #	}
 	$x=0;
 	$sum=0;
@@ -326,33 +470,33 @@ function udskriv_bankdata($db_id,$bruger_id,$liste_id){
 		fwrite($fp,$linje);
 	}	
 #	if (substr($r['bet_type'], 0, 3)=="ERH") {
-		$linje='"';
-		$linje.="IB999999999999";
-		$linje.='","';
-		$linje.=date("Ymd");
-		$linje.='","';
-		$tmp=$x;
-		while (strlen($tmp)<6)$tmp='0'.$tmp; #felt3
-		$linje.=$tmp;		
-		$linje.='","';
-		$tmp=$sum;
-		while (strlen($tmp)<13)$tmp='0'.$tmp; #felt4
+	$linje='"';
+	$linje.="IB999999999999";
+	$linje.='","';
+	$linje.=date("Ymd");
+	$linje.='","';
+	$tmp=$x;
+	while (strlen($tmp)<6)$tmp='0'.$tmp; #felt3
+	$linje.=$tmp;
+	$linje.='","';
+	$tmp=$sum;
+	while (strlen($tmp)<13)$tmp='0'.$tmp; #felt4
+	$linje.=$tmp;
+	$linje.="+";
+	$linje.='","';
+	$tmp='';
+	while (strlen($tmp)<64)$tmp.=' '; #felt4
+	$linje.=$tmp;
+	$linje.='","';
+	$tmp='';
+	for ($i=0;$i<3;$i++){
+		while (strlen($tmp)<255)$tmp.=' '; #felt4
 		$linje.=$tmp;
-		$linje.="+";
-		$linje.='","';
-		$tmp='';
-		while (strlen($tmp)<64)$tmp.=' '; #felt4
-		$linje.=$tmp;		
-		$linje.='","';
-		$tmp='';
-		for ($i=0;$i<3;$i++){
-			while (strlen($tmp)<255)$tmp.=' '; #felt4
-			$linje.=$tmp;		
-			if ($i<2) $linje.='","';
-		}
-		$linje.='"';
-		$linje.="\r\n";
-		fwrite($fp,$linje);
+		if ($i<2) $linje.='","';
+	}
+	$linje.='"';
+	$linje.="\r\n";
+	fwrite($fp,$linje);
 #	}
 	fclose($fp);
 	print "<tr><td colspan=3 height=200 widht=100%><br></td></tr>\n";
@@ -361,7 +505,7 @@ function udskriv_bankdata($db_id,$bruger_id,$liste_id){
 #		print $fejl_i_liste;
 #		print "</td><td width='20%'><br /></td></tr>\n";
 #	}
-	print "<tr><td width=40%><br></td><td $top_bund title=\"Klik på knappen for at &aring;bne betalingsfilen eller h&oslash;jreklik for at gemme\"> <a href='$filnavn'>Se / gem betalingsfil</a></td><td width=40%><br></td></tr>\n";
+	print "<tr><td width=40%><br></td><td $top_bund title=\"Klik på knappen for at &aring;bne betalingsfilen eller h&oslash;jreklik for at gemme\"> <a href='" . payFileHref($filnavn) . "'>Se / gem betalingsfil</a></td><td width=40%><br></td></tr>\n";
 }
 function udskriv_bec($db_id,$bruger_id,$liste_id){
 	$filnavn="../temp/$db_id"."$bruger_id".".txt";
@@ -400,7 +544,7 @@ function udskriv_bec($db_id,$bruger_id,$liste_id){
 #		print $fejl_i_liste;
 #		print "</td><td width='20%'><br /></td></tr>\n";
 #	}
-	print "<tr><td width=40%><br></td><td $top_bund title=\"Klik på knappen for at &aring;bne betalingsfilen eller h&oslash;jreklik for at gemme\"> <a href='$filnavn'>Se / gem betalingsfil</a></td><td width=40%><br></td></tr>\n";
+	print "<tr><td width=40%><br></td><td $top_bund title=\"Klik på knappen for at &aring;bne betalingsfilen eller h&oslash;jreklik for at gemme\"> <a href='" . payFileHref($filnavn) . "'>Se / gem betalingsfil</a></td><td width=40%><br></td></tr>\n";
 }
 function udskriv_sdc($db_id,$bruger_id,$liste_id){
 	$filnavn="../temp/$db_id"."$bruger_id".".txt";
@@ -425,7 +569,7 @@ function udskriv_sdc($db_id,$bruger_id,$liste_id){
 #		print $fejl_i_liste;
 #		print "</td><td width='20%'><br /></td></tr>\n";
 #	}
-	print "<tr><td width=40%><br></td><td $top_bund title=\"Klik på knappen for at &aring;bne betalingsfilen eller h&oslash;jreklik for at gemme\"> <a href='$filnavn'>Se / gem betalingsfil</a></td><td width=40%><br></td></tr>\n";
+	print "<tr><td width=40%><br></td><td $top_bund title=\"Klik på knappen for at &aring;bne betalingsfilen eller h&oslash;jreklik for at gemme\"> <a href='" . payFileHref($filnavn) . "'>Se / gem betalingsfil</a></td><td width=40%><br></td></tr>\n";
 }
 function udskriv_xml($db_id,$bruger_id,$liste_id){
 
@@ -535,8 +679,8 @@ function udskriv_xml($db_id,$bruger_id,$liste_id){
 	$xmltxt.= "                <Cd>CUST</Cd>\r\n";
 	$xmltxt.= "              </SchmeNm>\r\n";
 	$xmltxt.= "            </Othr>\r\n";
- 	$xmltxt.= "            <Othr>\r\n";
- 	$xmltxt.= "              <Id>PROVISJON</Id>\r\n";
+	$xmltxt.= "            <Othr>\r\n";
+	$xmltxt.= "              <Id>PROVISJON</Id>\r\n";
 	$xmltxt.= "              <SchmeNm>\r\n";
 	$xmltxt.= "                <Cd>BANK</Cd>\r\n";
 	$xmltxt.= "              </SchmeNm>\r\n";
@@ -638,7 +782,7 @@ function udskriv_xml($db_id,$bruger_id,$liste_id){
 		$xmltxt.= "         </Purp>\r\n";
 		$xmltxt.= "       </CdtTrfTxInf>\r\n";
 		$xmltxt.= "    </PmtInf>\r\n";
-	fwrite($fp,$xmltxt);
+		fwrite($fp,$xmltxt);
 	}
 	$xmltxt = "</CstmrCdtTrfInitn>\r\n";
 	$xmltxt.= "</Document>\r\n";
@@ -668,7 +812,7 @@ function udskriv_xml($db_id,$bruger_id,$liste_id){
 #		print $fejl_i_liste;
 #		print "</td><td width='20%'><br /></td></tr>\n";
 #	}
-	print "<tr><td width=40%><br></td><td $top_bund title=\"Klik på knappen for at &aring;bne betalingsfilen eller h&oslash;jreklik for at gemme\"> <a href='$filnavn'>Se / gem betalingsfil</a></td><td width=40%><br></td></tr>\n";
+	print "<tr><td width=40%><br></td><td $top_bund title=\"Klik på knappen for at &aring;bne betalingsfilen eller h&oslash;jreklik for at gemme\"> <a href='" . payFileHref($filnavn) . "'>Se / gem betalingsfil</a></td><td width=40%><br></td></tr>\n";
 }
 function alignAccounts($db_id,$bruger_id,$liste_id) {
 	global $regnaar;

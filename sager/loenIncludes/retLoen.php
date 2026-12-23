@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/loenIncludes/retLoen.php --- ver 5.1.0 --- 2026-11-06 ---
+// --- sager/loenIncludes/retLoen.php --- ver 5.1.1 --- 2026-12-22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -46,9 +46,21 @@
 //                 Overfør locks the listed Dyrtid slips before the date check, and a slip transferred after its form was opened is not saved over (Codex).
 //                 The transfer locks the case, then the akkordafregning, then its Dyrtid slips, in the same order as Afvis and Godkend.
 //                 Two transfers on one case wait for each other instead of deadlocking.
+// 20261111 CL/LH A wage slip whose type is not in the tenant's type list (stillads_14's list, or Regulering) keeps that type.
+//                Before, the select showed the first type and Gem overwrote loen.art with it.
+// 20261113 CL/LH The wage slip type options escape their value, so a stored loen.art cannot add markup to the page.
+//                The kept type's label is escaped in the page charset, so a LATIN9 type is not shown blank.
+// 20261218 LOE SST-937 The created/transferred/approved/rejected dates go through datotidTilDatoOgTid(), so a text value cannot stop the slip page with a date() TypeError.
+// 20261218 LOE SST-937 (review) The four slip dates are trimmed before the date rows are drawn, so a space-only value omits the row and does not hide the approved date.
+// 20261218 LOE SST-937 (review) The trimmed dates are display-only ($visOprettet, $visAfsluttet, $visGodkendt, $visAfvist), so the rest of the page still uses the stored values.
+// 20261221 CL/SZ SST-965 Overfør of an akkordafregning links its rows to Dyrtid slips through akkDyrtidPaaDatoSql(), which leaves rejected slips out.
+//                The real slip, not its rejected copy, is linked, so it is not counted again on the next akkordafregning.
+// 20261221 CL/SZ SST-970 The Sum row adds up the piecework share of each employee row, so its «Akkord» cell is no longer empty; both totals start at 0.
+// 20261222 CL/SZ SST-971 An akkordafregning no longer prints its SQL, slip ids and dates at the top of the page for the user «saldi» (debug lines removed).
 
 function ret_loen() {
 	global $brugernavn;
+	global $charset;
 	global $db,$db_encode;
 	global $sag_rettigheder;
 	global $overtid_50pct,$overtid_100pct;
@@ -428,7 +440,7 @@ function ret_loen() {
 				db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 				for ($i=0;$i<count($ansat_id);$i++) {
 #cho __line__." $i $loen_date[$i] ".$loen_date[$i-1]." select * from loen where loendate='".usdate($loen_date[$i])."' and art = 'akktimer' and sag_id='$sag_id' and opg_id='$opg_id' and (master_id is NULL or master_id='0')<br>";
-					if ($loen_date[$i] && $r=db_fetch_array(db_select("select * from loen where loendate='".usdate($loen_date[$i])."' and art = 'akktimer' and sag_id='$sag_id' and opg_id='$opg_id' and (master_id is NULL or master_id='0')",__FILE__ . " linje " . __LINE__))) {
+					if ($loen_date[$i] && $r=db_fetch_array(db_select(akkDyrtidPaaDatoSql(usdate($loen_date[$i]), $sag_id, $opg_id),__FILE__ . " linje " . __LINE__))) { # 20261221 SST-965
 #cho __line__." $i|$r[id]<br>";
 #						if ($i<1 || $loen_date[$i]!=$loen_date[$i-1]) { 20151215
 							$t     = explode(chr(9),$timer);
@@ -766,11 +778,9 @@ function ret_loen() {
 #		else $qtxt="select * from loen where sag_id = '$sag_id' and kategori = '$listevalg' and art='akktimer' and afsluttet='' and afvist='' and  and id != '$id' order by loendate";
 		#20131003 tilføjet and opg_id='$opg_id'
 		$qtxt="select * from loen where sag_id = '$sag_id' and opg_id='$opg_id' and art='akktimer' and id != '$id' and (master_id='$id' or master_id='0' or master_id is NULL) order by loendate";
-if ($brugernavn == 'saldi') echo "$qtxt<br>";
 		$q=db_select($qtxt,__FILE__ . " linje " . __LINE__);
 		$y;
 		while ($r=db_fetch_array($q)) {
-if ($brugernavn == 'saldi') echo "ID $r[id]<br>";
 		#cho "(".!trim($r['afvist'])." and (".!trim($r['afsluttet'])," || ".$r['opg_id']."==$opg_id))";
 			if (!trim($r['afvist']) and ((!trim($r['afsluttet']) and $r['kategori']==$listevalg) || $r['opg_id']==$opg_id)) {	## 20130301 Query finder ikke afvist selvom afvist er '' - derfor dette.
 # 			if (!trim($r['afvist']) and !trim($r['afsluttet']) and $r['opg_id']==$opg_id)) {	## 20130301 Query finder ikke afvist selvom afvist er '' - derfor dette.
@@ -803,7 +813,6 @@ if ($brugernavn == 'saldi') echo "ID $r[id]<br>";
 					$km        = $k1;
 				}
 				for($x=0;$x<=substr_count($r['ansatte'],chr(9));$x++) {
-if ($brugernavn == 'saldi') echo "$r[loendate]<br>";
 					($ldate)?$ldate.=chr(9).$r['loendate']:$ldate=$r['loendate'];
 				}
 				$tmp = array(); #20131003 + næste 4 linjer
@@ -1074,6 +1083,22 @@ if ($brugernavn == 'saldi') echo "$r[loendate]<br>";
 			$loenart_1 = array('aconto','akktimer','akk_afr','akkord','timer','kontor','plads','skole','sygdom','barn_syg','ferie');
 			$loenart_2 = array(findtekst('2998|Aconto', $sprog_id),findtekst('2809|Dyrtid', $sprog_id),findtekst('2810|Akkordafregning', $sprog_id),findtekst('2811|Akkord med dyrtid', $sprog_id),findtekst('2802|Timeløn', $sprog_id),findtekst('2999|Kontorarbejde', $sprog_id),findtekst('2804|Pladsarbejde', $sprog_id),findtekst('2805|Skoleophold', $sprog_id),findtekst('2806|Sygdom', $sprog_id),findtekst('2807|Barn syg', $sprog_id),findtekst('2808|Ferie', $sprog_id));
 		}
+		// loen.php skips the charset of online.php, so it is taken from the database encoding, as in rates.php.
+		$loenartCharset = $charset ? $charset : (($db_encode == 'UTF8') ? 'UTF-8' : 'ISO-8859-1');
+		// A slip whose type is not in the list above keeps it as an option. Otherwise the select shows the first type, and Gem writes that over loen.art.
+		if ($loen_art && !in_array($loen_art, $loenart_1)) {
+			$loenartTekst = array(
+				'aconto'     => findtekst('2998|Aconto', $sprog_id),
+				'akktimer'   => findtekst('2809|Dyrtid', $sprog_id),
+				'akk_afr'    => findtekst('2810|Akkordafregning', $sprog_id),
+				'akkord'     => findtekst('2811|Akkord med dyrtid', $sprog_id),
+				'kontor'     => findtekst('2999|Kontorarbejde', $sprog_id),
+				'torretid'   => findtekst('2803|Timeløn&comma; Tørretid', $sprog_id),
+				'regulering' => findtekst('3000|Regulering', $sprog_id),
+			);
+			$loenart_1[] = $loen_art;
+			$loenart_2[] = $loenartTekst[$loen_art] ?? htmlspecialchars($loen_art, ENT_QUOTES, $loenartCharset);
+		}
 		print "<div class=\"content\">
 			<h3>".findtekst('2785|Lønindtastning', $sprog_id)."</h3>
 				<div class=\"contentA\" style=\"#width: 758px;\">
@@ -1087,10 +1112,10 @@ if ($brugernavn == 'saldi') echo "$r[loendate]<br>";
 						<div class=\"rightLarge\">
 							<select name=\"loen_art\" $readonly class=\"loen_art printSelect2\" style=\"width:100%;\">";
 								for ($l=0;$l<count($loenart_1);$l++){
-									if ($loen_art==$loenart_1[$l]) print "<option value=\"$loenart_1[$l]\">$loenart_2[$l]</option>";
+									if ($loen_art==$loenart_1[$l]) print "<option value=\"" . htmlspecialchars($loenart_1[$l], ENT_QUOTES, $loenartCharset) . "\">$loenart_2[$l]</option>";
 								}
 								for ($l=0;$l<count($loenart_1);$l++){
-									if ($loen_art!=$loenart_1[$l]) print "<option value=\"$loenart_1[$l]\">$loenart_2[$l]</option>";
+									if ($loen_art!=$loenart_1[$l]) print "<option value=\"" . htmlspecialchars($loenart_1[$l], ENT_QUOTES, $loenartCharset) . "\">$loenart_2[$l]</option>";
 								}
 /*
 								if ($loen_art=='aconto') print "<option value=\"aconto\">Aconto</option>";
@@ -1213,27 +1238,31 @@ if ($brugernavn == 'saldi') echo "$r[loendate]<br>";
 					// ----------------------------------
 					print "</div><!-- end of contentA -->";
 
-				if ($oprettet) {
+				$visOprettet  = trim((string)$oprettet);
+				$visAfsluttet = trim((string)$afsluttet);
+				$visGodkendt  = trim((string)$godkendt);
+				$visAfvist    = trim((string)$afvist);
+				if ($visOprettet) {
 						print "<table border=\"0\" cellspacing=\"0\" width=\"780\" style=\"font-size: 12px\">
 						<tr>
-							<td><b>".findtekst('65|Oprettet', $sprog_id).":</b></td><td>".findtekst('2882|d.', $sprog_id)."".date("d-m-Y", $oprettet)." ".findtekst('2883|kl.', $sprog_id)." ".date("H:i", $oprettet)."</td>
+							<td><b>".findtekst('65|Oprettet', $sprog_id).":</b></td><td>".findtekst('2882|d.', $sprog_id)."".datotidTilDatoOgTid($visOprettet, findtekst('2883|kl.', $sprog_id))."</td>
 							<td><b>".lcfirst(findtekst('8417|Af', $sprog_id)).":</b> $oprettet_af</td>
 							<td><b>".findtekst('1134|Løbenr.', $sprog_id).":&nbsp;</b>$loen_nr</td>
 							<td><b>".findtekst('494|Status', $sprog_id).":&nbsp;</b>$status</td>
 
 						</tr>";
-					if ($afsluttet) {
-						print "<tr><td><b>".findtekst('2790|Overført', $sprog_id).":</b></td><td>".findtekst('2882|d.', $sprog_id)."".date("d-m-Y", $afsluttet)." ".findtekst('2883|kl.', $sprog_id)." ".date("H:i", $afsluttet)."</td>
+					if ($visAfsluttet) {
+						print "<tr><td><b>".findtekst('2790|Overført', $sprog_id).":</b></td><td>".findtekst('2882|d.', $sprog_id)."".datotidTilDatoOgTid($visAfsluttet, findtekst('2883|kl.', $sprog_id))."</td>
 							<td><b>".lcfirst(findtekst('8417|Af', $sprog_id)).":</b> $afsluttet_af</td></tr>";
 					}
-					if ($godkendt && !$afvist) { #20170524 Tilføjet '&& !$afvist'
-						print "<tr><td><b>".findtekst('2937|Godkendt', $sprog_id).":</b></td><td>".findtekst('2882|d.', $sprog_id)."".date("d-m-Y", $godkendt)." ".findtekst('2883|kl.', $sprog_id)." ".date("H:i", $godkendt)."</td>
+					if ($visGodkendt && !$visAfvist) { #20170524 Tilføjet '&& !$afvist'
+						print "<tr><td><b>".findtekst('2937|Godkendt', $sprog_id).":</b></td><td>".findtekst('2882|d.', $sprog_id)."".datotidTilDatoOgTid($visGodkendt, findtekst('2883|kl.', $sprog_id))."</td>
 							<td><b>".lcfirst(findtekst('8417|Af', $sprog_id)).":</b> $godkendt_af</td>";
  							if ($master_nr) print "<td><b>".findtekst('3034|Afr. på', $sprog_id)."&nbsp;: </b>$master_nr</td>"; #20151215
 							print "</tr>";
 					}
-					if ($afvist) {
-						print "<tr><td><b>".findtekst('3011|Afvist', $sprog_id).":</b></td><td>".findtekst('2882|d.', $sprog_id)."".date("d-m-Y", $afvist)." ".findtekst('2883|kl.', $sprog_id)." ".date("H:i", $afvist)."</td>
+					if ($visAfvist) {
+						print "<tr><td><b>".findtekst('3011|Afvist', $sprog_id).":</b></td><td>".findtekst('2882|d.', $sprog_id)."".datotidTilDatoOgTid($visAfvist, findtekst('2883|kl.', $sprog_id))."</td>
 							<td><b>".lcfirst(findtekst('8417|Af', $sprog_id)).":</b> $afvist_af</td></tr>";
 					}
 					print "</table>";
@@ -1286,6 +1315,8 @@ if ($brugernavn == 'saldi') echo "$r[loendate]<br>";
 				}
 				$f_sum = 0;
 				$t_sum = 0;
+				$t_sum_total  = 0; # 20261221 SST-970
+				$aa_sum_total = 0;
 				if ($loen_art!='aconto' && $loen_art!='regulering') $sum=0;
 				$aa = count($ansat_id);
 				if ($aa<1) $aa++;
@@ -1353,7 +1384,8 @@ if ($brugernavn == 'saldi') echo "$r[loendate]<br>";
 					$loen_skur1[$x]+
 					$loen_skur2[$x];
 					###
-					$t_sum_total += $t_belob[$x];
+					$t_sum_total  += $t_belob[$x];
+					$aa_sum_total += $aa_belob[$x]; # 20261221 SST-970
 					###
 					if ($loen_date[$x] && ($loen_km[$x] || $skur1[$x] || $skur2[$x])){ #20180117
 						$t_km = 0;
@@ -1860,6 +1892,26 @@ function akkDyrtidListeSql($id, $sag_id, $opg_id) {
 	$sag_id = (int)$sag_id;
 	$opg_id = (int)$opg_id;
 	return "sag_id='$sag_id' and opg_id='$opg_id' and art='akktimer' and id != '$id' and (master_id='$id' or master_id='0' or master_id is NULL)";
+}
+
+/**
+ * The query Overfør of an akkordafregning uses to find the Dyrtid slip for one of its rows (SST-965): an
+ * unlinked slip on the same case and task with the row's date, oldest first. A rejected slip is left out, as
+ * in the list: its new copy has the same number and date, and linking the rejected one left the real slip
+ * unlinked, so the next akkordafregning on the task counted it again.
+ *
+ * @param string $dato   The row's date as yyyy-mm-dd (usdate()).
+ * @param int    $sag_id The case (sager.id).
+ * @param int    $opg_id The task (opgaver.id); 0 = no task.
+ * @return string The select, values cast or escaped.
+ */
+function akkDyrtidPaaDatoSql($dato, $sag_id, $opg_id) {
+	$dato   = db_escape_string($dato);
+	$sag_id = (int)$sag_id;
+	$opg_id = (int)$opg_id;
+	$qtxt   = "select * from loen where loendate='$dato' and art='akktimer' and sag_id='$sag_id' and opg_id='$opg_id' ";
+	$qtxt  .= "and (master_id is NULL or master_id='0') and trim(coalesce(afvist,''))='' order by id";
+	return $qtxt;
 }
 
 /**

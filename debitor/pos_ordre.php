@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.11.13 ---
+// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -129,8 +129,44 @@
 //                 A box4 that is the "used in the till" flag '1' is no longer taken as account 1 for till 1.
 // 20261027 CDX/MJ SST-876 Drain webshop retry updates after the gift-card settlement transaction commits.
 // 20261029 CDX/MJ SST-876 Align the header version with this branch's behavior changes.
+// 20261104 CL/ASR function posbogfor: the till account per currency is read as findBoxSale() reads it, from settings VK/till_account_<currency> for the till and from the box4 list only while no such row is stored.
+//                 A box4 that is the "used in the till" flag '1' is no longer taken as account 1 for till 1.
 // 20261109 CL/SS SST-919: kasseoptalling: default commission from-date from commissionDefaultFromDate(), the day of the register's last settled sale.
+// 20261112 CL/SS MB-49: The card terminal's return shows afslut()'s error, as the other afslut() callers do.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261117 CL/ASR POS-F3: function posbogfor: a foreign-currency cash difference on a difference account with a VAT code posts a balanced voucher as the base-currency branch does.
+//                 The difference account takes the amount ex VAT, the VAT account the VAT on the same side, and the till account row carries no VAT.
+//                 POS-F8: The counted takings and difference in a foreign currency keep their decimals instead of being cut to whole units, and takings, difference and withdrawal are posted in the base currency rounded to whole cents.
+//                 POS-F2: function kasseoptalling: the turnover in the count form includes the takings counted in foreign currencies, which findBoxSale() no longer lists as a card named 'Kontant'.
+// 20261117 CL/ASR function posbogfor: a sale with a Konto part is posted once, on its own with its receivable, whatever the other tenders.
+//                 Unposted sales on account and sales dated before the active fiscal year are posted too, in their own fiscal year.
+//                 After a posting into an earlier fiscal year the following years' opening balances are updated.
+//                 The count stops with a message before posting when the period of a sale is locked, also in the active year.
+//                 It also stops when the year of a sale is missing, closed for posting, or its result cannot be carried to the active year.
+// 20261117 CL/MMR MB-162 Switching user always asks for the new user's password.
+//                 skift_bruger=2 (the Ekspedient button) now only preselects that user in the password dialog, and the user name is escaped in the password check.
+// 20261118 CL/ASR function posbogfor: a sale dated in a deleted fiscal year or in none is not posted and does not stop the close; it keeps status 3 and is listed in a warning after the close (owner's decision 18 Nov 2026).
+//                 The fiscal year of a sale comes from posSaleFiscalYear(), which findBoxSale() also uses, so the count expects only what the close posts.
+//                 The commission of a sale from an earlier fiscal year is moved to the commission account in that year, dated as the sale.
+//                 The checks that an earlier year's result reaches the active year moved unchanged to posSaleFiscalYear.php.
+//                 The count is also refused when the close posted into an earlier fiscal year on an account that is not in that year's chart.
+// 20261119 CL/ASR function posbogfor: a sale from an earlier fiscal year on a chart without a Sideskift account is posted and carried onto 6940, and where its year's result has no account at all it is posted and listed in a warning after the close instead of refusing the count (owner's decision 19 Nov 2026).
+// 20261119 CL/ASR function posbogfor: a close that posts a sale from an earlier fiscal year takes the opening-balance carry's lock before its transaction, so its snapshot never misses another session's carry and no other carry writes over its own (p1-pos-close-R1).
+//                 Such a sale that came after that check, or a lock the database refuses, rolls the close back and asks the clerk to approve the count again.
+//                 A till account of an earlier year that the carry does not take onto the till's account in the active year is listed for the bookkeeper after the close (p1-pos-close-F4).
+//                 A row of the active year that the carry writes and another session changed after the close's snapshot also rolls the close back and asks the clerk to approve again, instead of the database error box and its mail.
+// 20261124 CL/MJ MB-188: A payment on account, or an amount ending in k, without a customer opens the customer lookup (kontoopslag()) instead of stopping on the undefined pos_kontoopslag().
+// 20261125 CL/SS MB-49: The terminal and day-end refusal alerts go through jsString(), so a LATIN9 text with æøå is not blank.
+// 20261125 CL/ASR function posbogfor: the close's own refusals and warnings (fiscal years, carry, till accounts) go through posTextUtf8() and posTextHtml(), so on a LATIN9 ledger a fiscal year name with æøå no longer blanks the alert.
+// 20261130 CL/MMR MB-162 The switch dialog compares user names as strings, so the user 01 does not also preselect the user 1.
+// 20261209 CL/MMR SST-1116: function posbogfor: only sales from the active fiscal year are posted again (fakturadate >= regnstart), as before 20261117.
+//                 Unposted sales from earlier years were posted into those years without a warning, and the opening-balance carry then rewrote the primo of every following year up to the active one.
+//                 posCloseCarries() gets the same lower bound, so an old unposted sale no longer makes the close wait for the carry's lock.
+// 20261217 CL/MMR SST-1128: The user-switch dialog keeps the order, table and menu it was opened from, and the switch is handled before the order is chosen.
+//                 After the right password the till goes back to that order, table and menu; after a wrong one the user is unchanged and the till goes back to it too.
+//                 Without an order or table (the timeout switch) the till chooses the order as before, and a wrong password opens the dialog again.
+// 20261220 CL/MMR SST-1128 Review (Saul 19/12): the side and bottom menu come along from the switch links (includes/posmenufunc.php); an order moved to another table while the dialog was open comes back on that table (posUserSwitchOrder()).
+//                 After the right password a finished sale (a receipt on screen) is not reopened; the till starts the next sale.
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -338,10 +374,36 @@ if (!$projekt) {
 	($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) ? $projekt = $r['box9'] : $projekt = '';
 }
 if (isset($_GET['skift_bruger'])) {
-	if ($_GET['skift_bruger'] == 1)
-		skift_bruger(null, null, 1);
-	elseif ($_GET['skift_bruger'] == 2 && $_GET['brugernavn'])
-		skift_bruger($_GET['brugernavn'], null, 2);
+	// MB-162: skift_bruger=2 used to switch without a password; both values now open the password dialog,
+	// and brugernavn (sent by the Ekspedient button) is only preselected there
+	if ($_GET['skift_bruger'] == 1 || $_GET['skift_bruger'] == 2) {
+		$forvalgtBruger = ifset($_GET, 'brugernavn', '');
+		if (!is_string($forvalgtBruger)) {
+			$forvalgtBruger = '';
+		}
+		skift_bruger(null, null, 1, $forvalgtBruger, posUserSwitchReturn($_GET));
+	}
+	exit;
+}
+if (isset($_POST['ny_bruger'])) {
+	// SST-1128: the switch from the dialog is handled here, before the order and table are chosen from the user,
+	// and the till then goes back to the order, table and menu the dialog was opened from
+	$retur = posUserSwitchReturn($_POST, 'retur_');
+	$returOrder = posUserSwitchOrder($retur);
+	if ($returOrder && isset($retur['bordnr']) && $returOrder['nr'] !== '' && $returOrder['nr'] !== $retur['bordnr']) {
+		// moved to another table while the dialog was open: back to the order on the table it is on now
+		$retur['bordnr'] = $returOrder['nr'];
+	}
+	$nyBruger = ifset($_POST, 'ny_bruger', '');
+	$kode = ifset($_POST, 'kode', '');
+	if (is_string($nyBruger) && $nyBruger !== '') {
+		skift_bruger($nyBruger, is_string($kode) ? $kode : '', 1, '', $retur);
+		// the right password: a sale that is finished (a receipt on screen) is not reopened; the till starts the next one
+		if ($returOrder && $returOrder['status'] >= 3) {
+			unset($retur['id']);
+		}
+	}
+	print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}" . http_build_query($retur) . "\">\n";
 	exit;
 }
 if (isset($_POST['bon']) && $_POST['bon']) {
@@ -405,8 +467,6 @@ if (isset($_GET['bordnr']))
 if (isset($_POST['id']) && $_POST['id'])
 	$id = $_POST['id'];
 if (!$id && !$bordnr && $bordnr != '0') { #20150305
-	if (isset($_POST['ny_bruger']) && $_POST['ny_bruger'])
-		skift_bruger($_POST['ny_bruger'], $_POST['kode'], 1); #20150402
 	for ($i = 0; $i < count($bord); $i++) {
 		if (strstr(strtolower($bord[$i]), strtolower($brugernavn))) {
 			$bordnr = $i;
@@ -779,7 +839,10 @@ if ($godkendt == 'OK') { # 20131205
 	} else {
 		fwrite($gf, "afslut($id,$betaling,$betaling2,$modtaget,$modtaget2,$indbetaling,$godkendt,$kortnavn,$receipt_id, __line__)\n");
 		fclose($gf);
-		afslut($id, $betaling, $betaling2, $modtaget, $modtaget2, $indbetaling, $godkendt, $kortnavn, $receipt_id, __LINE__); #20140129 Tilføjet $kortnavn
+		$svar = afslut($id, $betaling, $betaling2, $modtaget, $modtaget2, $indbetaling, $godkendt, $kortnavn, $receipt_id, __LINE__); #20140129 Tilføjet $kortnavn
+		if ($svar) {
+			print "<script>alert(" . jsString(array($svar)) . ");</script>\n";
+		}
 	}
 
 	#} elseif ($godkendt) {
@@ -1321,7 +1384,7 @@ if ($vare_id) {
 		elseif (!is_numeric(substr($modtaget, -1)))
 			$modtaget = substr($modtaget, 0, strlen($modtaget) - 1);
 		if (!$modtaget || !$kontonr)
-			pos_kontoopslag('PO', "", $fokus, $id, "", "", "");
+			kontoopslag('PO', "", "kontonr", $id, "", "", "", "", "", "", "", "", "", "", "", "", "");
 	} elseif (isset($_POST['debitoropslag']) || isset($_POST['kreditoropslag'])) {
 		(isset($_POST['debitoropslag']) && $db != 'test_31') ? $tmp = 'PO' : $tmp = 'KO';
 		kontoopslag($tmp, "", "kontonr", $id, "", "", "", "", "", "", "", "", "", "", "", "", "");
@@ -1708,8 +1771,9 @@ if ($vis_kassenr) {
 	$afd_lager=$r['box1'];
 }
 */
-if ($ny_bruger && $ny_bruger != $brugernavn || $skift_bruger == 1)
+if ($ny_bruger && (string) $ny_bruger !== (string) $brugernavn || $skift_bruger == 1) {
 	skift_bruger($ny_bruger, $kode, 1);
+}
 if (!isset($momssats))
 	$momssats = find_momssats($id, $kasse);
 # Overordnet tabel
@@ -2061,7 +2125,17 @@ function betaling($id, $momssats, $betaling, $betaling2, $modtaget, $modtaget2, 
 	return ($sum);
 } #endfunc betaling
 
-function skift_bruger($ny_bruger, $kode, $pwtjek) {
+/**
+ * Shows the POS user-switch dialog, or switches the session's user after checking that user's password.
+ *
+ * @param string|null $ny_bruger      User name posted from the dialog; empty together with $kode shows the dialog
+ * @param string|null $kode           Password posted from the dialog
+ * @param int         $pwtjek         Always 1 since MB-162 removed the passwordless mode 2
+ * @param string      $forvalgtBruger User name to preselect in the dialog (sent by the Ekspedient button)
+ * @param array<string, string> $retur Order, table and menu to go back to, from posUserSwitchReturn() (SST-1128)
+ * @return void
+ */
+function skift_bruger($ny_bruger, $kode, $pwtjek, $forvalgtBruger = '', $retur = array()) {
 	$posNavigationQuery = nav_popup_query($_GET, $_POST);
 	global $brugernavn;
 	global $s_id;
@@ -2084,57 +2158,90 @@ function skift_bruger($ny_bruger, $kode, $pwtjek) {
 		print "</td></tr>\n";
 		$stil = find_stil('select', 2, 0);
 		print "<tr><td><big>" . findtekst('2252|Ekspedient', $sprog_id) . ": </big><select class=\"inputbox\" style=\"width:100px;font-size:$ifs;\" NAME=\"ny_bruger\">\n";
+		// MB-162: the user name from the Ekspedient button is only preselected; the password is still required
+		$forvalgt = strtolower($forvalgtBruger);
 		print "<option>$brugernavn</option>\n";
 		for ($x = 0; $x < count($loginnavn); $x++) {
-			if ($loginnavn[$x] != $brugernavn)
-				print "<option>$loginnavn[$x]</option>\n";
+			if ((string) $loginnavn[$x] !== (string) $brugernavn) {
+				// strict: a loose == would treat the user names 01 and 1 as the same user
+				$valgt = ($forvalgt !== '' && strtolower($loginnavn[$x]) === $forvalgt) ? ' selected' : '';
+				print "<option$valgt>$loginnavn[$x]</option>\n";
+			}
 		}
 		print "</option></td>\n";
 		print "<td><input class=\"inputbox\" type=\"password\" style=\"width:100px;font-size:$ifs;\" name=\"kode\" value=\"\"></td></tr>\n";
 		print "<tr><td colspan=\"2\" align=center>\n";
+		// SST-1128: whole numbers only (posUserSwitchReturn), so they need no escaping
+		foreach ($retur as $key => $value) {
+			print "<input type=\"hidden\" name=\"retur_$key\" value=\"$value\">\n";
+		}
 		$stil = find_stil('knap', 3, 0);
 		print "<input type=\"submit\" style=\"width:400px;font-size:$ifs;\" name=\"skift_password\" value=\"OK\">\n";
 		print "</form>\n";
 		print "</td></tr>\n";
 		print "</tbody></table>\n";
-	} elseif ($pwtjek == 2) {
-		$id = if_isset($_GET['id']);
-		$menu_id = if_isset($_GET['menu_id']);
-		$qtxt = "select brugernavn from brugere where brugernavn = '$ny_bruger' or lower(brugernavn) = '" . strtolower($ny_bruger) . "' or upper(brugernavn) = '" . strtoupper($ny_bruger) . "'";
-		$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-		if ($brugernavn = $r['brugernavn']) {
-			if ($id) { #20170417
-				$qtxt = "select status from ordrer where id = '$id'";
-				$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-				if ($r['status'] >= 3)
-					$id = 0;
-			}
-			include("../includes/connect.php");
-			$qtxt = "update online set brugernavn='" . db_escape_string($brugernavn) . "' where session_id='$s_id' and db = '$db'";
-			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-			print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}id=$id&menu_id=$menu_id\">\n";
-		} else {
-			$alert1 = findtekst(1867, $sprog_id);
-			print "<BODY onLoad=\"javascript:alert('$ny_bruger $alert1')\">\n";
-			print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}id=$id&menu_id=$menu_id\">\n";
-		}
 	} else {
-		$r = db_fetch_array(db_select("select id from brugere where brugernavn ='$ny_bruger'", __FILE__ . " linje " . __LINE__));
+		$nyBrugerSql = db_escape_string($ny_bruger);
+		$r = db_fetch_array(db_select("select id from brugere where brugernavn ='$nyBrugerSql'", __FILE__ . " linje " . __LINE__));
 		$pw1 = md5($kode);
 		$pw2 = saldikrypt($r['id'], $kode);
-		if (db_fetch_array(db_select("select id from brugere where brugernavn ='$ny_bruger' and (kode = '$pw1' or kode ='$pw2')", __FILE__ . " linje " . __LINE__))) {
-			include("../includes/connect.php");
-			db_modify("update online set brugernavn='$ny_bruger' where session_id='$s_id' and db = '$db'", __FILE__ . " linje " . __LINE__);
+		if (db_fetch_array(db_select("select id from brugere where brugernavn ='$nyBrugerSql' and (kode = '$pw1' or kode ='$pw2')", __FILE__ . " linje " . __LINE__))) {
+			include(__DIR__ . '/../includes/connect.php');
+			db_modify("update online set brugernavn='$nyBrugerSql' where session_id='$s_id' and db = '$db'", __FILE__ . " linje " . __LINE__);
 			$brugernavn = $ny_bruger;
 			print "<input type=\"hidden\" name=\"brugernavn\" value=\"$brugernavn\">\n";
-			include("../includes/online.php");
+			include(__DIR__ . '/../includes/online.php');
 		} else {
 			$alert = findtekst(1868, $sprog_id);
 			print "<BODY onLoad=\"javascript:alert('$alert')\">\n";
-			print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}skift_bruger=1\">\n";
+			// SST-1128: back to the order or table the dialog was opened from, without one (the timeout switch) the dialog again
+			$returQuery = http_build_query($retur);
+			$target = ($returQuery !== '') ? $returQuery : 'skift_bruger=1';
+			print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}{$target}\">\n";
 			exit;
 		}
 	}
+}
+
+/**
+ * SST-1128: reads the order, table and menu the till showed when the user-switch dialog was opened, so the till can go back to them after the switch.
+ * Only whole numbers are kept, and the order id only when it is above 0 (the timeout switch sends id=0 and keeps the usual choice of order).
+ *
+ * @param array<string, mixed> $source $_GET when the dialog is opened, $_POST when it is posted
+ * @param string               $prefix Prefix of the keys in $source ('retur_' for the dialog's hidden fields)
+ * @return array<string, string> Some of the keys id, bordnr, sidemenu, bundmenu and menu_id, in that order
+ */
+function posUserSwitchReturn(array $source, string $prefix = ''): array {
+	$retur = array();
+	foreach (array('id', 'bordnr', 'sidemenu', 'bundmenu', 'menu_id') as $key) {
+		$value = ifset($source, $prefix . $key, '');
+		if (is_string($value) && ctype_digit($value) && ($key !== 'id' || (int) $value > 0)) {
+			$retur[$key] = (string) (int) $value;
+		}
+	}
+	return $retur;
+}
+
+/**
+ * SST-1128: the order the till goes back to after the user switch, as it is now: its table (ordrer.nr, '' when it has
+ * none) and its status. Null without an order id in $retur, or when the order is gone.
+ *
+ * @param array<string, string> $retur from posUserSwitchReturn()
+ * @return array{nr: string, status: int}|null
+ */
+function posUserSwitchOrder(array $retur): ?array {
+	if (!isset($retur['id'])) {
+		return null;
+	}
+	$r = db_fetch_array(db_select("select nr, status from ordrer where id = '" . (int) $retur['id'] . "'", __FILE__ . " linje " . __LINE__));
+	if (!$r) {
+		return null;
+	}
+	$nr = ifset($r, 'nr', '');
+	return array(
+		'nr' => (is_scalar($nr) && ctype_digit((string) $nr)) ? (string) (int) $nr : '',
+		'status' => (int) ifset($r, 'status', 0),
+	);
 }
 
 function find_bon($bon) {
@@ -2602,7 +2709,7 @@ function fejl($id, $fejltekst)
  * then records cash/card/account totals to the report table.
  *
  * @param int $kasse Cash register (kasse) number being closed.
- * @param string $regnstart Start-of-fiscal-year date, used to scope which orders are pending.
+ * @param string $regnstart Start of the active fiscal year. Sales dated before it are not posted (SST-1116).
  * @param int $reportNumber Report batch number this closing is filed under.
  * @param string|null $cashCountSignature Optional signature for cash count verification.
  * @param bool $requireCashCountSignature Whether a cash count signature is required.
@@ -2619,7 +2726,28 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 	global $tracelog;
 
 	include_once(__DIR__ . '/pos_ordre_includes/boxCountMethods/cashCountSnapshot.php');
+	# 20261119 p1-pos-close-R1: a close that posts a sale from an earlier fiscal year carries it into the active year's
+	# opening balances. It takes the carry's lock before its transaction, so its REPEATABLE READ snapshot is taken after
+	# any other carry (a journal posted into last year, Gem on a year card, a new fiscal year, another till's close) has
+	# committed, and no other carry commits before this close has. A close of the active year only takes no lock.
+	# The close catches a refused lock itself (true), so the clerk is asked to approve the count again.
+	include_once(__DIR__ . '/pos_ordre_includes/boxCountMethods/posSaleFiscalYear.php');
+	include_once(__DIR__ . '/../includes/updateFollowingOpeningBalances.php');
+	$carryLocked = false;
+	if (posCloseCarries($kasse, $vis_saet, $regnstart)) { # 20261209 SST-1116 Only the dates the close posts (fakturadate >= regnstart), so an old open sale takes no lock.
+		try {
+			openingCarryLockBeforeTransaction(true);
+			$carryLocked = true;
+		} catch (OpeningCarryConflict $e) {
+			error_log('Saldi POS day close: ' . $e->getMessage());
+			$txt = "Kasseoptællingen er ikke bogført. Kasse " . (int) $kasse . ": " . posOpeningCarryConflictText() . "\nIntet er bogført. Godkend kasseoptællingen igen.";
+			echo "<br>Svar " . nl2br(posTextHtml($txt)) . "<br>\n";
+			print "<script>alert(" . json_encode(posTextUtf8($txt), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ");</script>\n";
+			exit;
+		}
+	}
 	if (!beginCashCountPosting($kasse, $baseCurrency, $cashCountSignature, $db_type, $requireCashCountSignature)) {
+		openingCarryUnlock();
 		return false;
 	}
 
@@ -2644,8 +2772,9 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 	$createPayList = if_isset($_POST['createPayList']);
 	for ($x = 0; $x < count($valuta); $x++) {
 		$ValutaUdtages[$x] = (float) usdecimal($ValutaUdtages[$x], 2);
-		$ValutaKasseDiff[$x] = (int) $ValutaKasseDiff[$x];
-		$ValutaTilgang[$x] = (int) $ValutaTilgang[$x];
+		// The count form posts these as plain decimal numbers (kasseoptalling()): keep the cents.
+		$ValutaKasseDiff[$x] = (float) $ValutaKasseDiff[$x];
+		$ValutaTilgang[$x] = (float) $ValutaTilgang[$x];
 	}
 	$qtxt = "select var_value from settings where var_name = 'change_cardvalue'";
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
@@ -2720,8 +2849,10 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 		$qtxt .= "and (art = 'PO' or art like 'D%') and status='3' ";
 	}
 	else {
-		$qtxt .= "and (konto_id='0' or betalingsbet='Kontant') and art = 'PO' and status='3' ";
+		# 20261117 A sale on account counts too: its date was only listed when the same day had a cash sale.
+		$qtxt .= "and art = 'PO' and status='3' ";
 	}
+	# 20261209 SST-1116 Lower bound at regnstart again: a sale from an earlier fiscal year is not posted into that year.
 	$qtxt .= "and fakturadate >= '$regnstart' order by fakturadate";
 	$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($q)) {
@@ -2730,13 +2861,92 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 			$x++;
 		}
 	}
+	# 20261117 Every listed date is checked before anything is posted. A date before regnstart is posted in the fiscal
+	# year it belongs to. Nothing is posted and the count is refused with a message when the period of a date is locked
+	# (moms_periode_luk, also in the active year), when the year of a date is closed for posting, or when a year between
+	# it and the active year is missing or deleted (posResultCarryRefusal()).
+	# 20261119 The year's result is no reason to refuse (owner's decision 19 Nov 2026): without a Sideskift account the
+	# carry puts it on the status account after the Resultat account (6940), and where it has no account at all the close
+	# goes through with a warning (posCarryOpeningBalances() below).
+	# 20261118 The fiscal year of a date is posSaleFiscalYear(), which findBoxSale() uses to count the same sales. A date
+	# in a deleted fiscal year or in no fiscal year (for example a test sale before the first year) does not stop the
+	# close (owner's decision 18 Nov 2026): its sales are not posted, keep status 3, and are listed in a warning.
+	# 20261119 With $retry the reason is another session's carry, not something to correct (p1-pos-close-R1).
+	$refuse = function ($reasons, $retry = false) use ($kasse) {
+		transaktion('rollback');
+		openingCarryUnlock();
+		$txt = "Kasseoptællingen er ikke bogført. Kasse $kasse har ikke-bogførte salg, som ikke kan bogføres nu:\n";
+		$txt.= implode("\n", $reasons) . ($retry ? "\nIntet er bogført. Godkend kasseoptællingen igen." : "\nRet forholdet, og godkend kasseoptællingen igen.");
+		echo "<br>Svar " . nl2br(posTextHtml($txt)) . "<br>\n";
+		print "<script>alert(" . json_encode(posTextUtf8($txt), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ");</script>\n";
+		exit;
+	};
+	$activeYear = $regnaar;
+	$fiscalYears = posFiscalYears();
+	$postYear = $refused = $noYearDates = array();
+	$listedDates = $fakturadate;
+	$fakturadate = array();
+	foreach ($listedDates as $listedDate) {
+		$saleYear = posSaleFiscalYear($listedDate);
+		if (!$saleYear) {
+			$noYearDates[] = $listedDate;
+			continue;
+		}
+		$x = count($fakturadate);
+		$fakturadate[$x] = $listedDate;
+		$postYear[$x] = $saleYear;
+		$saleDate = date('d-m-Y', strtotime($listedDate));
+		if (function_exists('check_periode_luk') && ($periodErr = check_periode_luk($listedDate))) {
+			$refused[] = "$saleDate: $periodErr";
+			continue;
+		}
+		if ($saleYear == $activeYear) {
+			continue;
+		}
+		if (trim((string) $fiscalYears[$saleYear]['box5']) != 'on') {
+			$fyName = trim((string) $fiscalYears[$saleYear]['beskrivelse']) ?: $saleYear;
+			$refused[] = "$saleDate: regnskabsåret $fyName er lukket for bogføring.";
+			continue;
+		}
+		if ($carryRefusal = posResultCarryRefusal($saleYear, $activeYear, $fiscalYears)) {
+			$refused[] = "$saleDate: $carryRefusal";
+		}
+	}
+	if ($refused) {
+		$refuse($refused);
+	}
+	# 20261119 p1-pos-close-R1: a sale from an earlier fiscal year that was not there when the close checked before its
+	# transaction (made or redated meanwhile) is not carried without the lock: nothing is posted, and approved again the
+	# close takes the lock first.
+	if (!$carryLocked && ($lateDates = array_keys(array_diff($postYear, array($activeYear))))) {
+		$refuse(array(implode(', ', array_map(function ($x) use ($fakturadate) {
+			return date('d-m-Y', strtotime($fakturadate[$x]));
+		}, $lateDates)) . ": " . posLateEarlierYearSaleText()), true);
+	}
+	# 20261118 The rows this close posts get transaktioner ids above this one (see posAccountsOutsideChart() below).
+	$r = db_fetch_array(db_select("select max(id) as id from transaktioner", __FILE__ . " linje " . __LINE__));
+	$firstTransId = (int) $r['id'];
+	# 20261118 The sales of the dates without a fiscal year, listed for the bookkeeper after the close is committed.
+	$noYearWarning = '';
+	if ($noYearDates) {
+		$qtxt = "select fakturanr, fakturadate, sum, moms from ordrer where felt_5='$kasse' and status='3' ";
+		$qtxt.= "and (art = 'PO'" . (($vis_saet) ? " or art like 'D%'" : "") . ") ";
+		$qtxt.= "and fakturadate in ('" . implode("','", array_map('db_escape_string', $noYearDates)) . "') order by fakturadate, id";
+		$noYearWarning = "Kasse $kasse har salg, som ikke er bogført, fordi regnskabsåret for salgsdatoen er slettet eller ikke findes. ";
+		$noYearWarning.= "De er ikke talt med i kassens forventede beløb og står fortsat som ikke bogført. Giv bogholderen denne liste:";
+		$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+		while ($r = db_fetch_array($q)) {
+			$noYearWarning.= "\n" . date('d-m-Y', strtotime($r['fakturadate'])) . ", bon " . $r['fakturanr'] . ": ";
+			$noYearWarning.= dkdecimal($r['sum'] + $r['moms'], 2) . ", kasse $kasse";
+		}
+	}
 
 	for ($x = 0; $x < count($fakturadate); $x++) {
 		$y = 0;
 		$betaling[$x] = array();
 		$qtxt = "select distinct COALESCE(pos_betalinger.betalingstype, ordrer.felt_1) as betaling ";
 		$qtxt.= "from ordrer left join pos_betalinger on ordrer.id = pos_betalinger.ordre_id where ";
-		$qtxt.= "ordrer.felt_5='$kasse' and ordrer.status='3' and ordrer.fakturadate >= '$regnstart' ";
+		$qtxt.= "ordrer.felt_5='$kasse' and ordrer.status='3' and ordrer.fakturadate = '$fakturadate[$x]' ";
 		$qtxt.= "order by betaling";
 		$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 		while ($r = db_fetch_array($q)) {
@@ -2764,9 +2974,10 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 		$kodenr = $r['kodenr'];
 		$r2 = db_fetch_array(db_select("select kurs from valuta where gruppe = '$kodenr' and valdate <= '$dd' order by valdate desc limit 1", __FILE__ . " linje " . __LINE__));
 		$valutakurs[$x] = $r2['kurs'];
-		$ValutaUdtages[$x] *= $valutakurs[$x] / 100;
-		$ValutaKasseDiff[$x] *= $valutakurs[$x] / 100;
-		$ValutaTilgang[$x] *= $valutakurs[$x] / 100;
+		// Posted in the base currency, rounded to whole cents.
+		$ValutaUdtages[$x] = afrund($ValutaUdtages[$x] * $valutakurs[$x] / 100, 2);
+		$ValutaKasseDiff[$x] = afrund($ValutaKasseDiff[$x] * $valutakurs[$x] / 100, 2);
+		$ValutaTilgang[$x] = afrund($ValutaTilgang[$x] * $valutakurs[$x] / 100, 2);
 		$ValutaDiffVatAccount[$x] = $ValutaDiffVatRate[$x] = 0;
 		if ($ValutaDifKonti[$x]) {
 			$qtxt = "select moms from kontoplan where kontonr = '$ValutaDifKonti[$x]' and regnskabsaar = '$regnaar'";
@@ -2802,6 +3013,7 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 */
 
 	$ko_id = NULL; #Salg på konto
+	$koYear = array();
 	include_once(__DIR__ . '/pos_ordre_includes/boxCountMethods/findBoxSale.php');
 	include_once(__DIR__ . '/pos_ordre_includes/boxCountMethods/assignCashReport.php');
 	$cashReportOrderIds = array();
@@ -2822,7 +3034,29 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 	db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 	assignCashReport($cashReportOrderIds, $reportNumber);
 	if (count($fakturadate) && (($ownCommissionAccountNew) || ($ownCommissionAccountUsed))) {
-		include(__DIR__ . '/pos_ordre_includes/settleCommission/moveToOwnAccount.php');
+		# 20261118 moveToOwnAccount.php reclassifies the commission of the status 3 sales dated within $fakturadate in
+		# $regnaar, dated $commissionDate or else today. The dates of the active year are settled together as of today,
+		# as before. A date in an earlier fiscal year is settled on its own, dated that date in that year, so the
+		# commission is moved in the year and VAT period its sale is posted in.
+		$closeDates = $fakturadate;
+		$commissionRuns = array();
+		foreach ($closeDates as $x => $closeDate) {
+			$commissionRuns[($postYear[$x] == $activeYear) ? 'active' : $closeDate][] = $x;
+		}
+		foreach ($commissionRuns as $commissionRun) {
+			$fakturadate = array();
+			foreach ($commissionRun as $x) {
+				$fakturadate[] = $closeDates[$x];
+			}
+			$commissionDate = null;
+			if ($postYear[$commissionRun[0]] != $activeYear) {
+				$regnaar = $postYear[$commissionRun[0]];
+				$commissionDate = $fakturadate[0];
+			}
+			include(__DIR__ . '/pos_ordre_includes/settleCommission/moveToOwnAccount.php');
+			$regnaar = $activeYear;
+		}
+		$fakturadate = $closeDates;
 	}
 	if (($settleCommission || $createPayList) && (($customerCommissionAccountNew && $commissionAccountNew) || ($customerCommissionAccountUsed && $commissionAccountUsed))) {
 		include(__DIR__ . '/pos_ordre_includes/settleCommission/moveToCustomerAccount.php');
@@ -2839,11 +3073,18 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 				$qtxt .= "and ordrer.fakturadate='$fakturadate[$x]' ";
 				$qtxt .= "and COALESCE(pos_betalinger.betalingstype, ordrer.felt_1) = '" . $betaling[$x][$y] . "' ";
 				$qtxt .= "and COALESCE(pos_betalinger.valuta, ordrer.valuta) = '$valuta[$z]' and ordrer.status='3'";
+				if (strtolower($betaling[$x][$y]) != 'konto') {
+					# 20261117 A sale with a Konto part is posted on its own below, with its receivable, and only there.
+					$qtxt .= " and not exists (select 1 from pos_betalinger kp where kp.ordre_id = ordrer.id and lower(kp.betalingstype) = 'konto')";
+				}
 				$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 				while ($r = db_fetch_array($q)) {
 					if (strtolower($betaling[$x][$y]) == 'konto') {
 						#						($id)?$id.=",".$r['id']:$id=$r['id'];
-						($ko_id) ? $ko_id .= "," . $r['id'] : $ko_id = $r['id']; # salg på konto
+						if (!in_array($r['id'], explode(',', (string) $ko_id))) { # 20261117 once, also with two Konto parts
+							($ko_id) ? $ko_id .= "," . $r['id'] : $ko_id = $r['id']; # salg på konto
+							$koYear[$r['id']] = $postYear[$x];
+						}
 					} else {
 						($id) ? $id .= "," . $r['id'] : $id = $r['id'];
 						($kto_id) ? $kto_id .= "," . $r['konto_id'] : $kto_id = $r['konto_id'];
@@ -2856,7 +3097,9 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 				$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 				if ($id) {
 					#				$svar='OK';
+					$regnaar = $postYear[$x]; # 20261117 posted in the fiscal year of the sale date
 					$svar = bogfor_nu("$id", "Dagsafslutning");
+					$regnaar = $activeYear;
 					if ($svar == 'OK') {
 						echo '';
 					} else {
@@ -2867,7 +3110,7 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 						# str_replace to embed $svar in the inline script - matches the existing pattern in
 						# index/login.php and safely handles quotes/backslashes/markup in one call.
 						echo "<br>Svar $svar<br>\n";
-						print "<script>alert(" . json_encode($svar, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ");</script>\n";
+						print "<script>alert(" . jsString(array($svar)) . ");</script>\n";
 						exit;
 					}
 				}
@@ -2878,13 +3121,16 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 			for ($k = 0; $k < count($k_oid); $k++) {
 				if ($k_oid[$k]) {
 					#cho "bogfor_nu($k_oid[$k],'')<br>";
+					$regnaar = $koYear[$k_oid[$k]] ?? $activeYear; # 20261117 posted in the fiscal year of the sale date
 					$svar = bogfor_nu($k_oid[$k], '');
+					$regnaar = $activeYear;
 					if ($svar != 'OK') {
 						echo $svar . "<br>";
 						exit;
 					}
 				}
 			}
+			$ko_id = NULL; # 20261117 posted; not again for the next currency
 		}
 		if ($valuta[$z] == $baseCurrency || !$valuta[$z]) {
 			if ($kassekonto && $mellemkonto && $udtages) {
@@ -3003,11 +3249,15 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 			}
 			# --> 20140709
 			if ($ValutaKonti[$z] && $ValutaDifKonti[$z] && $ValutaKasseDiff[$z]) {
+				// As the base-currency difference above: the till account takes the whole difference, the difference
+				// account the amount ex VAT on the other side, and the VAT account the VAT on that same side.
 				if ($ValutaDiffVatRate[$z]) {
 					$ValutaDiffExVat[$z] = afrund($ValutaKasseDiff[$z] / (1 + $ValutaDiffVatRate[$z] / 100), 2);
 					$ValutaDiffVat[$z] = $ValutaKasseDiff[$z] - $ValutaDiffExVat[$z];
-				} else
+				} else {
+					$ValutaDiffExVat[$z] = $ValutaKasseDiff[$z];
 					$ValutaDiffVat[$z] = 0;
+				}
 				if ($ValutaKasseDiff[$z] > 0) {
 					$debet = $ValutaKasseDiff[$z];
 					$kredit = 0;
@@ -3018,34 +3268,34 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 				$qtxt = "insert into transaktioner  (bilag,transdate,beskrivelse,kontonr,faktura,debet,kredit,";
 				$qtxt.= "kladde_id,afd,logdate,logtime,projekt,ansat,ordre_id,kasse_nr,report_number,moms) values ";
 				$qtxt.= "('0','$dd','Kassedifference $valuta[$z], kasse $kasse','$ValutaKonti[$z]','0','$debet','$kredit',";
-				$qtxt.= "'0','$afd','$dd','$logtime','','$ansat_id','0','$kasse','$reportNumber','$ValutaDiffVat[$z]')";
-				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-				if ($ValutaKasseDiff[$z] < 0) {
-					$kredit = $ValutaKasseDiff[$z] * -1;
-					$debet = 0;
-				} else {
-					$kredit = 0;
-					$debet = $ValutaKasseDiff[$z];
-				}
-				$qtxt = "insert into transaktioner (bilag,transdate,beskrivelse,kontonr,faktura,debet,kredit,";
-				$qtxt.= "kladde_id,afd,logdate,logtime,projekt,ansat,ordre_id,kasse_nr,report_number,moms) values ";
-				$qtxt.= "('0','$dd','Kassedifference $valuta[$z], kasse $kasse','$ValutaDifKonti[$z]','0','$kredit','$debet',";
-				$qtxt.= "'0','$afd','$dd','$logtime','','$ansat_id','0','$kasse','$reportNumber','" . $ValutaDiffVat[$z] * -1 . "')";
-				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-			}
-			if ($ValutaDiffVat[$z]) {
-				if ($ValutaDiffVat[$z] > 0) {
-					$debet = $ValutaDiffVat[$z];
-					$kredit = 0;
-				} else {
-					$debet = 0;
-					$kredit = $ValutaDiffVat[$z] * -1;
-				}
-				$qtxt = "insert into transaktioner (bilag,transdate,beskrivelse,kontonr,faktura,debet,kredit,";
-				$qtxt.= "kladde_id,afd,logdate,logtime,projekt,ansat,ordre_id,kasse_nr,report_number,moms) values ";
-				$qtxt.= "('0','$dd','Kassedifference, kasse $kasse','$ValutaDiffVatAccount[$z]','0','$debet','$kredit',";
 				$qtxt.= "'0','$afd','$dd','$logtime','','$ansat_id','0','$kasse','$reportNumber','0')";
 				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+				if ($ValutaDiffExVat[$z] > 0) {
+					$debet = 0;
+					$kredit = $ValutaDiffExVat[$z];
+				} else {
+					$debet = $ValutaDiffExVat[$z] * -1;
+					$kredit = 0;
+				}
+				$qtxt = "insert into transaktioner (bilag,transdate,beskrivelse,kontonr,faktura,debet,kredit,";
+				$qtxt.= "kladde_id,afd,logdate,logtime,projekt,ansat,ordre_id,kasse_nr,report_number,moms) values ";
+				$qtxt.= "('0','$dd','Kassedifference $valuta[$z], kasse $kasse','$ValutaDifKonti[$z]','0','$debet','$kredit',";
+				$qtxt.= "'0','$afd','$dd','$logtime','','$ansat_id','0','$kasse','$reportNumber','" . $ValutaDiffVat[$z] * -1 . "')";
+				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+				if ($ValutaDiffVat[$z]) {
+					if ($ValutaDiffVat[$z] > 0) {
+						$debet = 0;
+						$kredit = $ValutaDiffVat[$z];
+					} else {
+						$debet = $ValutaDiffVat[$z] * -1;
+						$kredit = 0;
+					}
+					$qtxt = "insert into transaktioner (bilag,transdate,beskrivelse,kontonr,faktura,debet,kredit,";
+					$qtxt.= "kladde_id,afd,logdate,logtime,projekt,ansat,ordre_id,kasse_nr,report_number,moms) values ";
+					$qtxt.= "('0','$dd','Kassedifference, kasse $kasse','$ValutaDiffVatAccount[$z]','0','$debet','$kredit',";
+					$qtxt.= "'0','$afd','$dd','$logtime','','$ansat_id','0','$kasse','$reportNumber','0')";
+					db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+				}
 			}
 		}
 
@@ -3088,14 +3338,76 @@ function posbogfor($kasse, $regnstart, $reportNumber, $cashCountSignature = null
 		$qtxt.= "'0','$afd','$dd','$logtime','','$ansat_id','0','$kasse','$reportNumber')";
 		db_modify($qtxt, __FILE__ . " linje " . __LINE__); # 20161116
 	}
+	# 20261117 Sales posted into an earlier fiscal year change its closing balances: carry them into the following
+	# years' opening balances (primo), as finans/bogfor.php does after posting a journal into an earlier year. One walk
+	# from the oldest year also passes the later ones. If the walk does not reach the active year because a year is
+	# missing or a status account has no account in the next year, everything is rolled back and the count is refused.
+	# 20261119 If it stops because a year's result has no account in the next year's chart, the close is committed and
+	# the bookkeeper gets a warning after it, as for the sales without a fiscal year (owner's decision 19 Nov 2026).
+	# 20261119 The close took the carry's lock before its transaction (p1-pos-close-R1, above), so the carry reads what
+	# every other carry committed and no other carry can write over it before this close commits. Should the lock still
+	# be refused, or a posting into the active year (which takes no lock) have changed a row the carry writes after this
+	# close's snapshot, or a deadlock end the carry (posCarryOpeningBalances() 'retry'), everything is rolled back and the
+	# clerk approves the count again.
+	$earlierYears = array_diff($postYear, array($activeYear));
+	# 20261118 An amount on an account that is not in the chart of the year it was posted into would be left out of that
+	# year's result and of the active year's opening balances: everything is rolled back and the count is refused.
+	if ($earlierYears && ($outsideChart = posAccountsOutsideChart($kasse, $firstTransId, $earlierYears, $fiscalYears))) {
+		$refuse($outsideChart);
+	}
+	$carryWarning = $tillWarning = '';
+	if ($earlierYears) {
+		$carry = posCarryOpeningBalances(min($earlierYears), $activeYear, $fiscalYears);
+		$dates = array();
+		foreach (array_keys($earlierYears) as $x) {
+			$dates[] = date('d-m-Y', strtotime($fakturadate[$x]));
+		}
+		if ($carry['retry']) {
+			$refuse(array(implode(', ', $dates) . ": " . $carry['retry']), true);
+		}
+		if ($carry['refusal']) {
+			$refuse(array(implode(', ', $dates) . ": " . $carry['refusal']));
+		}
+		if ($carry['warning']) {
+			$carryWarning = "Kasse $kasse har salg fra et tidligere regnskabsår, som er bogført i deres eget regnskabsår, men ikke ført til primo i det aktive regnskabsår. ";
+			$carryWarning.= "Giv bogholderen denne besked:\n" . implode(', ', $dates) . ": " . $carry['warning'];
+			$carryWarning.= "\nEr salgene betalt kontant, mangler beløbet i kassens primo, indtil primo er opdateret, så næste kasseoptælling kan vise det som en difference. ";
+			$carryWarning.= "Bogføres en sådan difference, skal den tilbageføres, når primo er opdateret, ellers står beløbet to gange på kassekontoen.";
+		}
+		# 20261119 p1-pos-close-F4: the cash of an earlier year's sale is on that year's till account, and the carry takes it
+		# onto that account's Overfør til. When that is not the till's account in the active year, the count misses it
+		# there. The close goes through (owner's decision 19 Nov 2026) and the bookkeeper is told what to correct.
+		$currencyTills = array();
+		foreach ($valuta as $x => $currency) {
+			if ($currency != $baseCurrency && !empty($ValutaKonti[$x])) {
+				$currencyTills[$currency] = (int) $ValutaKonti[$x];
+			}
+		}
+		if ($tillLines = posTillCarryWarnings($kasse, $firstTransId, $earlierYears, $activeYear, $fiscalYears, (int) $kassekonto, $currencyTills)) {
+			$tillWarning = "Kasse $kasse har kontantsalg fra et tidligere regnskabsår, som er bogført på en kassekonto, som primo ikke fører over på kassens kassekonto i det aktive regnskabsår. ";
+			$tillWarning.= "Giv bogholderen denne besked:\n" . implode("\n", $tillLines);
+			$tillWarning.= "\nIndtil det er rettet, mangler beløbet på kassens kassekonto, så næste kasseoptælling kan vise det som en difference. ";
+			$tillWarning.= "Bogføres en sådan difference, skal den tilbageføres, når det er rettet, ellers står beløbet to gange.";
+		}
+	}
 	#	transaktion('rollback');
 	$qtxt = "insert into pos_events (ev_type,ev_time,cash_register_id,employee_id,order_id,file,line) ";
 	$qtxt.= "values ";
 	$qtxt.= "('13006','" . date('U') . "','$kasse','$bruger_id','0','" . __FILE__ . "','" . __LINE__ . "')";
 	db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 	transaktion('commit');
+	openingCarryUnlock(); # 20261119 p1-pos-close-R1: the carry's lock, when the close took it
 	# <-- 20140709
 	setcookie("saldi_kasseoptael", NULL, time() - 10); #20200112
+	# 20261118 The count is posted; the sales without a fiscal year are listed for the bookkeeper.
+	# 20261119 So are the sales whose year's result could not be carried into the active year's opening balances, and the
+	# till accounts of earlier years that the carry does not take onto the till's account in the active year.
+	foreach (array($noYearWarning, $carryWarning, $tillWarning) as $warning) {
+		if ($warning) {
+			echo "<br>" . nl2br(posTextHtml($warning)) . "<br>\n";
+			print "<script>alert(" . json_encode(posTextUtf8($warning), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ");</script>\n";
+		}
+	}
 	$pfnavn = "../temp/" . $db . "/kasseopg" . str_replace("-", "", $kasse) . ".txt";
 	print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}udskriv_kasseopg=$pfnavn&kasse=$kasse\">\n"; #20190813
 	return true;
@@ -3296,6 +3608,15 @@ function kasseoptalling( // Called from cashBalance.php
 
 	$forventet = $byttepenge + $tilgang + $kortdiff;
 	(isset($_POST['calculate']) || (isset($_POST['optael']) && $_POST['optael'])) ? $ny_morgen = $optalt - $udtages : $ny_morgen = 0; #20200112
+	// The takings counted in each foreign currency are part of the day's turnover, which specifyAmount() puts in the
+	// form for the cash count report (printBoxCount.php), so they are found before it.
+	$foreignSales = array();
+	for ($x = 0; $x < count($valuta); $x++) {
+		if ($valuta[$x]) {
+			$foreignSales[$x] = findBoxSale($kasse, $optval[$x] * $valutakurs[$x] / 100, $valuta[$x]);
+			if (is_array($foreignSales[$x])) $omsatning += $foreignSales[$x][1];
+		}
+	}
 	specifyAmount($omsatning, $kassediff, $optalt, $db, $kasse, $ifs, $ore_10, $ore_20, $ore_50, $kr_1, $kr_2, $kr_5, $kr_10, $kr_20, $kr_50, $kr_100, $kr_200, $kr_500, $kr_1000, $kr_andet); #, $fiveRappen, $tenRappen, $twentyRappen
 	if ($valuta[0]) {
 		for ($x = 0; $x < count($valuta); $x++) {
@@ -3311,11 +3632,10 @@ function kasseoptalling( // Called from cashBalance.php
 
 	for ($x = 0; $x < count($valuta); $x++) {
 		if ($valuta[$x]) {
-			$svar = findBoxSale($kasse, $optval[$x] * $valutakurs[$x] / 100, $valuta[$x]);
+			$svar = $foreignSales[$x];
 			$cashCountSales[$valuta[$x]] = $svar;
 			if (is_array($svar)) { #20160824
 				$byttepenge = $svar[0] * 100 / $valutakurs[$x];
-				$omsatning += $svar[1];
 				$tilgang = $svar[1] * 100 / $valutakurs[$x];
 				$diff = $svar[2] * 100 / $valutakurs[$x];
 				$ValutaKasseDiff[$x] = $optval[$x] - ($byttepenge + $tilgang);
