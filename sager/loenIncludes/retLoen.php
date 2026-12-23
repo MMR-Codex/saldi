@@ -54,6 +54,7 @@
 //                 The check read its result into the wrong variable, so the message was never shown.
 //                 A new slip, or a slip moved to that case and task, keeps what it had stored (a new slip: no case and task), and an Overfør in progress is saved as with Gem.
 //                 A slip already stored on that case and task keeps it and only gets the message.
+//                 A slip without a task on a case with tasks to pick is a draft and is not checked, so it does not block the case's free tasks (Codex).
 
 function ret_loen() {
 	global $brugernavn;
@@ -1967,6 +1968,9 @@ function akkDyrtidUdenDatoTekst($slips, $sprog_id) {
  * A new slip, or a stored slip moved to that case and task, does not take them: it keeps what it had stored
  * (a new slip: no case and task). A slip already stored on that case and task keeps it, so an existing pair of
  * open slips does not lose its case on the next Gem.
+ * A slip without a task on a case that has tasks to pick is a draft: the page shows the task list only after the
+ * case is saved, so the draft does not hold task 0 and is not checked. On a case without tasks to pick (where a slip
+ * may be transferred without a task) the case itself is checked.
  *
  * @param int $id     The slip being saved (loen.id); 0 = a new slip.
  * @param int $sag_nr The case number asked for (sager.sagsnr).
@@ -1982,6 +1986,12 @@ function akkAabenSeddelTjek($id, $sag_nr, $opg_nr, $opg_id) {
 	$sag_nr = (int)$sag_nr;
 	$opg_nr = (int)$opg_nr;
 	$svar   = array('nummer' => null, 'flyttet' => false, 'sag_nr' => $sag_nr, 'opg_nr' => $opg_nr, 'opg_id' => (int)$opg_id);
+	if (!$opg_nr) {
+		// the same tasks as the page's task list
+		$qtxt = "select id from opgaver where status != 'Ordrebekræftelse' and status != 'Tilbud' and status != 'Afsluttet' ";
+		$qtxt.= "and assign_to = 'sager' and assign_id in (select id from sager where sagsnr = '$sag_nr')";
+		if (db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) return $svar;
+	}
 	$qtxt   = "select id,nummer from loen where (art='akk_afr' or art='akkord') ";
 	$qtxt  .= "and sag_nr = '$sag_nr' and opg_nr = '$opg_nr' and afsluttet = '' and afvist = '' and id != '$id' order by id";
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
