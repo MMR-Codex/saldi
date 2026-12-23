@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 // tests/characterization/debitor/EasyUblCompanyUpdateTest.test.php
@@ -28,6 +29,8 @@ use PHPUnit\Framework\TestCase;
 // 20261118 CL/MMR SST-1038 The success log keeps id and hasEndpointPeppol, not the contact and bank details.
 // 20261203 CL/MMR SST-1003 A LATIN9 regnskab's texts are logged readable and masked without PHP warnings, and a failed pattern writes no text (CodeRabbit, PR #1163).
 //                 The NemHandel refusal log keeps the HTTP status code (CodeRabbit, PR #1163).
+// 20261223 CL/MMR SST-1078 The request bodies of the company update, the NemHandel registration and the document send, the send failure log and its alert,
+//                 with a LATIN9 and a UTF8 regnskab's data: valid UTF-8 JSON with the right letters, numbers still numbers, and the UTF8 bytes as before.
 final class EasyUblCompanyUpdateTest extends TestCase
 {
     private const API = __DIR__ . '/../../../debitor/api.php';
@@ -580,5 +583,185 @@ final class EasyUblCompanyUpdateTest extends TestCase
         }
 
         self::assertSame('[text, 53 characters]', $masked, 'only the size, never the unmasked text or null');
+    }
+
+    /**
+     * SST-1078: a LATIN9 regnskab's texts as the database gives them (ISO-8859-15 bytes: ø = \xf8, Å = \xc5,
+     * € = \xa4), with the numbers, true/false and null the payloads carry.
+     */
+    private const LATIN9_BODY = array('name' => "K\xf8ber ApS", 'cvr' => 'DK12345674', 'registerAsRecipient' => true,
+        'doNotReceiveUBL' => false, 'orgNo' => null,
+        'defaultAddress' => array('cityName' => "S\xf8nderborg", 'streetName' => "Ved \xc5en", 'postalCode' => '6400'),
+        'lines' => array(array('description' => "R\xf8dvin 75 cl \xa4", 'quantity' => 2, 'price' => 89.5, 'isAllowanceCharge' => false)),
+        'totalAmount' => 179.0);
+
+    /** The same regnskab on a UTF8 installation: the database gives UTF-8. */
+    private const UTF8_BODY = array('name' => 'Køber ApS', 'cvr' => 'DK12345674', 'registerAsRecipient' => true,
+        'doNotReceiveUBL' => false, 'orgNo' => null,
+        'defaultAddress' => array('cityName' => 'Sønderborg', 'streetName' => 'Ved Åen', 'postalCode' => '6400'),
+        'lines' => array(array('description' => 'Rødvin 75 cl €', 'quantity' => 2, 'price' => 89.5, 'isAllowanceCharge' => false)),
+        'totalAmount' => 179.0);
+
+    /**
+     * Runs the lines of an EasyUBL call in api.php up to its curl_exec(), with curl_init() and curl_setopt()
+     * faked, so nothing is sent anywhere. Returns the body the call would POST.
+     */
+    private function bodyOf(string $function, string $from, array $data): mixed
+    {
+        $code = strtr($this->lift($function, $from, '$' . ($function === 'function getInvoicesOrder(' ? 'result' : 'response') . ' = curl_exec($ch);'), array(
+            'createCompany($apiKey)' => '$data',
+            'curl_init()' => '$curl->init()',
+            'curl_setopt(' => '$curl->setopt(',
+        ));
+        $curl = new class {
+            /** @var array<int, mixed> */
+            public array $opts = array();
+
+            public function init(): string
+            {
+                return 'fake-handle';
+            }
+
+            public function setopt(string $ch, int $option, mixed $value): bool
+            {
+                $this->opts[$option] = $value;
+                return true;
+            }
+        };
+        $apiKey = 'fake-key';
+        $companyId = 'fake-company';
+        $guid = '00000000-0000-0000-0000-000000000000';
+        $url = 'http://stand-in.invalid/';
+        $companyID = 'fake-company';
+        (function () use ($code, $curl, $data, $apiKey, $companyId, $guid, $url, $companyID) {
+            eval($code);
+        })();
+        self::assertArrayHasKey(CURLOPT_POSTFIELDS, $curl->opts, 'the call sets a body');
+        return $curl->opts[CURLOPT_POSTFIELDS];
+    }
+
+    /** @return array<string, array{0: string, 1: string, 2: int}> The three calls: function, first lifted line, json_encode() flags. */
+    public static function easyUblCalls(): array
+    {
+        return array(
+            'company update (updateCompany)' => array('function updateCompany()', '$data = createCompany($apiKey);', 0),
+            'NemHandel registration (getCompanyID)' => array('function getCompanyID(', '$data = createCompany($apiKey);', 0),
+            'invoice, credit note and order (getInvoicesOrder)' => array('function getInvoicesOrder(', '$ch = curl_init();', JSON_UNESCAPED_UNICODE),
+        );
+    }
+
+    #[DataProvider('easyUblCalls')]
+    public function testALatin9RegnskabSendsTheDanishLettersAsUtf8Json(string $function, string $from, int $flags): void
+    {
+        $body = $this->bodyOf($function, $from, self::LATIN9_BODY);
+
+        self::assertIsString($body, 'json_encode() gave false: the call would go out with an empty body');
+        self::assertNotSame('', $body);
+        self::assertTrue(mb_check_encoding($body, 'UTF-8'), 'the body is UTF-8');
+        $sent = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame('Køber ApS', $sent['name']);
+        self::assertSame('Sønderborg', $sent['defaultAddress']['cityName']);
+        self::assertSame('Ved Åen', $sent['defaultAddress']['streetName']);
+        self::assertSame('Rødvin 75 cl €', $sent['lines'][0]['description'], 'ISO-8859-15, so € is right too');
+        self::assertSame(json_decode((string)json_encode(self::UTF8_BODY, $flags), true), $sent, 'the same as the UTF8 regnskab sends');
+    }
+
+    #[DataProvider('easyUblCalls')]
+    public function testNumbersTrueFalseAndNullKeepTheirType(string $function, string $from, int $flags): void
+    {
+        $sent = json_decode((string)$this->bodyOf($function, $from, self::LATIN9_BODY), true);
+
+        self::assertIsArray($sent);
+        self::assertSame(2, $sent['lines'][0]['quantity']);
+        self::assertSame(89.5, $sent['lines'][0]['price']);
+        self::assertSame(json_decode((string)json_encode(179.0)), $sent['totalAmount'], 'a number, as json_encode() writes it');
+        self::assertTrue($sent['registerAsRecipient']);
+        self::assertFalse($sent['doNotReceiveUBL']);
+        self::assertNull($sent['orgNo']);
+        self::assertSame('6400', $sent['defaultAddress']['postalCode'], 'a text of digits stays a text');
+        self::assertStringContainsString('"totalAmount":' . json_encode(179.0) . '}', (string)$this->bodyOf($function, $from, self::LATIN9_BODY), 'not quoted');
+    }
+
+    #[DataProvider('easyUblCalls')]
+    public function testAUtf8RegnskabSendsTheSameBytesAsBefore(string $function, string $from, int $flags): void
+    {
+        self::assertSame(json_encode(self::UTF8_BODY, $flags), $this->bodyOf($function, $from, self::UTF8_BODY));
+    }
+
+    /**
+     * Runs easyUblSendFailed() up to its exit: the fakture-error log and the alert, with findtekst() giving its
+     * texts in the database encoding like the real one.
+     *
+     * @return array{log: string, alert: string}
+     */
+    private function runSendFailed(string $dbEncode, array $data, array $outcome): array
+    {
+        $code = strtr($this->lift('function easyUblSendFailed(', 'file_put_contents("../temp/$db/fakture-error-', 'exit;'), array(
+            'db_modify(' => '$modify(',
+            'findtekst(' => '$findtekst(',
+        ));
+        $findtekst = function (string $text, $sprogId) use ($dbEncode): string {
+            $text = substr($text, strpos($text, '|') + 1);
+            return $dbEncode === 'UTF8' ? $text : mb_convert_encoding($text, 'ISO-8859-15', 'UTF-8');
+        };
+        $modify = fn (string $sql, string $where): bool => true;
+        $this->tempDir();
+        $cwd = getcwd();
+        chdir($this->dir . '/work');
+        ob_start();
+        try {
+            (function () use ($code, $findtekst, $modify, $dbEncode, $data, $outcome) {
+                $db = 'sst865';
+                $sprog_id = 1;
+                $db_encode = $dbEncode;
+                $fileId = '4711';
+                $orderId = 4711;
+                eval($code);
+            })();
+        } finally {
+            $html = (string)ob_get_clean();
+            chdir((string)$cwd);
+        }
+        self::assertSame(1, preg_match('/alert\((.*)\);/s', $html, $m), 'the page writes an alert');
+        return array('log' => (string)file_get_contents($this->dir . '/temp/sst865/fakture-error-4711.txt'), 'alert' => $m[1]);
+    }
+
+    private const REFUSED = array('kind' => 'api_error', 'http_code' => 400, 'err_no' => 12, 'message' => 'Ugyldig modtager «Øst»', 'detail' => '');
+
+    public function testTheSendFailureLogKeepsALatin9RegnskabsSentData(): void
+    {
+        $out = $this->runSendFailed('LATIN9', self::LATIN9_BODY, self::REFUSED);
+
+        $sent = substr($out['log'], strpos($out['log'], "---SENT DATA---\n") + 16);
+        self::assertNotSame('', $sent, 'the ---SENT DATA--- section is not empty');
+        $decoded = json_decode($sent, true);
+        self::assertIsArray($decoded);
+        self::assertSame('Rødvin 75 cl €', $decoded['lines'][0]['description']);
+        self::assertSame(2, $decoded['lines'][0]['quantity']);
+    }
+
+    public function testTheSendFailureAlertIsReadableOnALatin9Regnskab(): void
+    {
+        $out = $this->runSendFailed('LATIN9', self::LATIN9_BODY, self::REFUSED);
+
+        self::assertNotSame('', $out['alert'], 'the alert has a text');
+        self::assertSame(1, preg_match('/^[\x20-\x7e]+$/', $out['alert']), 'ASCII only, so the ISO-8859 page shows it right');
+        $text = json_decode($out['alert'], true);
+        self::assertIsString($text);
+        self::assertStringStartsWith('Digital afsendelse fejlede', $text);
+        self::assertStringContainsString('EasyUBL afviste dokumentet: Ugyldig modtager «Øst» (errNo 12)', $text, "EasyUBL's UTF-8 answer is not converted twice");
+        self::assertStringContainsString('Kontrollér hos EasyUBL om dokumentet alligevel er modtaget, før du sender igen.', $text);
+        self::assertStringEndsWith("DB: sst865\nFil-ID: 4711", $text);
+    }
+
+    public function testAUtf8RegnskabsSendFailureLogAndAlertAreAsBefore(): void
+    {
+        $out = $this->runSendFailed('UTF8', self::UTF8_BODY, self::REFUSED);
+
+        self::assertStringEndsWith("---SENT DATA---\n" . json_encode(self::UTF8_BODY, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE), $out['log']);
+        $before = "Digital afsendelse fejlede\n\nEasyUBL afviste dokumentet: Ugyldig modtager «Øst» (errNo 12)"
+            . "\n\nKontrollér hos EasyUBL om dokumentet alligevel er modtaget, før du sender igen. Kontakt saldi.dk support med oplysningerne nedenfor."
+            . "\nDB: sst865\nFil-ID: 4711";
+        self::assertSame(json_encode($before, JSON_UNESCAPED_UNICODE), $out['alert']);
     }
 }
