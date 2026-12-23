@@ -56,10 +56,11 @@
 // 20261221 CL/SZ SST-965 Overfør of an akkordafregning links its rows to Dyrtid slips through akkDyrtidPaaDatoSql(), which leaves rejected slips out.
 //                The real slip, not its rejected copy, is linked, so it is not counted again on the next akkordafregning.
 // 20261221 CL/SZ SST-970 The Sum row adds up the piecework share of each employee row, so its «Akkord» cell is no longer empty; both totals start at 0.
-// 20261222 CL/SZ SST-971 An akkordafregning no longer prints its SQL, slip ids and dates at the top of the page for the user «saldi» (debug lines removed).
 // 20261221 CL/SZ SST-975 A saved slip opened from the list reads its task number (opg_nr), so Overfør is shown without pressing Gem first.
 // 20261221 CL/SZ SST-976 The open copy Afvis makes keeps the rejected slip's creator (oprettet_af), so «Oprettet: … af:» names them.
 //                The creator is read from the database and escaped without re-encoding, so a LATIN9 tenant keeps its bytes.
+// 20261221 CL/SZ SST-977 The S(L) and S(H) tooltips close their parenthesis: «Skur - lav sats (57,50)».
+// 20261222 CL/SZ SST-971 An akkordafregning no longer prints its SQL, slip ids and dates at the top of the page for the user «saldi» (debug lines removed).
 
 function ret_loen() {
 	global $brugernavn;
@@ -1285,8 +1286,8 @@ function ret_loen() {
 						if ($loen_art=='akk_afr'||$loen_art=='akktimer'||$loen_art=='akkord'||$loen_art=='timer') {
 							print "<th>50%</th>
 							<th>100%</th>";
-							print "<th width='36' title='".findtekst('3047|Skur - lav sats', $sprog_id)." (".dkdecimal($skur_sats1)."'>S(L)</th>";
-							print "<th width='36' title='".findtekst('3048|Skur - høj sats', $sprog_id)." (".dkdecimal($skur_sats2)."'>S(H)</th>";
+							print "<th width='36' title='".findtekst('3047|Skur - lav sats', $sprog_id)." (".dkdecimal($skur_sats1).")'>S(L)</th>";
+							print "<th width='36' title='".findtekst('3048|Skur - høj sats', $sprog_id)." (".dkdecimal($skur_sats2).")'>S(H)</th>";
 							if ($loen_art!='timer') { //20231005
 								print "<th width='36' title='".findtekst('3049|Mentortillæg', $sprog_id)." (".dkdecimal($mentorRate).")'>".findtekst('2991|Mentor', $sprog_id)."</th>";
 								print "<th>".findtekst('2996|Km', $sprog_id)."</th>";
