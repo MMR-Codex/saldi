@@ -255,6 +255,8 @@
 // 20261221 CL/MMR SD-665 The discount alert «Intet varenummer til kontering af øredifferencer ved rabat» reads its text where it is shown, so it is no longer empty (review of PR #1487).
 // 20261223 CL/MMR SST-1227 Gem, Udskriv and Send on an original quote (OT) keep its stored header (name, address, Att., Att. tlf., CVR, EAN, phone, order date, terms, VAT rate and delivery address).
 //                 Those fields are drawn disabled and not posted, so the save no longer stores them blank or reads the customer card again.
+//                 Gem on an OT keeps its delivery date (also with quick invoicing) and no longer changes the customer's delivery addresses.
+//                 The request values read next to the change use ifset(), so a field the OT does not post raises no warning.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -1334,7 +1336,7 @@ if (($b_submit || isset($_POST['udskriv_til'])) && $id = $_POST['id']) {
 	}
 	$sum = if_isset($_POST, NULL, 'sum');
 
-	$phone = trim($_POST['phone']);
+	$phone = trim((string) ifset($_POST, 'phone', ''));
 	$phone = str_replace(' ', '', $phone);
 	$phone = db_escape_string($phone);
 
@@ -1369,14 +1371,14 @@ if (($b_submit || isset($_POST['udskriv_til'])) && $id = $_POST['id']) {
 		setcookie('localPrint', 'off', time() + 10, '/', 'saldi.dk');
 		$localPrint = NULL;
 	}
-	$formularsprog = db_escape_string(if_isset($_POST, ($current_user_sprog ? $current_user_sprog : 'Dansk'), 'sprog')); # 2022113 Tilføjet 'sprog # SD-639: reaches an UPDATE ordrer statement below unescaped
-	$mail_bilag = if_isset($_POST, NULL, 'mail_bilag'); # 20131122 Tilføjet 'mail_bilag'
-	$genfakt = if_isset($_POST, NULL, 'genfakt');
+	$formularsprog = db_escape_string(ifset($_POST, 'sprog', ($current_user_sprog ? $current_user_sprog : 'Dansk'))); # 2022113 Tilføjet 'sprog # SD-639: reaches an UPDATE ordrer statement below unescaped
+	$mail_bilag = ifset($_POST, 'mail_bilag'); # 20131122 Tilføjet 'mail_bilag'
+	$genfakt = ifset($_POST, 'genfakt');
 	if ($genfakt == '') $genfakt = '-';
-	$ean = db_escape_string(trim($_POST['ean']));
+	$ean = db_escape_string(trim((string) ifset($_POST, 'ean', '')));
 	$lockedOtPrintHeader = lockedOriginalQuoteHeader($id);
 	if ($lockedOtPrintHeader) { # SST-1227 an OT draws Tlf and EAN disabled, so they are not posted and stay as stored
-		$phone = (string) $lockedOtPrintHeader['phone'];
+		$phone = db_escape_string((string) $lockedOtPrintHeader['phone']); # escaped like the posted phone above
 		$ean = db_escape_string((string) $lockedOtPrintHeader['ean']);
 	}
 	unset($lockedOtPrintHeader);
@@ -1505,7 +1507,7 @@ if ($b_submit) {
 	$postnr = db_escape_string($postnr);
 	$land = db_escape_string(trim($_POST['land']));
 	$email = db_escape_string(trim($_POST['email']));
-	$phone = if_isset($_POST['phone']);
+	$phone = (string) ifset($_POST, 'phone', '');
 
 	if (strpos($phone, '@') && !$email) {
 		$email = $phone;
@@ -1660,13 +1662,13 @@ if ($b_submit) {
 	// Older forms omit ref when no employees are available or the field is disabled.
 	$ref          = trim((string) ($_POST['ref'] ?? $_POST['oldRef'] ?? ''));
 	$performed_by = isset($_POST['performed_by']) && is_string($_POST['performed_by']) ? $_POST['performed_by'] : null;
-	$oldRef       = trim(if_isset($_POST, NULL, 'oldRef'));
-	$extAfd       = if_isset($_POST, NULL, 'extAfd');
-	$afd          = if_isset($_POST, NULL, 'afd');
-	$afd_lager    = if_isset($_POST, NULL, 'afd_lager');
-	$fakturanr    = trim(if_isset($_POST, NULL, 'fakturanr'));
-	$momssats = usdecimal($_POST['momssats'], 2);
-	$procenttillag = usdecimal(if_isset($_POST, 0, 'procenttillag'), 2);
+	$oldRef       = trim((string) ifset($_POST, 'oldRef'));
+	$extAfd       = ifset($_POST, 'extAfd');
+	$afd          = ifset($_POST, 'afd');
+	$afd_lager    = ifset($_POST, 'afd_lager');
+	$fakturanr    = trim((string) ifset($_POST, 'fakturanr'));
+	$momssats = usdecimal(ifset($_POST, 'momssats', ''), 2);
+	$procenttillag = usdecimal(ifset($_POST, 'procenttillag', 0), 2);
 	# SST-1227 an original quote (OT) draws its header fields disabled, so a browser does not post them. Gem, Udskriv and
 	# Send keep the header as stored, instead of saving it blank or reading the customer card again. Kopi reads as before.
 	$lockedOtHeader = (strstr($b_submit, 'Kopi') || strstr($b_submit, 'Kred')) ? null : lockedOriginalQuoteHeader($id);
@@ -1682,7 +1684,7 @@ if ($b_submit) {
 		$cvrnr         = db_escape_string((string) $lockedOtHeader['cvrnr']);
 		$ean           = db_escape_string((string) $lockedOtHeader['ean']);
 		$institution   = db_escape_string((string) $lockedOtHeader['institution']);
-		$phone         = (string) $lockedOtHeader['phone']; # raw, as the posted phone; escaped where it is written
+		$phone         = db_escape_string((string) $lockedOtHeader['phone']); # the update below writes it as it is
 		$lev_navn      = db_escape_string((string) $lockedOtHeader['lev_navn']);
 		$lev_addr1     = db_escape_string((string) $lockedOtHeader['lev_addr1']);
 		$lev_addr2     = db_escape_string((string) $lockedOtHeader['lev_addr2']);
@@ -1692,14 +1694,16 @@ if ($b_submit) {
 		$lev_email     = db_escape_string((string) $lockedOtHeader['lev_email']);
 		$lev_kontakt   = db_escape_string((string) $lockedOtHeader['lev_kontakt']);
 		$ordredate     = db_escape_string((string) $lockedOtHeader['ordredate']);
-		$betalingsbet  = (string) $lockedOtHeader['betalingsbet']; # raw, as the posted value; escaped where it is written
+		$betalingsbet  = db_escape_string((string) $lockedOtHeader['betalingsbet']); # the update below writes it as it is
 		$betalingsdage = (int) $lockedOtHeader['betalingsdage'];
 		$momssats      = (float) $lockedOtHeader['momssats'];
+		$levdato       = ''; # the delivery date is drawn disabled too: the stored one stays, also when there is none
+		$levdate       = db_escape_string((string) $lockedOtHeader['levdate']);
 	}
-	$mail_subj = db_escape_string(trim(if_isset($_POST, NULL, 'mail_subj')));
-	$mail_text = db_escape_string(str_replace("\n", "<br>", if_isset($_POST, NULL, 'mail_text')));
-	$enhed         = if_isset($_POST, NULL, 'enhed');
-	$vare_id       = if_isset($_POST, NULL, 'vare_id');
+	$mail_subj = db_escape_string(trim((string) ifset($_POST, 'mail_subj')));
+	$mail_text = db_escape_string(str_replace("\n", "<br>", (string) ifset($_POST, 'mail_text')));
+	$enhed         = ifset($_POST, 'enhed');
+	$vare_id       = ifset($_POST, 'vare_id');
 	$antal         = if_isset($_POST, NULL, 'antal');
 	$serienr       = if_isset($_POST, NULL, 'serienr');
 	$samlevare     = if_isset($_POST, NULL, 'samlevare');
@@ -2198,7 +2202,7 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 				$alert = findtekst('1829|Leveringsdato sat til dags dato.', $sprog_id);
 				print "<BODY onLoad=\"javascript:alert('$alert')\">\n";
 				$levdate = date("Y-m-d");
-			} else $levdate = $ordredate;;
+			} elseif (!$lockedOtHeader) $levdate = $ordredate; # SST-1227 an OT keeps its stored delivery date, also an empty one
 		} elseif (delivery_date_before_order_date(order_becomes_credit_note($id, $art) ? 'DK' : $art, $levdate, $ordredate)) {
 			$alert1 = findtekst('1679|Leveringsdato er før ordredato', $sprog_id);
 			print "<BODY onLoad=\"javascript:alert('$alert1')\">\n";
@@ -3066,7 +3070,8 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 	// ------------------------------------------------------------------
 	// Save/update delivery address based on company name + account_id
 	// ------------------------------------------------------------------
-	if (($b_submit == 'Gem' || $b_submit == 'save') && $id && $konto_id) {
+	# SST-1227 an original quote (OT) only shows its stored delivery address, so a save of it does not touch the customer's delivery addresses.
+	if (($b_submit == 'Gem' || $b_submit == 'save') && $id && $konto_id && empty($lockedOtHeader)) {
 		// Only proceed if essential fields are filled
 		if (!empty($lev_navn) && !empty($lev_addr1) && !empty($lev_postnr) && !empty($lev_bynavn)) {
 			

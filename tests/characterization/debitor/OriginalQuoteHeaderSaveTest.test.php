@@ -5,6 +5,8 @@
 // its stored header when Gem, Udskriv or Send is pressed on it (SST-1227). The OT page draws the header fields
 // disabled, so a browser does not post them; the save used to store Att. (kontakt) from the customer card, clear
 // Att. tlf. (kontakt_tlf), and store the other header fields blank or from the card.
+// Gem on an OT also keeps its delivery date (with and without quick invoicing, also an empty one) and leaves the
+// customer's delivery addresses (delivery_addresses) alone.
 // An ordinary order still saves the header as typed, and an order made from the customer still takes the card.
 //
 // Each request runs debitor/ordre.php in a child process (run_debitor_order_page.php) and posts the form the page drew,
@@ -13,6 +15,7 @@
 //
 // History:
 // 20261223 CL/MMR SST-1227 Created.
+//                 Codex round 1: the delivery date (quick invoicing on and off, an empty one) and the customer's delivery addresses.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -44,6 +47,7 @@ final class OriginalQuoteHeaderSaveTest extends CharacterizationTestCase
         'lev_email' => 'lev@example.invalid',
         'lev_kontakt' => 'Lene',
         'ordredate' => '2026-11-02',
+        'levdate' => '2026-11-20',
         'betalingsbet' => 'Lb. md',
         'betalingsdage' => '30',
         'momssats' => '12.5',
@@ -54,9 +58,13 @@ final class OriginalQuoteHeaderSaveTest extends CharacterizationTestCase
     /** @var list<int> */
     private array $orders = [];
     private int $caseId = 0;
+    /** grupper DIV 3 box4 (hurtigfakturering) before the test, restored in tearDown() */
+    private ?array $quickInvoicing = null;
 
     protected function setUp(): void
     {
+        $this->quickInvoicing = self::one("SELECT box4 FROM grupper WHERE art = 'DIV' AND kodenr = 3");
+        $this->quickInvoicingOn(false);
         // The card has no Att. and other details, so a header read from the card shows up in every column.
         $this->debtor = self::$fx->debtor(['betalingsbet' => 'Netto', 'betalingsdage' => 8]);
         self::rows("UPDATE adresser SET kontakt = '', tlf = '99999999', cvrnr = '87654321' WHERE id = $1", [$this->debtor['id']]);
@@ -68,6 +76,10 @@ final class OriginalQuoteHeaderSaveTest extends CharacterizationTestCase
 
     protected function tearDown(): void
     {
+        if ($this->quickInvoicing !== null) {
+            self::rows("UPDATE grupper SET box4 = $1 WHERE art = 'DIV' AND kodenr = 3", [$this->quickInvoicing['box4']]);
+        }
+        self::rows('DELETE FROM delivery_addresses WHERE account_id = $1', [$this->debtor['id']]);
         foreach ($this->orders as $orderId) {
             self::rows('DELETE FROM ordrelinjer WHERE ordre_id = $1', [$orderId]);
             self::rows('DELETE FROM ordrer WHERE id = $1', [$orderId]);
@@ -78,6 +90,22 @@ final class OriginalQuoteHeaderSaveTest extends CharacterizationTestCase
         }
         self::rows('DELETE FROM ansatte WHERE konto_id = $1', [$this->debtor['id']]);
         self::rows('DELETE FROM adresser WHERE id = $1', [$this->debtor['id']]);
+    }
+
+    /** Hurtigfakturering (grupper DIV 3 box4) on or off. */
+    private function quickInvoicingOn(bool $on): void
+    {
+        self::rows("UPDATE grupper SET box4 = $1 WHERE art = 'DIV' AND kodenr = 3", [$on ? 'on' : '']);
+    }
+
+    /** @return list<array<string, string>> the customer's delivery addresses */
+    private function deliveryAddresses(): array
+    {
+        return self::rows(
+            'SELECT id, company_name, address_line1, address_line2, postal_code, city, country, contact_name, email, is_primary::text AS is_primary
+             FROM delivery_addresses WHERE account_id = $1 ORDER BY id',
+            [$this->debtor['id']]
+        );
     }
 
     /** The page's HTML through run_debitor_order_page.php; a GET when $post is empty. It must not have crashed. */
@@ -120,6 +148,7 @@ final class OriginalQuoteHeaderSaveTest extends CharacterizationTestCase
         $row = self::one('SELECT ' . implode(', ', array_keys(self::HEADER)) . ' FROM ordrer WHERE id = $1', [$orderId]);
         $row['momssats'] = (string)(float)$row['momssats'];
         $row['betalingsdage'] = (string)(int)$row['betalingsdage'];
+        $row['levdate'] = (string)$row['levdate'];
         return array_map('strval', $row);
     }
 
@@ -142,21 +171,25 @@ final class OriginalQuoteHeaderSaveTest extends CharacterizationTestCase
         return $this->page("id=$orderId", $form);
     }
 
-    /** @return array<string, array{0:string, 1:string, 2:bool}> button, label, on a case */
+    /** @return array<string, array{0:string, 1:string, 2:bool, 3:bool}> button, label, on a case, quick invoicing */
     public static function buttons(): array
     {
         return [
-            'Gem' => ['save', 'Gem', false],
-            'Udskriv' => ['print', 'Udskriv', false],
-            'Send' => ['send', 'Send', false],
-            'Gem on a case' => ['save', 'Gem', true],
-            'Udskriv on a case' => ['print', 'Udskriv', true],
+            'Gem' => ['save', 'Gem', false, false],
+            'Udskriv' => ['print', 'Udskriv', false, false],
+            'Send' => ['send', 'Send', false, false],
+            'Gem on a case' => ['save', 'Gem', true, false],
+            'Udskriv on a case' => ['print', 'Udskriv', true, false],
+            'Gem, quick invoicing' => ['save', 'Gem', false, true],
+            'Gem on a case, quick invoicing' => ['save', 'Gem', true, true],
+            'Udskriv, quick invoicing' => ['print', 'Udskriv', false, true],
         ];
     }
 
     #[DataProvider('buttons')]
-    public function test_a_button_on_an_original_quote_keeps_its_stored_header(string $button, string $label, bool $onCase): void
+    public function test_a_button_on_an_original_quote_keeps_its_stored_header(string $button, string $label, bool $onCase, bool $quick): void
     {
+        $this->quickInvoicingOn($quick);
         $orderId = $this->order('OT', $onCase);
         $form = PageForm::fields($this->page("id=$orderId"), 'ordre');
         $this->assertArrayNotHasKey('kontakt_tlf', $form, 'the OT page draws Att. tlf. disabled, so a browser does not post it');
@@ -174,6 +207,58 @@ final class OriginalQuoteHeaderSaveTest extends CharacterizationTestCase
         $this->press($orderId, 'save', 'Gem');
         $this->press($orderId, 'save', 'Gem');
         $this->assertSame(self::expected(), $this->header($orderId));
+    }
+
+    /** @return array<string, array{0:bool}> quick invoicing */
+    public static function quickInvoicing(): array
+    {
+        return ['quick invoicing off' => [false], 'quick invoicing on' => [true]];
+    }
+
+    #[DataProvider('quickInvoicing')]
+    public function test_an_original_quote_without_a_delivery_date_keeps_none(bool $quick): void
+    {
+        $this->quickInvoicingOn($quick);
+        $orderId = $this->order('OT');
+        self::rows('UPDATE ordrer SET levdate = NULL WHERE id = $1', [$orderId]);
+        $this->press($orderId, 'save', 'Gem');
+        $row = self::one('SELECT levdate, ordredate FROM ordrer WHERE id = $1', [$orderId]);
+        $this->assertNull($row['levdate'], 'the OT still has no delivery date');
+        $this->assertSame(self::HEADER['ordredate'], $row['ordredate']);
+    }
+
+    public function test_gem_on_an_original_quote_leaves_the_customers_delivery_addresses_alone(): void
+    {
+        // A primary address of today, and an older one under the OT's delivery name with newer details.
+        self::rows(
+            "INSERT INTO delivery_addresses (account_id, company_name, address_line1, postal_code, city, country, is_primary, sort_order)
+             VALUES ($1, 'Current', 'Now 1', '7000', 'Fredericia', 'Danmark', true, 0),
+                    ($1, $2, 'Nyere vej 5', '6000', 'Kolding', 'Danmark', false, 1)",
+            [$this->debtor['id'], self::HEADER['lev_navn']]
+        );
+        $before = $this->deliveryAddresses();
+        $orderId = $this->order('OT', true);
+
+        $this->press($orderId, 'save', 'Gem');
+        $this->assertSame($before, $this->deliveryAddresses(), 'Gem on the OT changes no delivery address');
+        $this->press($orderId, 'save', 'Gem');
+        $this->assertSame($before, $this->deliveryAddresses(), 'nor a second Gem');
+        $this->assertSame(self::expected(), $this->header($orderId));
+    }
+
+    public function test_gem_on_an_ordinary_order_still_saves_its_delivery_address_for_the_customer(): void
+    {
+        self::rows(
+            "INSERT INTO delivery_addresses (account_id, company_name, address_line1, postal_code, city, country, is_primary, sort_order)
+             VALUES ($1, 'Current', 'Now 1', '7000', 'Fredericia', 'Danmark', true, 0)",
+            [$this->debtor['id']]
+        );
+        $orderId = $this->order('DO');
+        $this->press($orderId, 'save', 'Gem', ['lev_navn' => 'Nyt lager', 'lev_addr1' => 'Lagervej 1', 'lev_postnr' => '6000', 'lev_bynavn' => 'Kolding']);
+
+        $primary = array_values(array_filter($this->deliveryAddresses(), static fn(array $a): bool => $a['is_primary'] === 'true'));
+        $this->assertCount(1, $primary, 'one primary delivery address');
+        $this->assertSame(['Nyt lager', 'Lagervej 1'], [$primary[0]['company_name'], $primary[0]['address_line1']], 'the order\'s delivery address became the primary one, as before');
     }
 
     public function test_an_ordinary_order_still_saves_the_header_as_typed(): void
