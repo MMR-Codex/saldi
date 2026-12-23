@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/opdat_func/fixStdItemGroupAccounts.php --- ver 5.1.1 --- 2026-11-13 ---
+// --- includes/opdat_func/fixStdItemGroupAccounts.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -26,6 +26,7 @@
 //                 Seeded accounts the standard chart lacks (1220, 1105, 1250) and the EU sales account 1050 seeded as the EU purchase account become the standard chart's accounts, per fiscal year.
 //                 A cell is only changed when the replacement is the standard chart's own account in that year, and cells a guard keeps are logged.
 //                 Freight takes the goods accounts 1050/1100: freight the seller charges with the goods is part of the goods supply (ML § 27, stk. 3, nr. 2).
+// 20261223 CL/MMR SST-1110 box14 1250 becomes 1200 only on the services row (box12 1150); next to a box12 set by hand it is kept and logged, not guessed.
 
 if (!function_exists('stdItemGroupAccountIsStandard')) {
 	/**
@@ -75,7 +76,8 @@ if (!function_exists('stdItemGroupAccountsTarget')) {
 	 * booked against EU sales. The replacements are the standard chart's accounts the seeded Momsrapport row (grupper 'MR') already
 	 * names: 1220 -> 1050, 1105 -> 1050 (freight the seller charges with the goods is part of the goods supply, ML § 27,
 	 * stk. 3, nr. 2, so the freight group sells on the goods accounts), 1250 -> 1100 on a freight or goods row (box12 1105,
-	 * 1050 or 1220) and 1250 -> 1200 otherwise, and box11 1050 -> 1630.
+	 * 1050 or 1220) and 1250 -> 1200 on the services row (box12 1150), and box11 1050 -> 1630. box14 1250 next to any other
+	 * box12 is kept: a box12 set by hand does not tell whether the group sells goods or services.
 	 *
 	 * A cell changes only when it still holds the bad default, the replacement is the standard chart's own account in
 	 * the year (stdItemGroupAccountIsStandard()), and for 1220, 1105 and 1250 when that account is not in the year's
@@ -83,7 +85,8 @@ if (!function_exists('stdItemGroupAccountsTarget')) {
 	 * accounts (1050, 1220, 1650, 1100) where 1050 is the standard EU sales account, so a hand-made group is left alone.
 	 *
 	 * A bad default is reported as kept when it still sends postings astray: its account is not in the chart and no
-	 * standard replacement is there, or box11 is the standard EU sales account 1050 on a row the guard cannot vouch for.
+	 * standard replacement is there, box14 1250 sits next to a box12 that is not a seeded account, or box11 is the
+	 * standard EU sales account 1050 on a row the guard cannot vouch for.
 	 * An account the company has in its chart under that number is its own choice and is not reported.
 	 *
 	 * @param array{box11: string, box12: string, box13: string, box14: string} $cells The row's box11..box14, trimmed.
@@ -96,12 +99,23 @@ if (!function_exists('stdItemGroupAccountsTarget')) {
 	function stdItemGroupAccountsTarget($cells, $accounts) {
 		$changes = array();
 		$kept = array();
-		// A freight or goods row (box12 the freight seed 1105 or a goods EU account) sells outside the EU on the goods account.
-		$goodsRow = in_array($cells['box12'], array('1105', '1050', '1220'), true);
+		// box12 tells what the row sells: a freight or goods row (the freight seed 1105 or a goods EU account) sells outside
+		// the EU on the goods account, the services row (the seed 1150) on the services account. Any other box12 was set by
+		// hand and tells nothing, so its box14 1250 is kept and logged instead of guessed.
+		if (in_array($cells['box12'], array('1105', '1050', '1220'), true)) {
+			$exportAccount = 1100;
+		} elseif ($cells['box12'] === '1150') {
+			$exportAccount = 1200;
+		} else {
+			$exportAccount = null;
+		}
 		$missing = array(
 			'box12' => array('1220' => 1050, '1105' => 1050),
-			'box14' => array('1250' => $goodsRow ? 1100 : 1200),
+			'box14' => $exportAccount === null ? array() : array('1250' => $exportAccount),
 		);
+		if ($cells['box14'] === '1250' && $exportAccount === null && !array_key_exists(1250, $accounts)) {
+			$kept[] = "box14 1250 kept (1250 is not in the chart, box12 " . ($cells['box12'] === '' ? 'is empty' : $cells['box12'] . ' is not a seeded account') . ')';
+		}
 		foreach ($missing as $col => $map) {
 			if (!isset($map[$cells[$col]])) {
 				continue;
