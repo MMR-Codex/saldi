@@ -102,6 +102,8 @@
 // 20261223 CL/MMR SST-1078 The company update, the NemHandel registration and the document send make every text UTF-8 before json_encode() (easyUblJson()).
 //                 On a LATIN9 regnskab a text with æ, ø, å or € made json_encode() return false, so EasyUBL got an empty body.
 //                 The ---SENT DATA--- section of the send failure log is written the same way, and so is the failure alert, which was empty on LATIN9.
+//                 The alert is written with \u escapes, so it is right in either page charset.
+//                 getCompanyID() escapes the company ID from EasyUBL's answer before it is saved in settings.
     @session_start();
     $s_id=session_id();
     include("../includes/connect.php");
@@ -563,7 +565,8 @@
                 $query = db_select("SELECT * FROM settings WHERE var_name = 'globalId'", __FILE__ . " linje " . __LINE__);
                 $globalid = db_fetch_array($query)["var_value"];
                 $companyId = $response["companyID"];
-                $query = db_modify("INSERT INTO settings (var_name, var_grp, var_value) VALUES ('companyID', 'easyUBL', '$companyId')", __FILE__ . " linje " . __LINE__);
+                $qCompanyId = db_escape_string((string)$companyId);
+                $query = db_modify("INSERT INTO settings (var_name, var_grp, var_value) VALUES ('companyID', 'easyUBL', '$qCompanyId')", __FILE__ . " linje " . __LINE__);
 
                 // Send the company id to ssl2.saldi.dk for storage
                 $ch = curl_init();
@@ -694,7 +697,7 @@
      * @param int    $orderId ordrer.id, 0 when unknown
      */
     function easyUblSendFailed($outcome, $data, $fileId, $orderId) {
-        global $db, $sprog_id, $db_encode;
+        global $db, $sprog_id;
 
         file_put_contents("../temp/$db/fakture-error-$fileId.txt",
             "HTTP $outcome[http_code] kind=$outcome[kind] errNo=" . var_export($outcome['err_no'], true)
@@ -707,6 +710,7 @@
 
         // SST-1078: the parts are made UTF-8 one by one, as findtekst() gives a LATIN9 regnskab's texts as ISO-8859-15
         // and EasyUBL's answer is UTF-8; json_encode() gave false on the ISO-8859-15 bytes, so the alert was empty.
+        // The alert is written with \u escapes (no JSON_UNESCAPED_UNICODE), so it is ASCII and right in either page charset.
         $txt = easyUblUtf8(findtekst('5155|Digital afsendelse fejlede', $sprog_id)) . "\n\n";
         switch ($outcome['kind']) {
             case 'transport':
@@ -725,7 +729,7 @@
         $txt .= "\nDB: $db\nFil-ID: $fileId";
         ?>
         <script>
-            alert(<?php echo json_encode($txt, ($db_encode == 'UTF8') ? JSON_UNESCAPED_UNICODE : 0); ?>);
+            alert(<?php echo json_encode($txt); ?>);
         </script>
         <?php
         exit;

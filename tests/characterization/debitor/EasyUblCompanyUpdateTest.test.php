@@ -31,8 +31,9 @@ use PHPUnit\Framework\TestCase;
 //                 The NemHandel refusal log keeps the HTTP status code (CodeRabbit, PR #1163).
 // 20261203 CL/SZ SST-987 (master merge): the refusal log also has the webhook key replaced (easyubl_webhook_redact(), faked here).
 // 20261207 CL/SZ SST-987 (master merge): the webhook-key fake is defined in setUp(), as SST-1003's tests run the same log lines, which now call easyubl_webhook_redact().
-// 20261223 CL/MMR SST-1078 The request bodies of the company update, the NemHandel registration and the document send, the send failure log and its alert,
-//                 with a LATIN9 and a UTF8 regnskab's data: valid UTF-8 JSON with the right letters, numbers still numbers, and the UTF8 bytes as before.
+// 20261223 CL/MMR SST-1078 The request bodies of the company update, the NemHandel registration and the document send are valid UTF-8 JSON for a LATIN9 regnskab.
+//                 Numbers stay numbers, and a UTF8 regnskab sends the same bytes as before.
+//                 The send failure log and its alert are readable on LATIN9 and UTF8, and the saved company ID is escaped.
 final class EasyUblCompanyUpdateTest extends TestCase
 {
     private const API = __DIR__ . '/../../../debitor/api.php';
@@ -724,10 +725,9 @@ final class EasyUblCompanyUpdateTest extends TestCase
         chdir($this->dir . '/work');
         ob_start();
         try {
-            (function () use ($code, $findtekst, $modify, $dbEncode, $data, $outcome) {
+            (function () use ($code, $findtekst, $modify, $data, $outcome) {
                 $db = 'sst865';
                 $sprog_id = 1;
-                $db_encode = $dbEncode;
                 $fileId = '4711';
                 $orderId = 4711;
                 eval($code);
@@ -776,6 +776,33 @@ final class EasyUblCompanyUpdateTest extends TestCase
         $before = "Digital afsendelse fejlede\n\nEasyUBL afviste dokumentet: Ugyldig modtager «Øst» (errNo 12)"
             . "\n\nKontrollér hos EasyUBL om dokumentet alligevel er modtaget, før du sender igen. Kontakt saldi.dk support med oplysningerne nedenfor."
             . "\nDB: sst865\nFil-ID: 4711";
-        self::assertSame(json_encode($before, JSON_UNESCAPED_UNICODE), $out['alert']);
+        self::assertSame(1, preg_match('/^[\x20-\x7e]+$/', $out['alert']), 'ASCII in either page charset');
+        self::assertSame($before, json_decode($out['alert'], true), 'the alert shows the same text as before');
+    }
+
+    public function testTheCompanyIdFromTheRegistrationIsEscapedWhenSaved(): void
+    {
+        $code = strtr($this->lift('function getCompanyID(', '$companyId = $response["companyID"];', '// Send the company id'), array(
+            'db_select(' => '$select(',
+            'db_fetch_array(' => '$fetch(',
+            'db_modify(' => '$modify(',
+            'db_escape_string(' => '$escape(',
+        ));
+        $sql = array();
+        $select = fn (string $q, string $where): string => $q;
+        $fetch = fn (string $q): array => array('var_value' => 'global-1');
+        $modify = function (string $q, string $where) use (&$sql): bool {
+            $sql[] = $q;
+            return true;
+        };
+        $escape = fn (string $text): string => str_replace("'", "''", $text);
+        $response = array('companyID' => "abc'; DELETE FROM settings; --");
+        $companyId = (function () use ($code, $select, $fetch, $modify, $escape, $response) {
+            eval($code);
+            return $companyId;
+        })();
+
+        self::assertSame(array("INSERT INTO settings (var_name, var_grp, var_value) VALUES ('companyID', 'easyUBL', 'abc''; DELETE FROM settings; --')"), $sql);
+        self::assertSame("abc'; DELETE FROM settings; --", $companyId, 'the value itself is kept for the return and the locator call');
     }
 }
