@@ -1,5 +1,5 @@
 <?php	
-// ------------- debitor/massefakt.php ----- (modul nr 6)------ ver 5.1.1----2026-12-06-------
+// ------------- debitor/massefakt.php ----- (modul nr 6)------ ver 5.1.1----2026-12-23-------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -34,6 +34,9 @@
 //                 The remainder order keeps the order's reverse charge (omvbet), department (afd), PBS, e-mail, phone, extra fields and performed_by, as Del ordre copies them.
 //                 Without omvbet a credit note of the remainder credited VAT the invoice never charged, and a remainder saved or invoiced on the order page was charged VAT.
 // 20261206 GEM/LH Removed commented-out legacy momsupdat() block.
+// 20261223 CL/MMR SST-1046 Each order is delivered and posted in one transaction: bogfor() runs with $callerOwnsTransaction, and the page commits only when both answered OK and no write failed.
+//                 An order bogfor() refuses is rolled back, so its delivery no longer takes the stock; it is left out of the print and named, with bogfor()'s message, when the run ends.
+//                 A posting that stops the page leaves the transaction uncommitted, so that order's delivery is rolled back too.
 
 @session_start();
 $s_id=session_id();
@@ -99,6 +102,8 @@ $rest=count($rest_id);
 $skriv=(if_isset($_GET['skriv']));
 
 if (!$ordre_id) $ordre_id=1;
+# SST-1046: the orders bogfor() refused, ordre_id => its message, kept in the session across the batches of ten.
+if (!isset($_GET['ordre_id']) || !isset($_SESSION['massefakt_afvist']) || !is_array($_SESSION['massefakt_afvist'])) $_SESSION['massefakt_afvist']=array();
 
 $x=0;
 while ($ordre_id) {
@@ -111,12 +116,23 @@ while ($ordre_id) {
 	list($ordre_id,$leveres)=find_next($ordre_id,$valg);
 	if ($ordre_id && $leveres) {
 		$x++;
-		$ordre_antal++;
-		if ($skriv) $skriv=$skriv.",".$ordre_id;
-		else $skriv=$ordre_id;
 		momsupdat($ordre_id);
-		levering($ordre_id,'on','on');
-		bogfor($ordre_id);
+		# SST-1046: delivery and posting are one unit. levering() changes the stock outside any transaction of its own,
+		# so the page owns the transaction and commits only when both answered OK and no write failed.
+		transaktion('begin');
+		$svar=levering($ordre_id,'on','on');
+		if ($svar=='OK') $svar=bogfor($ordre_id,false,false,true);
+		if ($svar=='OK' && empty($GLOBALS['db_modify_fejl'])) {
+			transaktion('commit');
+			shopSyncDrainQueue(); # bogfor() leaves the webshop update to the owner of the transaction
+			$ordre_antal++;
+			if ($skriv) $skriv=$skriv.",".$ordre_id;
+			else $skriv=$ordre_id;
+		} else {
+			transaktion('rollback');
+			if ($svar=='OK') $svar="Database write failed while posting order $ordre_id";
+			$_SESSION['massefakt_afvist'][$ordre_id]=(string)$svar;
+		}
 	} elseif ($ordre_id) {
 		$rest++;
 		$rest_id[$rest]=$ordre_id;
@@ -136,6 +152,8 @@ while ($ordre_id) {
 }
 # SST-876: the end of the run, for the orders invoiced since the last refresh.
 shopSyncAlertFailedItems();
+# SST-1046: before the refresh to the print below, because anything printed after it is never shown.
+massefaktAlertRefused();
 include("../includes/genberegn.php");
 genberegn($regnaar);
 
@@ -375,6 +393,27 @@ if (!$drop && $fakturer && $delfakturer) {
 if (!$drop) $ordre_id--; #eller bliver den ikke fundet i find_ordre
 return $ordre_id;
 }#endfunc delfakturer.
+
+/**
+ * Names the orders bogfor() refused in this run, with its message, and empties the list.
+ *
+ * @return void
+ */
+function massefaktAlertRefused() {
+	global $db_encode, $sprog_id;
+
+	$afvist=$_SESSION['massefakt_afvist'] ?? array();
+	$_SESSION['massefakt_afvist']=array();
+	if (!is_array($afvist) || !$afvist) return;
+	$charset=($db_encode=='UTF8') ? 'UTF-8' : 'ISO-8859-15'; # jsString() reads the text in the database encoding
+	$text=array(findtekst('debtor.bulk_invoice.refused|Disse ordrer er ikke faktureret, og deres levering er rullet tilbage:',$sprog_id));
+	foreach ($afvist as $id=>$svar) {
+		$r=db_fetch_array(db_select("select ordrenr from ordrer where id='".(int)$id."'",__FILE__ . " linje " . __LINE__));
+		$nr=($r && $r['ordrenr']) ? $r['ordrenr'] : (int)$id;
+		$text[]="\n".sprintf(findtekst('debtor.bulk_invoice.refused_order|Ordre %s: %s',$sprog_id),$nr,html_entity_decode(strip_tags((string)$svar),ENT_QUOTES,$charset));
+	}
+	shopSyncOnLoad('alert',jsString($text));
+}
 
 function find_next($ordre_id,$valg) {
 # Finder n�ste godkendte �bne ordre hvor alt kan leveres, s�tter alt til levering og returnerer ordre_id
