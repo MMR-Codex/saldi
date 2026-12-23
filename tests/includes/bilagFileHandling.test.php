@@ -734,7 +734,7 @@ namespace {
 		private function hent(int $konto, int $id, string $name): string
 		{
 			return $this->runPage(function () use ($konto, $id, $name) {
-				\BilagFileHandlingFixture\visBilagHent('historik', $konto, $id, $name);
+				\BilagFileHandlingFixture\visBilagHent('historik', $konto, $id, $name, $GLOBALS['db'], ob_get_level());
 			});
 		}
 
@@ -850,12 +850,11 @@ namespace {
 			State::$dokument = 'scan.pdf|a.txt';
 			foreach (array('scan.pdf' => $pdf, 'a.txt' => 'A', 'gone.pdf' => null) as $name => $bytes) {
 				$output = $this->runPage(function () use ($name) {
-					$GLOBALS['visBilagObBase'] = ob_get_level();
+					$obBase = ob_get_level();
 					ob_start();
 					print "<body><style>input[type=\"submit\"] {color: red;}</style>";
-					\BilagFileHandlingFixture\visBilagHent('historik', 801, 901, $name);
+					\BilagFileHandlingFixture\visBilagHent('historik', 801, 901, $name, $GLOBALS['db'], $obBase);
 				});
-				unset($GLOBALS['visBilagObBase']);
 				if ($bytes === null) {
 					$this->assertStringStartsWith('<html><head><meta charset="UTF-8"></head><body><p>Filen findes ikke i bilagsmappen: gone.pdf', $output);
 				} else {
@@ -864,6 +863,8 @@ namespace {
 			}
 			$source = (string) file_get_contents(__DIR__ . '/../../includes/vis_bilag.php');
 			$this->assertLessThan(strpos($source, '@session_start();'), strpos($source, "\tob_start();\n"), 'the buffer starts before anything is included');
+			$this->assertStringContainsString("visBilagHent(\$kilde, \$kilde_id, \$bilag_id, (string) \$_GET['hent'], \$db, \$visBilagObBase);", $source, 'the regnskab and the buffer level are passed in');
+			$this->assertStringNotContainsString('global $db, $visBilagObBase;', $source);
 		}
 
 		/**
@@ -909,17 +910,101 @@ namespace {
 			$this->assertCount(2, preg_grep('/\.slettet-/', scandir($folder)), 'ORIGINAL and UPDATED are out of use, bytes kept');
 		}
 
-		/** SST-1130 (Codex round 2): a match that cannot be told apart is not tagged (nothing is guessed). */
+		/**
+		 * SST-1130 (Codex round 2 and 3): a match that cannot be told apart is not tagged (nothing is guessed); the files
+		 * are set aside with their bytes, so no name gets them later.
+		 */
 		public function testPinningLeavesAnUncertainMatchAlone(): void
 		{
 			$folder = $this->docFolder(801);
 			file_put_contents("$folder/doc_906_1760000000_1111", 'A');
 			file_put_contents("$folder/doc_906_1760000000_2222", 'B');
 			$this->assertSame(0, bilagPinStoredFiles($folder, 'doc_', 906, array('a.pdf', 'b.pdf')));
-			$this->assertSame(array('doc_906_1760000000_1111', 'doc_906_1760000000_2222'), array_values(array_diff(scandir($folder), array('.', '..'))));
+			$this->assertSame(array(), preg_grep('/^doc_906_\d+_\d+(_[0-9a-f]{16})?$/', scandir($folder)), 'neither file is tagged or matched');
+			$this->assertSame(array('A', 'B'), $this->setAside($folder, '/^doc_906_1760000000_(1111|2222)\.uafklaret-\d{14}-[0-9a-f]{6}$/'));
 			file_put_contents("$folder/doc_907", 'OLD');
 			$this->assertSame(1, bilagPinStoredFiles($folder, 'doc_', 907, array('first.pdf', 'second.pdf')));
 			$this->assertFileDoesNotExist("$folder/doc_907");
+		}
+
+		/**
+		 * The bytes of the files in $folder whose names match $pattern, in name order.
+		 *
+		 * @return string[]
+		 */
+		private function setAside(string $folder, string $pattern): array
+		{
+			$names = array_values(preg_grep($pattern, scandir($folder)));
+			sort($names);
+			return array_map(function ($name) use ($folder) {
+				return (string) file_get_contents("$folder/$name");
+			}, $names);
+		}
+
+		/** @return array<string, array{0: string}> */
+		public static function changesOfAName(): array
+		{
+			return array('delete a.pdf' => array('delete'), 'upload a.pdf again (outer form)' => array('upload'), 'frame upload of a.pdf' => array('frame'));
+		}
+
+		/**
+		 * SST-1130 (Codex round 3, notes 910-912): a.pdf and b.pdf are untagged files from 13/2 and b.pdf's file is lost,
+		 * so neither name opens a file. Deleting or replacing a.pdf must not make b.pdf open A's file (the count of
+		 * untagged files and open names would match again): A's file is set aside with its bytes, and b.pdf still says
+		 * that its file is missing. A replaced a.pdf opens the new file.
+		 */
+		#[DataProvider('changesOfAName')]
+		public function testALostFileNeverInheritsAnotherNamesFile(string $change): void
+		{
+			$folder = $this->docFolder(801);
+			file_put_contents("$folder/doc_910_1760000000_1111", 'AAA');
+			file_put_contents("$folder/doc_910_1760000001_2222", 'BBB');
+			State::$dokument = 'a.pdf|b.pdf';
+			$this->assertSame('AAA', $this->hent(801, 910, 'a.pdf'));
+			$this->assertSame('BBB', $this->hent(801, 910, 'b.pdf'));
+			rename("$folder/doc_910_1760000001_2222", $this->root . '/lost');
+			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: a.pdf', $this->hent(801, 910, 'a.pdf'));
+			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: b.pdf', $this->hent(801, 910, 'b.pdf'));
+			if ($change === 'delete') {
+				$this->runPage(function () {
+					\BilagFileHandlingFixture\slet_bilag(910, 'a.pdf', 801, 'historik', false);
+				});
+				$this->assertStringContainsString("dokument='b.pdf' where id='910'", (string) end(State::$writes));
+				State::$dokument = 'b.pdf';
+			} elseif ($change === 'upload') {
+				$this->uploadHistorik(801, 910, 'a.pdf', 'NEW-A');
+				$this->assertStringContainsString("dokument='a.pdf|b.pdf' where id = '910'", (string) end(State::$writes));
+				$this->assertSame('NEW-A', $this->hent(801, 910, 'a.pdf'));
+			} else {
+				// What the frame's upload in vis_bilag.php does in own storage: pin, then store under a tagged name.
+				bilagPinStoredFiles($folder, 'doc_', 910, explode('|', State::$dokument));
+				file_put_contents("$folder/" . bilagStoredName('doc_', 910, 'a.pdf', $folder), 'NEW-A');
+				$this->assertSame('NEW-A', $this->hent(801, 910, 'a.pdf'));
+			}
+			$output = $this->hent(801, 910, 'b.pdf');
+			$this->assertStringNotContainsString('AAA', $output);
+			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: b.pdf', $output);
+			$this->assertSame(array('AAA'), $this->setAside($folder, '/^doc_910_1760000000_1111\.uafklaret-\d{14}-[0-9a-f]{6}$/'), 'A is set aside with its bytes');
+		}
+
+		/**
+		 * SST-1130 (Codex round 3): an old single doc_<id> that no name owns (its name was removed earlier) is set aside at
+		 * the next upload, so the new first name shows that its file is missing when that file is lost, never the old one.
+		 */
+		public function testAnOldFileWithoutANameIsSetAsideAtTheNextUpload(): void
+		{
+			$folder = $this->docFolder(801);
+			file_put_contents("$folder/doc_914", 'ORPHAN');
+			State::$dokument = '';
+			$this->uploadHistorik(801, 914, 'x.pdf', 'X');
+			State::$dokument = 'x.pdf';
+			$this->assertSame('X', $this->hent(801, 914, 'x.pdf'));
+			$this->assertFileDoesNotExist("$folder/doc_914");
+			$this->assertSame(array('ORPHAN'), $this->setAside($folder, '/^doc_914\.uafklaret-\d{14}-[0-9a-f]{6}$/'));
+			foreach (preg_grep('/^doc_914_\d+_\d+_' . substr(sha1('x.pdf'), 0, 16) . '$/', scandir($folder)) as $file) {
+				rename("$folder/$file", $this->root . '/lost-' . $file);
+			}
+			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: x.pdf', $this->hent(801, 914, 'x.pdf'));
 		}
 
 		/** SST-1130: the frame's own upload stores the file under the tagged name too. */

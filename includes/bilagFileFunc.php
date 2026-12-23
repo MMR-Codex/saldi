@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/bilagFileFunc.php --- ver 5.1.1 --- 2026-12-19 ---
+// --- includes/bilagFileFunc.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -42,6 +42,7 @@
 //                 Uploads of one name are ordered by time and microseconds, placed after an existing file of that name when needed; a listed name is not added again (bilagAddDocumentName()).
 //                 bilagAttachmentFolder() and bilagAttachmentType() serve vis_bilag.php's opening of a file, and bilagRetireStoredFiles() takes a deleted name's files out of use.
 //                 bilagPinStoredFiles() tags the files the entry's names certainly own before an upload or a Delete, so neither can move a file to another name.
+// 20261224 CL/MMR SST-1130 Before an upload or Delete, an old single or untagged file that no name certainly owns is set aside (.uafklaret-<time>, bytes kept), so a lost file's name never inherits another name's file.
 
 /**
  * A voucher file name as a folder holds it: a bare name, never a path.
@@ -462,7 +463,12 @@ function bilagStoredName($prefix, $id, $originalName, $folder = '') {
  * from 13/2 that bilagStoredFile() matches with certainty are renamed to <prefix><id>_<time>_<n>_<tag>, keeping their
  * time and number (the old single file takes its modification time and 0). Afterwards a new file or a removed name
  * cannot move another name's file to a different name. All matches are found first, then renamed; a file that cannot
- * be told apart is left as it is (nothing is guessed), and a target name that exists is never replaced.
+ * be told apart is not guessed, and a target name that exists is never replaced.
+ *
+ * An old single or untagged file that no name owns afterwards (it could not be told apart, or its name is gone) gets
+ * «.uafklaret-<time>» added: the bytes stay in the folder, but it is never handed to a name later, also not when the
+ * change makes the count of untagged files and open names match again (a.pdf|b.pdf with b's file lost: deleting or
+ * replacing a.pdf must not make b.pdf open A's file).
  *
  * @param string $folder The entry's voucher folder.
  * @param string $prefix "bilag_" or "doc_".
@@ -490,6 +496,19 @@ function bilagPinStoredFiles($folder, $prefix, $id, array $names) {
 	$pinned = 0;
 	foreach ($plan as $from => $to) {
 		if (!bilagPoolEntryExists($to) && rename($from, $to)) $pinned++;
+	}
+	// What the names own now; an old single or untagged file outside that is set aside, never matched again.
+	$owned = array();
+	foreach ($names as $name) {
+		if (trim((string) $name) === '') continue;
+		$file = bilagStoredFile($folder, $prefix, $id, $names, $name);
+		if ($file !== '') $owned[] = $file;
+	}
+	foreach (is_dir($folder) ? (scandir($folder) ?: array()) : array() as $entry) {
+		if ($entry !== $stem && !preg_match('/^' . preg_quote($stem, '/') . '_\d+_\d+$/', $entry)) continue;
+		$file = bilagFileInFolder($folder, $entry);
+		if ($file === '' || in_array($file, $owned, true)) continue;
+		rename($file, $file . '.uafklaret-' . date('YmdHis') . '-' . bin2hex(random_bytes(3)));
 	}
 	return $pinned;
 }

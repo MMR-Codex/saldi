@@ -1,5 +1,5 @@
 <?php
-// --- includes/vis_bilag.php --- ver 5.1.1 --- 2026-12-19 ---
+// --- includes/vis_bilag.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -30,6 +30,7 @@
 //                 In own storage a file opens through this page (?hent=, visBilagHent()), found for this entry and name when it is clicked; a name without a file is shown without a link and ?hent= says so.
 //                 A name uploaded again replaces the listed one instead of being listed twice, and Delete takes the file the name opened out of use (bilagRetireStoredFiles()).
 //                 ?hent= catches what the includes print and throws it away before the file; upload and Delete tag the files the names certainly own first (bilagPinStoredFiles()).
+// 20261224 CL/MMR SST-1130 visBilagHent() gets the regnskab and the buffer level as arguments instead of globals.
 // Opening a file (?hent=): what the includes print (online.php's body tag and style block) is caught and thrown away
 // before the file is sent, so the answer carries nothing but the file or the reason (SST-1130).
 if (isset($_GET['hent'])) {
@@ -62,7 +63,7 @@ $kilde_id = (int) (isset($_GET['kilde_id']) ? $_GET['kilde_id'] : 0);
 // Own storage: a file is opened through this page (?hent=<name>) and found for this entry and name when it is clicked,
 // so a link always opens its own entry's file, also after temp was emptied or another entry used the same name (SST-1130).
 if (isset($_GET['hent'])) {
-	visBilagHent($kilde, $kilde_id, $bilag_id, (string) $_GET['hent']);
+	visBilagHent($kilde, $kilde_id, $bilag_id, (string) $_GET['hent'], $db, $visBilagObBase);
 	exit;
 }
 
@@ -353,18 +354,20 @@ function visBilagNfsMappe() {
 
 /**
  * Sends one attachment of an entry in own storage (SST-1130): the name must be one of the entry's names, and the file
- * is the one bilagStoredFile() finds for it now. What was printed into the page's buffer before (from $visBilagObBase,
- * set at the top of the page) is thrown away first, so the answer is the file's bytes only. The browser shows pdf, text and pictures (bilagAttachmentType()) and
- * downloads anything else. A name without a file gets a readable message (status 404) instead of another file.
+ * is the one bilagStoredFile() finds for it now. What was printed into the page's buffer before (every buffer above
+ * $obBase, the level the page had before it started its own) is thrown away first, so the answer is the file's bytes
+ * only. The browser shows pdf, text and pictures (bilagAttachmentType()) and downloads anything else. A name without
+ * a file gets a readable message (status 404) instead of another file.
  *
  * @param string $kilde "kassekladde", "ordrer" or "historik" (checked by the page).
  * @param int $kilde_id The journal or account.
  * @param int $bilag_id The entry.
  * @param string $name The attachment's name.
+ * @param string $db The logged-in regnskab (from online.php).
+ * @param int $obBase The output buffer level before the page started its buffer for ?hent=.
  * @return void
  */
-function visBilagHent($kilde, $kilde_id, $bilag_id, $name) {
-	global $db, $visBilagObBase;
+function visBilagHent($kilde, $kilde_id, $bilag_id, $name, $db, $obBase) {
 
 	$r = db_fetch_array(db_select("select box6 from grupper where art='bilag'", __FILE__ . " linje " . __LINE__));
 	$entry = db_fetch_array(db_select("select dokument from $kilde where id='" . (int) $bilag_id . "'", __FILE__ . " linje " . __LINE__));
@@ -372,8 +375,7 @@ function visBilagHent($kilde, $kilde_id, $bilag_id, $name) {
 	list($folder, $prefix) = bilagAttachmentFolder(visBilagNfsMappe(), $db, $kilde, $kilde_id);
 	$file = ifset($r, 'box6', '') ? bilagStoredFile($folder, $prefix, $bilag_id, $names, $name) : '';
 	// Everything printed since the page started its buffer (online.php's body tag and style block) is thrown away.
-	$obBase = isset($visBilagObBase) ? (int) $visBilagObBase : ob_get_level();
-	while (ob_get_level() > $obBase) {
+	while (ob_get_level() > (int) $obBase) {
 		ob_end_clean();
 	}
 	if ($file === '') {
