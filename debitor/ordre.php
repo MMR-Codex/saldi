@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -311,6 +311,8 @@
 // 20261217 CL/MMR SST-1159 Opening an order without a delivery address no longer stops with «column "shop_id" does not exist» on a database whose ordrer table has no shop_id column.
 //                 There no order counts as a webshop order, so the delivery fields are filled as on any other order.
 // 20261218 CL/MMR Merged master into MB-178.
+// 20261223 CL/MMR SST-1227 Gem, Udskriv and Send on an original quote (OT) keep its stored header (name, address, Att., Att. tlf., CVR, EAN, phone, order date, terms, VAT rate and delivery address).
+//                 Those fields are drawn disabled and not posted, so the save no longer stores them blank or reads the customer card again.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -1497,6 +1499,12 @@ if (($b_submit || isset($_POST['udskriv_til'])) && $id = $_POST['id']) {
 	$genfakt = if_isset($_POST, NULL, 'genfakt');
 	if ($genfakt == '') $genfakt = '-';
 	$ean = db_escape_string(trim($_POST['ean']));
+	$lockedOtPrintHeader = lockedOriginalQuoteHeader($id);
+	if ($lockedOtPrintHeader) { # SST-1227 an OT draws Tlf and EAN disabled, so they are not posted and stay as stored
+		$phone = (string) $lockedOtPrintHeader['phone'];
+		$ean = db_escape_string((string) $lockedOtPrintHeader['ean']);
+	}
+	unset($lockedOtPrintHeader);
 	if (strpos($email, "@") && strpos($email, ".") && strlen($email) > 5 && $udskriv_til == 'email') $mail_fakt = 'on';
 	elseif ($udskriv_til == 'email') {
 		$alert = findtekst('1826|e-mail ikke gyldig Faktura kan ikke sendes', $sprog_id);
@@ -1786,6 +1794,35 @@ if ($b_submit) {
 	$fakturanr    = trim(if_isset($_POST, NULL, 'fakturanr'));
 	$momssats = usdecimal($_POST['momssats'], 2);
 	$procenttillag = usdecimal(if_isset($_POST, 0, 'procenttillag'), 2);
+	# SST-1227 an original quote (OT) draws its header fields disabled, so a browser does not post them. Gem, Udskriv and
+	# Send keep the header as stored, instead of saving it blank or reading the customer card again. Kopi reads as before.
+	$lockedOtHeader = (strstr($b_submit, 'Kopi') || strstr($b_submit, 'Kred')) ? null : lockedOriginalQuoteHeader($id);
+	if ($lockedOtHeader) {
+		$firmanavn     = db_escape_string((string) $lockedOtHeader['firmanavn']);
+		$addr1         = db_escape_string((string) $lockedOtHeader['addr1']);
+		$addr2         = db_escape_string((string) $lockedOtHeader['addr2']);
+		$postnr        = db_escape_string((string) $lockedOtHeader['postnr']);
+		$bynavn        = db_escape_string((string) $lockedOtHeader['bynavn']);
+		$land          = db_escape_string((string) $lockedOtHeader['land']);
+		$kontakt       = db_escape_string((string) $lockedOtHeader['kontakt']);
+		$kontakt_tlf   = db_escape_string((string) $lockedOtHeader['kontakt_tlf']);
+		$cvrnr         = db_escape_string((string) $lockedOtHeader['cvrnr']);
+		$ean           = db_escape_string((string) $lockedOtHeader['ean']);
+		$institution   = db_escape_string((string) $lockedOtHeader['institution']);
+		$phone         = (string) $lockedOtHeader['phone']; # raw, as the posted phone; escaped where it is written
+		$lev_navn      = db_escape_string((string) $lockedOtHeader['lev_navn']);
+		$lev_addr1     = db_escape_string((string) $lockedOtHeader['lev_addr1']);
+		$lev_addr2     = db_escape_string((string) $lockedOtHeader['lev_addr2']);
+		$lev_postnr    = db_escape_string((string) $lockedOtHeader['lev_postnr']);
+		$lev_bynavn    = db_escape_string((string) $lockedOtHeader['lev_bynavn']);
+		$lev_land      = db_escape_string((string) $lockedOtHeader['lev_land']);
+		$lev_email     = db_escape_string((string) $lockedOtHeader['lev_email']);
+		$lev_kontakt   = db_escape_string((string) $lockedOtHeader['lev_kontakt']);
+		$ordredate     = db_escape_string((string) $lockedOtHeader['ordredate']);
+		$betalingsbet  = (string) $lockedOtHeader['betalingsbet']; # raw, as the posted value; escaped where it is written
+		$betalingsdage = (int) $lockedOtHeader['betalingsdage'];
+		$momssats      = (float) $lockedOtHeader['momssats'];
+	}
 	$mail_subj = db_escape_string(trim(if_isset($_POST, NULL, 'mail_subj')));
 	$mail_text = db_escape_string(str_replace("\n", "<br>", if_isset($_POST, NULL, 'mail_text')));
 	$enhed         = if_isset($_POST, NULL, 'enhed');
@@ -2360,6 +2397,7 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 	} elseif ($kontonr && !$firmanavn) {
 		$order_customer = db_fetch_array(db_select("select * from adresser where kontonr = '$kontonr' and art='D'", __FILE__ . " linje " . __LINE__));
 	}
+	if ($lockedOtHeader) $order_customer = false; # SST-1227 an OT keeps its stored header, also when it has no name
 	if ($row = $order_customer) {
 		if ($row['lukket'] == 'on') {
 			$alert1 = findtekst('1830|er lukket', $sprog_id);
@@ -7513,6 +7551,20 @@ function orderIsWebshopOrder($orderId) {
 	$qtxt = "select shop_id from ordrer where id = '$orderId'";
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 	return $r && (int)$r['shop_id'] !== 0;
+}
+
+/**
+ * The stored header of an original quote (art OT, the copy made when a case order's quote is approved). Its page draws
+ * the header fields disabled, so they are not posted, and a save must keep them as stored (SST-1227).
+ *
+ * @param int|string|null $orderId The order id (ordrer.id).
+ * @return array<string, mixed>|null The stored ordrer row when the order is an OT, else null.
+ */
+function lockedOriginalQuoteHeader($orderId) {
+	$orderId = (int)$orderId;
+	if (!$orderId) return null;
+	$r = db_fetch_array(db_select("select * from ordrer where id = '$orderId'", __FILE__ . " linje " . __LINE__));
+	return ($r && $r['art'] == 'OT') ? $r : null;
 }
 
 /**
