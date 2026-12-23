@@ -46,7 +46,8 @@
 //                 Only a taken name or missing hard-link support is answered silently (bilagFileCall()); other file warnings are shown.
 // 20261223 CL/MMR SST-1085 Codex round 3: Ghostscript draws image data that stops early without a word, so the pdf check also decodes every stream to its end (bilagPdfDataComplete()).
 //                 convert gets -compress (JPEG for a jpg, Zip otherwise), so the image data is Flate (zlib to its end and checksum, exactly width x height) or baseline JPEG (every block decoded, EOI last).
-//                 Every page must draw images from the table; any other encoding, colour space, an inline image or a form is not trusted and the image is kept.
+//                 Every page must name only images from the table; any other encoding or colour space is not trusted and the image is kept.
+//                 Codex round 4: each page's content is read token by token and must draw one of its checked images inside the page (bilagPdfContentDrawsImage()); only labels may stand beside it.
 
 /**
  * A voucher file name as a folder holds it: a bare name, never a path.
@@ -610,9 +611,8 @@ function bilagPdfObject($pdf, array $objects, $number, $generation) {
  *
  * Every object the table lists must stand at its offset; every stream must have the length its /Length names and
  * decode completely (bilagPdfStreamData()), and every image stream (one with /Width and /Height, a page thumbnail too)
- * must give exactly its width x height (bilagPdfImageComplete()). Each page must draw at least one image, every
- * XObject it names must be such an image object from the table (no form, no other kind), its /Contents must be streams
- * from the table, and they must not hold an inline image (BI ... ID ... EI), which no check here could decode.
+ * must give exactly its width x height (bilagPdfImageComplete()). Each page must draw at least one such image
+ * (bilagPdfPageDrawsImages()).
  *
  * @param string $pdf The whole pdf.
  * @param array<int, array{0: int, 1: int}> $objects Object number => offset and generation, from the table.
@@ -628,31 +628,143 @@ function bilagPdfDataComplete($pdf, array $objects, array $pages) {
 		if ($stream['data'] === null) continue;
 		if (preg_match('#/Width(?![A-Za-z])#', $stream['dict']) || preg_match('#/Subtype\s*/Image(?![A-Za-z])#', $stream['dict'])) {
 			if (!bilagPdfImageComplete($pdf, $objects, $stream['dict'], $stream['data'])) return false;
-			if (preg_match('#/Subtype\s*/Image(?![A-Za-z])#', $stream['dict'])) $images[$number] = $entry[1];
+			if (preg_match('#/Subtype\s*/Image(?![A-Za-z])#', $stream['dict'])) $images[$number] = array($entry[1], (int) bilagPdfDictValue($pdf, $objects, $stream['dict'], 'Width'), (int) bilagPdfDictValue($pdf, $objects, $stream['dict'], 'Height'));
 		} elseif (bilagPdfStreamData($pdf, $objects, $stream['dict'], $stream['data'], 0) === null) {
 			return false;
 		}
 	}
 	foreach ($pages as $page) {
-		$node = bilagPdfObject($pdf, $objects, $page[0], $page[1]);
-		$resources = bilagPdfDictValue($pdf, $objects, $node, 'Resources');
-		$xobjects = bilagPdfDictValue($pdf, $objects, $resources, 'XObject');
-		$inner = substr($xobjects, 2, -2);
-		if (substr($xobjects, 0, 2) !== '<<' || trim(preg_replace('#/[^\s/<>\[\]()]+\s*\d+\s+\d+\s+R#', '', $inner)) !== '') return false;
-		preg_match_all('#(\d+)\s+(\d+)\s+R#', $inner, $refs, PREG_SET_ORDER);
-		if (!$refs) return false;
-		foreach ($refs as $ref) {
-			if (!isset($images[(int) $ref[1]]) || $images[(int) $ref[1]] !== (int) $ref[2]) return false;
-		}
-		if (!preg_match('#/Contents\s*(\d+\s+\d+\s+R|\[[^\]]*\])#', $node, $contents) || !preg_match_all('#(\d+)\s+(\d+)\s+R#', $contents[1], $parts, PREG_SET_ORDER)) return false;
-		if (trim(preg_replace('#\d+\s+\d+\s+R#', '', trim($contents[1], '[]'))) !== '') return false;
-		foreach ($parts as $part) {
-			$stream = bilagPdfStream($pdf, $objects, (int) $part[1], (int) $part[2]);
-			$data = ($stream === null || $stream['data'] === null) ? null : bilagPdfStreamData($pdf, $objects, $stream['dict'], $stream['data'], 1000000);
-			if ($data === null || !is_string($data[1]) || preg_match('/(?<![^\s\]\)>])BI(?=\s)/', $data[1])) return false;
-		}
+		if (!bilagPdfPageDrawsImages($pdf, $objects, $images, $page[0], $page[1])) return false;
 	}
 	return true;
+}
+
+/**
+ * Whether one page of a converted pdf draws one of its checked images (SST-1085, Codex round 4: a page that names an
+ * image but draws only a text label still gave Ghostscript a drawn area). Every entry of the page's /XObject must be an
+ * image object from the table, the page needs a /MediaBox, and its /Contents (streams from the table, decoded to their
+ * end, read together) must draw at least one of those images (bilagPdfContentDrawsImage()).
+ *
+ * @param string $pdf The whole pdf.
+ * @param array<int, array{0: int, 1: int}> $objects Object number => offset and generation, from the table.
+ * @param array<int, array{0: int, 1: int, 2: int}> $images The image objects of the table: number => generation, width, height.
+ * @param int $number The page's object number.
+ * @param int $generation The page's generation.
+ * @return bool True when the page draws an image and nothing it cannot be sure of.
+ */
+function bilagPdfPageDrawsImages($pdf, array $objects, array $images, $number, $generation) {
+	$node = bilagPdfObject($pdf, $objects, $number, $generation);
+	$xobjects = bilagPdfDictValue($pdf, $objects, bilagPdfDictValue($pdf, $objects, $node, 'Resources'), 'XObject');
+	$inner = substr($xobjects, 2, -2);
+	if (substr($xobjects, 0, 2) !== '<<' || trim(preg_replace('#/[^\s/<>\[\]()%]+\s*\d+\s+\d+\s+R#', '', $inner)) !== '') return false;
+	preg_match_all('#/([^\s/<>\[\]()%]+)\s*(\d+)\s+(\d+)\s+R#', $inner, $refs, PREG_SET_ORDER);
+	$names = array();
+	foreach ($refs as $ref) {
+		if (!isset($images[(int) $ref[2]]) || $images[(int) $ref[2]][0] !== (int) $ref[3]) return false;
+		$names['/' . $ref[1]] = array($images[(int) $ref[2]][1], $images[(int) $ref[2]][2]);
+	}
+	$value = '[-+]?(?:\d+\.?\d*|\.\d+)';
+	if (!preg_match("#/MediaBox\\s*\\[\\s*($value)\\s+($value)\\s+($value)\\s+($value)\\s*\\]#", $node, $box)) return false;
+	$page = array(min((float) $box[1], (float) $box[3]), min((float) $box[2], (float) $box[4]), max((float) $box[1], (float) $box[3]), max((float) $box[2], (float) $box[4]));
+	if (!preg_match('#/Contents\s*(\d+\s+\d+\s+R|\[[^\]]*\])#', $node, $contents) || !preg_match_all('#(\d+)\s+(\d+)\s+R#', $contents[1], $parts, PREG_SET_ORDER)) return false;
+	if (trim(preg_replace('#\d+\s+\d+\s+R#', '', trim($contents[1], '[]'))) !== '') return false;
+	$drawing = '';
+	foreach ($parts as $part) {
+		$stream = bilagPdfStream($pdf, $objects, (int) $part[1], (int) $part[2]);
+		$data = ($stream === null || $stream['data'] === null) ? null : bilagPdfStreamData($pdf, $objects, $stream['dict'], $stream['data'], 1000000);
+		if ($data === null || !is_string($data[1])) return false;
+		$drawing .= "\n" . $data[1];
+	}
+	return bilagPdfContentDrawsImage($drawing, $names, $page);
+}
+
+/**
+ * Reads a page's content as a pdf reader does, token by token (comments skipped, strings read whole), and answers
+ * whether it draws an image (SST-1085, Codex round 4). Only what convert writes is accepted: q / Q, one cm per level
+ * (b = c = 0, a and d above 0), the image's Do, and a label in BT ... ET (text operators only). Each Do must name one of
+ * the page's checked images, drawn inside the page (1 pt slack) and at most at 2400 dpi (not shrunk to a dot). Paths,
+ * fills, inline images, other operators or an unbalanced q / BT are not trusted.
+ *
+ * @param string $content The page's decoded content.
+ * @param array<string, array{0: int, 1: int}> $names The page's images: "/<name>" => width and height in pixels.
+ * @param array{0: float, 1: float, 2: float, 3: float} $page The /MediaBox: left, bottom, right, top.
+ * @return bool True when at least one image is drawn and nothing else but labels.
+ */
+function bilagPdfContentDrawsImage($content, array $names, array $page) {
+	$text = array('Tf', 'Td', 'TD', 'Tm', 'T*', 'Tj', 'TJ', "'", '"', 'Tc', 'Tw', 'TL', 'Tz', 'Ts');
+	$size = strlen((string) $content);
+	$operands = $matrices = array();
+	$matrix = null;
+	$inText = false;
+	$drawn = 0;
+	for ($pos = 0; $pos < $size;) {
+		if (preg_match('/\G(?:[\x00\t\n\f\r ]+|%[^\r\n]*)/', $content, $skip, 0, $pos)) {
+			$pos += strlen($skip[0]);
+		} elseif ($content[$pos] === '(') {
+			$length = bilagPdfStringLength($content, $pos);
+			if ($length < 0) return false;
+			$operands[] = 'string';
+			$pos += $length;
+		} elseif (preg_match('/\G(?:<[0-9A-Fa-f\s]*>|[\[\]])/', $content, $token, 0, $pos)) {
+			$operands[] = 'string';
+			$pos += strlen($token[0]);
+		} elseif (preg_match('#\G(?:[-+]?(?:\d+\.?\d*|\.\d+)|/[^\x00\t\n\f\r ()<>\[\]{}/%]*)#', $content, $token, 0, $pos)) {
+			$operands[] = $token[0];
+			$pos += strlen($token[0]);
+		} elseif (preg_match('/\G(?:[A-Za-z][A-Za-z0-9*]*|[\'"])/', $content, $token, 0, $pos)) {
+			$pos += strlen($token[0]);
+			$operator = $token[0];
+			if ($inText) {
+				if ($operator === 'ET') {
+					$inText = false;
+				} elseif (!in_array($operator, $text, true)) {
+					return false;
+				}
+			} elseif ($operator === 'BT' && !$operands) {
+				$inText = true;
+			} elseif ($operator === 'q' && !$operands && count($matrices) < 8) {
+				$matrices[] = $matrix;
+			} elseif ($operator === 'Q' && !$operands && $matrices) {
+				$matrix = array_pop($matrices);
+			} elseif ($operator === 'cm' && $matrix === null && $matrices && count($operands) === 6 && count(array_filter($operands, 'is_numeric')) === 6) {
+				$matrix = array_map('floatval', $operands);
+				if ($matrix[1] != 0 || $matrix[2] != 0 || $matrix[0] <= 0 || $matrix[3] <= 0) return false;
+			} elseif ($operator === 'Do' && $matrix !== null && count($operands) === 1 && isset($names[$operands[0]])) {
+				list($width, $height) = $names[$operands[0]];
+				list($a, , , $d, $e, $f) = $matrix;
+				if ($e < $page[0] - 1 || $f < $page[1] - 1 || $e + $a > $page[2] + 1 || $f + $d > $page[3] + 1 || $a * 2400 < $width * 72 || $d * 2400 < $height * 72) return false;
+				$drawn++;
+			} else {
+				return false;
+			}
+			$operands = array();
+		} else {
+			return false;
+		}
+	}
+	return $drawn > 0 && !$inText && !$matrices && !$operands;
+}
+
+/**
+ * The length of a literal pdf string that starts at $pos ("("): balanced parentheses, a backslash escapes the next byte.
+ *
+ * @param string $content The text.
+ * @param int $pos Where the "(" stands.
+ * @return int The string's length including both parentheses, or -1 when it does not end.
+ */
+function bilagPdfStringLength($content, $pos) {
+	$size = strlen($content);
+	$nested = 0;
+	for ($at = $pos; $at < $size; $at++) {
+		if ($content[$at] === '\\') {
+			$at++;
+		} elseif ($content[$at] === '(') {
+			$nested++;
+		} elseif ($content[$at] === ')' && --$nested === 0) {
+			return $at - $pos + 1;
+		}
+	}
+	return -1;
 }
 
 /**

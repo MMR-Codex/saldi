@@ -166,6 +166,8 @@ namespace {
 	 * 20261223 CL/MMR Codex round 3: convert gets -compress (JPEG for a jpg, Zip otherwise); image data that stops early (Flate or JPEG, also with fitted /Length,
 	 *                 zero padding or an EOI after the cut), an encoding or colour space the check does not decode, an inline image and an image outside the
 	 *                 table keep the image; whole Flate and JPEG data still convert; the JPEG and ASCII85 decoders and ICC profiles are checked directly (SST-1085).
+	 *                 Codex round 4: a page that draws only a text label (also on the second page), a draw turned into a comment, a box painted over the image or an image
+	 *                 shrunk to a dot keeps the image; the page content is read token by token (testThePageContentMustDrawAnImage) (SST-1085).
 	 */
 	final class bilagFileHandling extends TestCase
 	{
@@ -658,9 +660,10 @@ namespace {
 		 * $pages pages, each page drawing one 2 x 2 grey image (Flate), a cross-reference table with the real offsets and
 		 * a trailer. $imageStream replaces the image's compressed bytes (a damaged image). $options (SST-1085, Codex round
 		 * 3): 'image' replaces the image's entries (size, colour space, filter), 'content' the page content, 'xobjects' the
-		 * page's XObject entries, and 'extra' adds objects by number (numbers left out of the table are free entries).
+		 * page's XObject entries, 'lastContents' the last page's /Contents reference (round 4), and 'extra' adds objects by
+		 * number (numbers left out of the table are free entries).
 		 *
-		 * @param array{image?: string, content?: string, xobjects?: string, extra?: array<int, string>} $options
+		 * @param array{image?: string, content?: string, xobjects?: string, lastContents?: string, extra?: array<int, string>} $options
 		 */
 		private static function wholePdf(int $pages = 1, ?string $imageStream = null, array $options = array()): string
 		{
@@ -679,7 +682,8 @@ namespace {
 				5 => '<< /XObject << ' . ($options['xobjects'] ?? '/Im0 3 0 R') . ' >> >>',
 			);
 			for ($page = 0; $page < $pages; $page++) {
-				$objects[6 + $page] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources 5 0 R /Contents 4 0 R >>';
+				$contents = ($page === $pages - 1) ? ($options['lastContents'] ?? '4 0 R') : '4 0 R';
+				$objects[6 + $page] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources 5 0 R /Contents $contents >>";
 			}
 			$objects += $options['extra'] ?? array();
 			ksort($objects);
@@ -747,13 +751,21 @@ namespace {
 				'Flate with a predictor' => array(self::wholePdf(1, $flate, array('image' => $grey['image'] . ' /DecodeParms << /Predictor 15 /Columns 64 >>'))),
 				'an inline image in the page content' => array(self::wholePdf(1, null, array('content' => "q 20 0 0 20 0 0 cm /Im0 Do Q BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\x80\x80\xff EI"))),
 				'the page names an image that is not in the table' => array(self::wholePdf(1, null, array('xobjects' => '/Im0 3 0 R /Im1 40 0 R'))),
+				'the page names the image but draws only a text label' => array(self::wholePdf(1, null, array('content' => 'BT /F1 8 Tf 2 2 Td (Scan) Tj ET'))),
+				'the draw instruction turned into a comment' => array(self::wholePdf(1, null, array('content' => "q 20 0 0 20 0 0 cm\n%Im0 Do\nQ"))),
+				'a white box painted over the image' => array(self::wholePdf(1, null, array('content' => 'q 20 0 0 20 0 0 cm /Im0 Do Q 1 g 0 0 20 20 re f'))),
+				'the image shrunk to a dot' => array(self::wholePdf(1, null, array('content' => 'q 0.01 0 0 0.01 0 0 cm /Im0 Do Q'))),
+				'the second page of two draws only a text label' => array(self::wholePdf(2, null, array('lastContents' => '30 0 R', 'extra' => array(
+					30 => "<< /Length 31 >>\nstream\nBT /F1 8 Tf 2 2 Td (Scan) Tj ET\nendstream",
+				)))),
 			);
 		}
 
 		/**
 		 * SST-1085 (Codex round 3): Ghostscript draws an image whose data stops early (the rows it got, the rest blank)
 		 * and reports nothing. Image data that does not decode to its end, or that the check cannot decode, keeps the
-		 * image byte for byte, on the old page and through the helper the Bilagspulje calls: no pdf, no hidden file, no
+		 * image byte for byte; so does a page that does not draw its image over the whole page (round 4: a text label
+		 * gave gs a drawn area), on the old page and through the helper the Bilagspulje calls: no pdf, no hidden file, no
 		 * reload. The data check runs before gs, so no case here needs the real one.
 		 */
 		#[DataProvider('incompleteImageData')]
@@ -795,6 +807,33 @@ namespace {
 			$this->assertSame(array('scan.pdf'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
 			$this->assertSame($pdf, file_get_contents($this->pool('scan.pdf')));
 			$this->assertStringContainsString('http-equiv="refresh"', $output);
+		}
+
+		/**
+		 * SST-1085 (Codex round 4): the page content is read token by token. What convert writes draws (the image alone,
+		 * or with a label as ImageMagick writes one); a draw that is missing, commented out, inside a string, without its
+		 * cm, outside the page, shrunk to a dot or painted over, an image the page does not name, and unbalanced q do not.
+		 */
+		public function testThePageContentMustDrawAnImage(): void
+		{
+			$names = array('/Im0' => array(298, 421));
+			$a4 = array(0.0, 0.0, 595.0, 842.0);
+			$draws = function (string $content) use ($names, $a4): bool {
+				return bilagPdfContentDrawsImage($content, $names, $a4);
+			};
+			$this->assertTrue($draws("q\n298 0 0 421 0 0 cm\n/Im0 Do\nQ\n\n"));
+			$this->assertTrue($draws("q\nBT\n/F0 12 Tf\n0 434 Td\n(Scan 1) Tj\nET\n298.083 0 0 422.117 0 0 cm\n/Im0 Do\nQ\n"), 'with a label, as ImageMagick writes it');
+			$this->assertTrue($draws("q 71.52 0 0 101.04 0 0 cm /Im0 Do Q"), 'a 300 dpi scan');
+			$this->assertFalse($draws("q\nBT\n/F0 12 Tf\n0 434 Td\n(Scan 1) Tj\nET\n298 0 0 421 0 0 cm\n%Im0 Do\nQ\n"), 'commented out');
+			$this->assertFalse($draws("q\nBT\n/F0 12 Tf\n0 434 Td\n(Scan 1) Tj\nET\n298 0 0 421 0 0 cm\n       \nQ\n"), 'missing');
+			$this->assertFalse($draws("q BT /F0 12 Tf (q 298 0 0 421 0 0 cm /Im0 Do Q) Tj ET Q"), 'only inside a string');
+			$this->assertFalse($draws("/Im0 Do"), 'without cm');
+			$this->assertFalse($draws("q 298 0 0 421 400 0 cm /Im0 Do Q"), 'outside the page');
+			$this->assertFalse($draws("q 0.5 0 0 0.5 0 0 cm /Im0 Do Q"), 'shrunk to a dot');
+			$this->assertFalse($draws("q 298 0 0 421 0 0 cm /Im0 Do Q 1 g 0 0 595 842 re f"), 'painted over');
+			$this->assertFalse($draws("q 298 0 0 421 0 0 cm /Im1 Do Q"), 'an image the page does not name');
+			$this->assertFalse($draws("q 298 0 0 421 0 0 cm /Im0 Do"), 'unbalanced q');
+			$this->assertFalse($draws("q 298 0.5 0 421 0 0 cm /Im0 Do Q"), 'skewed');
 		}
 
 		/**
