@@ -16,6 +16,7 @@
 // History:
 // 20261223 CL/MMR SST-1227 Created.
 //                 Codex round 1: the delivery date (quick invoicing on and off, an empty one) and the customer's delivery addresses.
+//                 A phone number with an apostrophe, as the live twin escapes the stored values itself.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -37,7 +38,7 @@ final class OriginalQuoteHeaderSaveTest extends CharacterizationTestCase
         'cvrnr' => '12345678',
         'ean' => '5790000000001',
         'institution' => 'Afd. 4',
-        'phone' => '33334444',
+        'phone' => "3333'4444",
         'lev_navn' => "Lager \"Syd\" O'Brien",
         'lev_addr1' => 'Levvej 3',
         'lev_addr2' => 'Port 2',
