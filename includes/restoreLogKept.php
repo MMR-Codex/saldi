@@ -1,5 +1,5 @@
 <?php
-// ---- includes/restoreLogKept.php --- ver 5.1.1 --- 2026.12.20 ---
+// ---- includes/restoreLogKept.php --- ver 5.1.1 --- 2026.12.22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -29,6 +29,8 @@
 //                 The id sequence is set past the rows put in also when an insert fails half way, so the next entry of the activity log gets a free id.
 //                 A file imported more than 30 days ago is removed at the next import, and the folder gets a .htaccess that refuses web access (as temp/backup).
 //                 MySQL's latin1 is read as Windows-1252 (the euro sign and quotation marks), and a file with text the connection's encoding cannot hold is not imported and stays (restore_log_rows_fit()) (Codex).
+// 20261222 CL/SZ SST-1113 Review of PR #1506: the rows go in with db_escape_string(..., false), as their text is in the connection's encoding already.
+//                One login imports a ledger's kept files at a time (temp/restore_log/<db>/.import.lock), so two logins never put the same row in twice.
 
 if (!defined('RESTORE_LOG_IMPORTED_TTL')) define('RESTORE_LOG_IMPORTED_TTL', 30 * 86400); // an imported file is kept 30 days, then removed
 
@@ -204,7 +206,8 @@ if (!function_exists('restore_log_insert_rows')) {
 			foreach ($row as $col => $value) {
 				if (!isset($cols[$col]) || ($col === 'id' && !$withId)) continue;
 				$names[] = $col;
-				$values[] = ($value === null) ? 'NULL' : "'" . db_escape_string((string) $value) . "'";
+				// the text is in the connection's encoding already: converting it again would change text that is also valid UTF-8 (review of PR #1506)
+				$values[] = ($value === null) ? 'NULL' : "'" . db_escape_string((string) $value, false) . "'";
 			}
 			db_modify("insert into audit_log (" . implode(', ', $names) . ") values (" . implode(', ', $values) . ")", __FILE__ . " linje " . __LINE__);
 			return 1;
@@ -253,9 +256,9 @@ if (!function_exists('restore_log_insert_rows')) {
 		foreach ($newId as $item) {
 			$row = $item['row'];
 			$time = ifset($row, 'tidspunkt', null);
-			$where = "handling = '" . db_escape_string((string) $row['handling']) . "'";
+			$where = "handling = '" . db_escape_string((string) $row['handling'], false) . "'";
 			if (array_key_exists('tidspunkt', $row) && isset($cols['tidspunkt'])) {
-				$where .= ($time === null) ? " and tidspunkt is null" : " and tidspunkt = '" . db_escape_string((string) $time) . "'";
+				$where .= ($time === null) ? " and tidspunkt is null" : " and tidspunkt = '" . db_escape_string((string) $time, false) . "'";
 			}
 			$want = $content($row, $item['keys'], false);
 			$found = false;
@@ -274,11 +277,11 @@ if (!function_exists('restore_log_insert_rows')) {
 		// The sequence is set past the rows put in also when an insert fails half way: an explicit id does not move it.
 		$n = 0;
 		try {
-			foreach ($keepId as $row) $n += $insert($row, true);
-			if ($put) {
-				$sequencePastMax();
-				foreach ($put as $row) $n += $insert($row, false);
-			}
+				foreach ($keepId as $row) $n += $insert($row, true);
+				if ($put) {
+					$sequencePastMax();
+					foreach ($put as $row) $n += $insert($row, false);
+				}
 		} finally {
 			$sequencePastMax();
 		}
@@ -311,8 +314,17 @@ if (!function_exists('restore_log_import_kept')) {
 		if (!$files) return 0;
 		// the table is looked up as restore_log_putback() does (tbl_exists() warns on PostgreSQL when it is missing)
 		if (!db_fetch_array(db_select("select 1 as found from information_schema.tables where table_name = 'audit_log' " . saldi_schema_filter(), __FILE__ . " linje " . __LINE__))) return 0;
+		// One login imports a ledger's files at a time: the check for a row put in before reads across files, so two logins
+		// importing two files with the same row could both put it in (review of PR #1506). Another login skips the import.
+		// Without a lock file (a folder the login cannot write to) the files are imported as before, each under its own lock.
+		$lock = fopen($dir . '/.import.lock', 'c');
+		if ($lock && !flock($lock, LOCK_EX | LOCK_NB)) {
+			fclose($lock);
+			return 0;
+		}
 		sort($files);
 		$n = 0;
+		try {
 		foreach ($files as $file) {
 			if (is_link($file) || !is_file($file) || !is_readable($file)) continue;
 			$fh = fopen($file, 'r');
@@ -364,6 +376,12 @@ if (!function_exists('restore_log_import_kept')) {
 			}
 			flock($fh, LOCK_UN);
 			fclose($fh);
+		}
+		} finally {
+			if ($lock) {
+				flock($lock, LOCK_UN);
+				fclose($lock);
+			}
 		}
 		return $n;
 	}
