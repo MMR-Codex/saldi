@@ -1,7 +1,7 @@
 <?php
 @session_start();	# Skal angives oeverst i filen??!!
 $s_id=session_id();
-// ------ sager/leftmenu.php-------ver 5.1.1 ------2026-12-21------18:06---------
+// ------ sager/leftmenu.php-------ver 5.1.1 ------2026-12-23------23:30---------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -44,6 +44,7 @@ $s_id=session_id();
 // 20261124 CDX/NTR Name the approver permission shared by the payroll and overtime menu links.
 // 20261124 CDX/NTR Use documented integer permission constants directly.
 // 20261221 CL/MMR SST-1043 The copy-quote list's status filters keep the quote's customer account (konto_id), so «Tilbage til sag» and «Originalt tilbud» keep it.
+// 20261223 CL/MMR SST-1043 The copy-quote list's status filters URL-encode sort and nysort.
 
 /**
  * Set by the entry page that includes this menu, read from the query string with if_isset() / ifset() (sager/sager.php does it before the include).
@@ -109,11 +110,12 @@ print "<div class=\"leftmenu\">";
 		} elseif ($funktion=='kopi_ordre') {
 			// SST-1043: the status filters keep the quote context (case, quote and the quote's customer account), so the breadcrumb links keep the account.
 			$kopi_menu_kontekst="returside=ordre&amp;sag_id=".(int)$sag_id."&amp;ordre_id=".(int)$ordre_id."&amp;konto_id=".(int)$konto_id;
-			if ($vis!='beregning') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=beregning&amp;$kopi_menu_kontekst\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2982|Beregning', $sprog_id))."</a></li>"; #Vis beregning
-			if ($vis!='tilbud') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=tilbud&amp;$kopi_menu_kontekst\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2770|Tilbud', $sprog_id))."</a></li>"; #Vis tilbud
-			if ($vis!='aktiv') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=aktiv&amp;$kopi_menu_kontekst\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2977|Aktive', $sprog_id))."</a></li>"; #Vis aktive
-			if ($vis!='afsluttede') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=afsluttede&amp;$kopi_menu_kontekst\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2978|Afsluttede', $sprog_id))."</a></li>"; #Vis afsluttede
-			if ($vis!=NULL && $vis!='alle') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;sort=$sort&amp;nysort=$nysort&amp;vis=alle&amp;$kopi_menu_kontekst\">".findtekst('636|Vis alle', $sprog_id)."</a></li>";
+			$kopi_menu_sort="sort=".urlencode((string)$sort)."&amp;nysort=".urlencode((string)$nysort);
+			if ($vis!='beregning') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;$kopi_menu_sort&amp;vis=beregning&amp;$kopi_menu_kontekst\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2982|Beregning', $sprog_id))."</a></li>"; #Vis beregning
+			if ($vis!='tilbud') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;$kopi_menu_sort&amp;vis=tilbud&amp;$kopi_menu_kontekst\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2770|Tilbud', $sprog_id))."</a></li>"; #Vis tilbud
+			if ($vis!='aktiv') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;$kopi_menu_sort&amp;vis=aktiv&amp;$kopi_menu_kontekst\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2977|Aktive', $sprog_id))."</a></li>"; #Vis aktive
+			if ($vis!='afsluttede') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;$kopi_menu_sort&amp;vis=afsluttede&amp;$kopi_menu_kontekst\">".findtekst('1133|Vis', $sprog_id)." ".lcfirst(findtekst('2978|Afsluttede', $sprog_id))."</a></li>"; #Vis afsluttede
+			if ($vis!=NULL && $vis!='alle') print "<li><a href=\"sager.php?funktion=kopi_ordre&amp;$kopi_menu_sort&amp;vis=alle&amp;$kopi_menu_kontekst\">".findtekst('636|Vis alle', $sprog_id)."</a></li>";
 		} elseif ($funktion=='sag_kontakt') {
 			if(isset($_POST['konto_id'])) $konto_id = $_POST['konto_id'];
 			print "<li><a href=\"sager.php?funktion=ret_sag&amp;sag_id=$sag_id&amp;konto_id=$konto_id\">".findtekst('2956|Retur', $sprog_id)." ".findtekst('904|til', $sprog_id)." ".lcfirst(findtekst('2960|Sagsinfo', $sprog_id))."</a></li>"; #Retur til sagsinfo
