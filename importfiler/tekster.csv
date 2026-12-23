@@ -7745,3 +7745,7 @@
 9503	Filtypen er ikke tilladt: %s. Tilladte filtyper: %s.	File type not allowed: %s. Allowed file types: %s.	Filtypen er ikke tillatt: %s. Tillatte filtyper: %s.
 9510	Du er logget ud.	You are logged out.	Du er logget ut.
 9511	Åbn Mit salg igen	Open My sales again	Åpne Mitt salg igjen
+9540	Kostværdi	Cost value	Kostverdi
+9541	Salgsværdi	Sales value	Salgsverdi
+9542	Kostpris pr. stk.	Cost price per unit	Kostpris per stk.
+9543	Salgspris pr. stk.	Sales price per unit	Salgspris per stk.
