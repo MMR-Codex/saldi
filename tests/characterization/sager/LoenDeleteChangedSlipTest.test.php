@@ -12,6 +12,8 @@ use PHPUnit\Framework\TestCase;
 //                 in ret_loen() is checked in the source, because the page cannot be run without a database (as in SST-961's test).
 // 20261223 CL/MMR SST-981 (Codex) The fingerprint is taken before the page reads the slip; the page's own sum/master_id writes and
 //                 lines removed since then do not stop Slet, a Gem that lands while the page is drawn does.
+// 20261223 CL/MMR SST-981 (Codex round 2) The page writes its sum only over the sum it read; Slet without a slip id is refused.
+//                 ifset() comes from includes/std_func.php, not a stub.
 #[RunTestsInSeparateProcesses]
 final class LoenDeleteChangedSlipTest extends TestCase
 {
@@ -69,9 +71,7 @@ final class LoenDeleteChangedSlipTest extends TestCase
                 return $r;
             }
         ');
-        if (!function_exists('ifset')) {
-            eval('function ifset($a, $k, $d = null) { return is_array($a) && isset($a[$k]) ? $a[$k] : $d; }');
-        }
+        require_once(__DIR__ . '/../../../includes/std_func.php');
         foreach (['loenSletTilstand', 'loenSletFelter', 'loenSletTilstandTekst', 'loenMaaSlettes'] as $name) {
             self::lift($name);
         }
@@ -270,5 +270,34 @@ final class LoenDeleteChangedSlipTest extends TestCase
         self::assertStringContainsString('name=\"slet_tilstand\"', $between);
         // $sletTilstand is set once, before the page reads the slip
         self::assertSame(1, substr_count($src, '$sletTilstand ='));
+    }
+
+    public function testThePageWritesItsSumOnlyOverTheSumItRead(): void
+    {
+        $src = self::source();
+        $write = strpos($src, 'db_modify("update loen set sum=\'$sum\' where id=\'$id\' and $sumGemt"');
+        self::assertNotFalse($write, 'the page writes its sum without checking the stored sum');
+        self::assertSame(1, substr_count($src, "db_modify(\"update loen set sum='\$sum' where id='\$id'"), 'another unconditional sum write');
+        $read = strpos($src, '$sumLaest     = $r[\'sum\'];');
+        self::assertNotFalse($read);
+        self::assertLessThan($write, $read);
+        $cond = substr($src, $read, $write - $read);
+        self::assertStringContainsString('"sum is null"', $cond);
+        self::assertStringContainsString('db_escape_string((string)$sumLaest)', $cond);
+    }
+
+    public function testSletWithoutASlipIdIsRefused(): void
+    {
+        self::boot();
+        $gemt = loenSletTilstand(0, true);
+        self::assertFalse($gemt['slip']);
+        self::assertFalse(loenMaaSlettes($gemt, str_repeat('a', 64) . ':'));
+        $src = self::source();
+        $branch = strpos($src, "} elseif (\$slet=ifset(\$_POST, 'slet')) {");
+        self::assertNotFalse($branch, 'Slet does not read its key with ifset()');
+        $check = strpos($src, 'loenMaaSlettes(', $branch);
+        self::assertStringContainsString("\$id = (int)ifset(\$_POST, 'id', 0);", substr($src, $branch, $check - $branch));
+        // no success message without the check
+        self::assertStringNotContainsString('if ($id', substr($src, $branch, $check - $branch));
     }
 }

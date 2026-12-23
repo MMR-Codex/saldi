@@ -60,6 +60,8 @@
 // 20261223 CL/MMR SST-981 (Codex) The fingerprint is taken before the page reads the slip, so a Gem that lands while the page is drawn cannot slip into it.
 //                 The page's own sum (except on aconto/regulering, where the user types it) and master_id are left out of it.
 //                 Lines removed since then (the page tidies empty lines) do not stop Slet.
+// 20261223 CL/MMR SST-981 (Codex) The page writes its sum only when the stored sum is still the one it read, so an old window cannot write over a newer Gem.
+//                 Slet reads its keys with ifset(), and a Slet without a slip id is refused instead of reporting a delete.
 
 function ret_loen() {
 	global $brugernavn;
@@ -659,20 +661,19 @@ function ret_loen() {
 			print "<BODY onLoad=\"javascript:alert('".findtekst('3016|Sedlen er godkendt', $sprog_id)."!')\">";
 			print "<meta http-equiv=\"refresh\" content=\"0;URL=loen.php?funktion=loenliste\">";
 		}
-	} elseif ($slet=if_isset($_POST['slet'])) {
-		if ($id=(int)if_isset($_POST['id'],0)) {
-			// 20261223 SST-981: the slip as it is stored now, locked until commit; filled in, transferred or deleted since the form was opened means no delete.
-			$sletGemt = loenSletTilstand($id, true);
-			if (!loenMaaSlettes($sletGemt, ifset($_POST, 'slet_tilstand', ''))) {
-				transaktion('commit');
-				$sletTilbage = $sletGemt['slip'] ? "loen.php?id=$id&funktion=ret_loen" : "loen.php?funktion=loenliste";
-				print "<script type='text/javascript'>alert(" . jsString(array(findtekst('wage.slip.delete_changed_since_opened|Sedlen er ændret af en anden eller i et andet vindue, efter du åbnede den, og er ikke slettet. Sedlen vises nu, som den er gemt.', $sprog_id))) . ");</script>";
-				print "<meta http-equiv=\"refresh\" content=\"0;URL=$sletTilbage\">";
-				exit;
-			}
-			db_modify("delete from loen where id='$id'",__FILE__ . " linje " . __LINE__);
-			db_modify("delete from loen_enheder where loen_id='$id'",__FILE__ . " linje " . __LINE__);
+	} elseif ($slet=ifset($_POST, 'slet')) {
+		$id = (int)ifset($_POST, 'id', 0);
+		// 20261223 SST-981: the slip as it is stored now, locked until commit; filled in, transferred or deleted since the form was opened (or no slip id) means no delete.
+		$sletGemt = loenSletTilstand($id, true);
+		if (!loenMaaSlettes($sletGemt, ifset($_POST, 'slet_tilstand', ''))) {
+			transaktion('commit');
+			$sletTilbage = $sletGemt['slip'] ? "loen.php?id=$id&funktion=ret_loen" : "loen.php?funktion=loenliste";
+			print "<script type='text/javascript'>alert(" . jsString(array(findtekst('wage.slip.delete_changed_since_opened|Sedlen er ændret af en anden eller i et andet vindue, efter du åbnede den, og er ikke slettet. Sedlen vises nu, som den er gemt.', $sprog_id))) . ");</script>";
+			print "<meta http-equiv=\"refresh\" content=\"0;URL=$sletTilbage\">";
+			exit;
 		}
+		db_modify("delete from loen where id='$id'",__FILE__ . " linje " . __LINE__);
+		db_modify("delete from loen_enheder where loen_id='$id'",__FILE__ . " linje " . __LINE__);
 		transaktion('commit');
 		print "<BODY onLoad=\"javascript:alert('".findtekst('3017|Sedlen er slettet', $sprog_id)."!')\">";
 		print "<meta http-equiv=\"refresh\" content=\"0;URL=loen.php?funktion=loenliste\">";
@@ -681,6 +682,7 @@ function ret_loen() {
 	transaktion('commit');
 	$id       = (int)$id;
 	$sletTilstand = $id ? loenSletTilstand($id) : null; # 20261223 SST-981 the slip as the page is about to show it; Slet deletes only this
+	$sumLaest = null; # 20261223 SST-981 the stored sum as read below; the page writes its sum only over this
 	$ansat_id = array();
 	$loen_km  = array();
 	if ($r=db_fetch_array(db_select("select * from loen where id = '$id'",__FILE__ . " linje " . __LINE__))) {
@@ -703,6 +705,7 @@ function ret_loen() {
 		$listevalg    = $r['kategori'];
 		$loen         =$r['loen'];
 		$sum          =$r['sum'];
+		$sumLaest     = $r['sum'];
 		$master_id    =$r['master_id'];
 #cho "S $sum<br>";
 		$loen_art     = $r['art'];
@@ -1572,7 +1575,11 @@ function ret_loen() {
 					//print "<input type=\"hidden\" name=\"sum\" value=\"$sum\">";
 				}
 				#cho "update loen set sum='$sum' where id='$id'<br>";
-				if ((!$afsluttet || $afslut) && !$datoMangler) db_modify("update loen set sum='$sum' where id='$id'",__FILE__ . " linje " . __LINE__); #20130604 # 20261104 SST-943 not when the save was stopped
+				if ((!$afsluttet || $afslut) && !$datoMangler) { #20130604 # 20261104 SST-943 not when the save was stopped
+					// 20261223 SST-981: only while the stored sum is still the one this page read, so a Gem saved meanwhile is not written over
+					$sumGemt = $sumLaest === null ? "sum is null" : "sum='" . db_escape_string((string)$sumLaest) . "'";
+					db_modify("update loen set sum='$sum' where id='$id' and $sumGemt",__FILE__ . " linje " . __LINE__);
+				}
 
 #				print "<tbody class=\"akkordTableBody\">
 #					<tr>
