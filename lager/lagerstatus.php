@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// -----------------lager/lagerstatus.php--- ver 5.1.1 --- 2026-11-13 ----
+// -----------------lager/lagerstatus.php--- ver 5.1.1 --- 2026-12-23 ----
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -79,6 +79,7 @@
 // MB-31 - one <input> per grid search column (see $lsSFields further down); every such box uses this
 // same markup.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261223 CL/MMR SST-799 The Kostpris/Salgspris columns are headed Kostværdi/Salgsværdi (they show price times stock, so 0 in stock gives 0,00), and each amount shows the item card's unit price on mouse-over. Figures, totals and CSV are unchanged.
 function lsSearchInput($name, $value) {
 	return "<input class='inputbox' type='text' name='lss_$name' value='" . htmlspecialchars((string)$value, ENT_QUOTES) . "' style='width:95%;box-sizing:border-box;'>";
 }
@@ -564,8 +565,8 @@ if ($lsGridMode) {
 	<th class='text-right'><span title='".findtekst('1658|Antal enheder solgt før den', $sprog_id)." $dato'>".findtekst('2745|Afgang', $sprog_id)."</span></th>
 	<th class='text-right'><span title='".findtekst('1659|Lagerbeholdning pr', $sprog_id).". $dato'>".findtekst('916|Antal', $sprog_id)."</span></th>
 	<th class='text-right'><span title='".findtekst('1660|Købsværdi af lagerbeholdning (Reel købspris)', $sprog_id)."'>".findtekst('978|Købspris', $sprog_id)."</span></th>
-	<th class='text-right'><span title='".findtekst('1661|Kostpris af lagerbeholdning (fra varekort)', $sprog_id)."'>".findtekst('950|Kostpris', $sprog_id)."</span></th>
-	<th class='text-right'><span title='".findtekst('1662|Salgsværdi af lagerbeholdning (fra varekort)', $sprog_id)."'>".findtekst('949|Salgspris', $sprog_id)."</span></th></tr>";
+	<th class='text-right'><span title='".findtekst('1661|Kostpris af lagerbeholdning (fra varekort)', $sprog_id)."'>".findtekst('9540|Kostværdi', $sprog_id)."</span></th>
+	<th class='text-right'><span title='".findtekst('1662|Salgsværdi af lagerbeholdning (fra varekort)', $sprog_id)."'>".findtekst('9541|Salgsværdi', $sprog_id)."</span></th></tr>";
 	print "<tr class='ls-search-row'><th>$lsSearchVarenr</th><th>$lsSearchEnhed</th><th>$lsSearchVarenavn</th>
 	<th>$lsSearchTilgang</th><th>$lsSearchAfgang</th><th>$lsSearchAntal</th><th>$lsSearchKobspris</th><th>$lsSearchKostpris</th><th>$lsSearchSalgspris</th></tr>";
 	print "</thead><tbody>";
@@ -576,8 +577,8 @@ if ($lsGridMode) {
 	<td align=right width=5%><span title='".findtekst('1658|Antal enheder solgt før den', $sprog_id)." $dato'>".findtekst('2745|Afgang', $sprog_id)."</span></td>
 	<td align=right width=5%><span title='".findtekst('1659|Lagerbeholdning pr', $sprog_id).". $dato'>".findtekst('916|Antal', $sprog_id)."</span></td>
 	<td align=right width=8%><span title='".findtekst('1660|Købsværdi af lagerbeholdning (Reel købspris)', $sprog_id)."'>".findtekst('978|Købspris', $sprog_id)."</span></td>
-	<td align=right width=8%><span title='".findtekst('1661|Kostpris af lagerbeholdning (fra varekort)', $sprog_id)."'>".findtekst('950|Kostpris', $sprog_id)."</span></td>
-	<td align=right width=8%><span title='".findtekst('1662|Salgsværdi af lagerbeholdning (fra varekort)', $sprog_id)."'>".findtekst('949|Salgspris', $sprog_id)."</span></td></tr>";
+	<td align=right width=8%><span title='".findtekst('1661|Kostpris af lagerbeholdning (fra varekort)', $sprog_id)."'>".findtekst('9540|Kostværdi', $sprog_id)."</span></td>
+	<td align=right width=8%><span title='".findtekst('1662|Salgsværdi af lagerbeholdning (fra varekort)', $sprog_id)."'>".findtekst('9541|Salgsværdi', $sprog_id)."</span></td></tr>";
 	if ($autoprint) print "</thead><tbody>";
 }
 
@@ -786,9 +787,13 @@ if ($vare_id[$x]==454) #cho "BP $batch_pris[$x]<br>";
 			}
 		} else print "<td align=right>".str_replace(".",",",$batch_t_antal[$x]*1)."<br></td>";
 		
+		// SST-799 - the two value columns are price times stock; the mouse-over gives the item card's unit price,
+		// so an item that is bought and sold again (0 in stock, 0,00 in value) still shows what it costs.
+		$lsKostTitle  = htmlspecialchars(findtekst('9542|Kostpris pr. stk.', $sprog_id).": ".dkdecimal($kostpris[$x]), ENT_QUOTES);
+		$lsSalgsTitle = htmlspecialchars(findtekst('9543|Salgspris pr. stk.', $sprog_id).": ".dkdecimal($salgspris[$x]), ENT_QUOTES);
 		print "<td align=right>".dkdecimal($batch_pris[$x])."<br></td>
-		<td align=right title='stkpris:".dkdecimal($kostpris[$x])."'>".dkdecimal($kostpris[$x]*$batch_t_antal[$x])."<br></td>
-		<td align=right>".dkdecimal($salgspris[$x]*$batch_t_antal[$x])."<br></td></tr>";
+		<td align=right title='$lsKostTitle'>".dkdecimal($kostpris[$x]*$batch_t_antal[$x])."<br></td>
+		<td align=right title='$lsSalgsTitle'>".dkdecimal($salgspris[$x]*$batch_t_antal[$x])."<br></td></tr>";
 		if ($csv) {
 			$linje="$varenr[$x]".";"."$enhed[$x]".";"."$beskrivelse[$x]".";"."$batch_k_antal[$x]".";"."$batch_s_antal[$x]".";".$batch_t_antal[$x].";".dkdecimal($batch_pris[$x]).";".dkdecimal($kostpris[$x]*$batch_t_antal[$x]).";".dkdecimal($salgspris[$x]*$batch_t_antal[$x]);
 #			$linje=mb_convert_encoding($linje, 'ISO-8859-1', 'UTF-8');
