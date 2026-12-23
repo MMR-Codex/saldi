@@ -21,6 +21,7 @@ use PHPUnit\Framework\TestCase;
  * 20261211 CL/MMR Codex round 14: pg_query() without @, so a failing query shows its warning as well as the exception.
  * 20261223 CL/MMR Review (PR #1275): PostgreSQL gives up on a held lock ('busy'); 'failed' when CREATE INDEX left no index;
  *                 the betweenUpdates.php check accepts CRLF line endings.
+ * 20261223 CL/MMR Codex round 19: a CREATE INDEX that throws (mysqli) gives 'failed' and releases the lock.
  */
 #[RunTestsInSeparateProcesses]
 final class CostPriceHistoryIndexTest extends TestCase
@@ -204,6 +205,10 @@ final class CostPriceHistoryIndexTest extends TestCase
 			}
 			function db_modify($q, $where = "", $global = false) {
 				$GLOBALS["__cphi_log"][] = $q;
+				if (!empty($GLOBALS["__cphi_throw_create"])) {
+					// As mysqli does with its default error reporting, e.g. on a metadata lock wait timeout.
+					throw new \RuntimeException("Lock wait timeout exceeded; try restarting transaction");
+				}
 				$GLOBALS["__cphi_index"] = empty($GLOBALS["__cphi_fail_create"]);
 				return "0\t";
 			}
@@ -247,5 +252,24 @@ final class CostPriceHistoryIndexTest extends TestCase
 		$GLOBALS['__cphi_log'] = [];
 		self::assertSame('failed', addCostPriceHistoryIndex('mysqli'));
 		self::assertStringContainsString('RELEASE_LOCK(', end($GLOBALS['__cphi_log']));
+
+		// mysqli throws on a failed CREATE INDEX: logged, not passed on to the login, the lock is released.
+		$GLOBALS['__cphi_fail_create'] = false;
+		$GLOBALS['__cphi_throw_create'] = true;
+		$GLOBALS['__cphi_log'] = [];
+		$logFile = tempnam(sys_get_temp_dir(), 'cphi');
+		$previousLog = ini_set('error_log', $logFile);
+		try {
+			self::assertSame('failed', addCostPriceHistoryIndex('mysqli'));
+		} finally {
+			ini_set('error_log', (string) $previousLog);
+		}
+		self::assertStringContainsString('Lock wait timeout exceeded', (string) file_get_contents($logFile), 'the failure is logged');
+		unlink($logFile);
+		self::assertStringContainsString('information_schema.statistics', $GLOBALS['__cphi_log'][4], 'looked up again after the failure');
+		self::assertStringContainsString('RELEASE_LOCK(', end($GLOBALS['__cphi_log']));
+
+		$GLOBALS['__cphi_throw_create'] = false;
+		self::assertSame('added', addCostPriceHistoryIndex('mysqli'), 'the next login makes it');
 	}
 }

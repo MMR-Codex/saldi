@@ -24,6 +24,7 @@
 // ----------------------------------------------------------------------
 // 20261211 CL/MMR SST-1088 Review (PR #1275): kostpriser_vare_id_transdate_idx added once, called from betweenUpdates.php.
 // 20261223 CL/MMR SST-1088 Review (PR #1275): PostgreSQL waits at most 30 s for the lock, as MySQL does ('busy'), and 'added' only when the index is there afterwards ('failed' otherwise).
+// 20261223 CL/MMR SST-1088 Codex round 19: a CREATE INDEX that throws (mysqli) is logged and gives 'failed', so the login goes on.
 
 require_once __DIR__ . '/databaseDialect.php';
 
@@ -41,7 +42,7 @@ if (!function_exists('addCostPriceHistoryIndex')) {
 	 * @param string $dbType $db_type from includes/connect.php ('postgresql', 'mysql' or 'mysqli').
 	 * @param int $waitSeconds How long to wait for the lock (tests use less).
 	 * @return string 'present', 'added', 'busy' (the lock was not granted in time) or 'failed' (CREATE INDEX ran, but
-	 *                the index is not there; db_modify() logged the error). After 'busy' or 'failed' the next login tries again.
+	 *                the index is not there; the error is logged). After 'busy' or 'failed' the next login tries again.
 	 */
 	function addCostPriceHistoryIndex($dbType, $waitSeconds = 30) {
 		$dbType = (string) $dbType;
@@ -84,8 +85,14 @@ if (!function_exists('addCostPriceHistoryIndex')) {
 				return 'present';
 			}
 			// MySQL has no CREATE INDEX IF NOT EXISTS; the lock and the lookup above stand in for it.
-			// db_modify() logs a failed write from an includes/opdat* file and returns normally, so the index is looked up again.
-			db_modify("CREATE INDEX $index ON kostpriser (vare_id, transdate)", __FILE__ . " linje " . __LINE__);
+			// db_modify() logs a failed write from an includes/opdat* file and returns normally on PostgreSQL, but mysqli
+			// throws (e.g. "Lock wait timeout exceeded" while a transaction reads kostpriser). Either way the login goes on
+			// and the index is looked up again; the next login tries again when it is missing.
+			try {
+				db_modify("CREATE INDEX $index ON kostpriser (vare_id, transdate)", __FILE__ . " linje " . __LINE__);
+			} catch (\Exception $e) {
+				error_log("SALDI opdat: CREATE INDEX $index failed (" . __FILE__ . "): " . get_class($e) . ': ' . $e->getMessage());
+			}
 			return $present() ? 'added' : 'failed';
 		} finally {
 			db_select($unlock, __FILE__ . " linje " . __LINE__);
