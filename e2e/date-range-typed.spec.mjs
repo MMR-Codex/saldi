@@ -160,14 +160,14 @@ test('an emptied field followed by calendar clicks searches the clicked dates', 
     expect(await page.evaluate(() => window.searched)).toEqual(['10-03-2026 : 12-03-2026']);
 });
 
-const today = () => {
-    const now = new Date();
-    return [now.getDate(), now.getMonth() + 1].map(n => String(n).padStart(2, '0')).join('-') + '-' + now.getFullYear();
-};
+// The browser's clock is fixed to 22-12-2026, so «today» is the same day for the page and the test, also around midnight.
+const TODAY = '22-12-2026';
+const fixToday = (page) => page.clock.setFixedTime(new Date(2026, 11, 22, 10, 0, 0));
 
 for (const shape of ['ddmmyyyy', 'dd-mm-yyyy', 'ddmmyyyy:ddmmyyyy']) {
     test(`today's date typed as ${shape} + Søg searches today instead of removing the filter`, async ({ page }) => {
-        const [dd, mm, yyyy] = today().split('-');
+        await fixToday(page);
+        const [dd, mm, yyyy] = TODAY.split('-');
         const typed = { 'ddmmyyyy': dd + mm + yyyy, 'dd-mm-yyyy': `${dd}-${mm}-${yyyy}`, 'ddmmyyyy:ddmmyyyy': `${dd}${mm}${yyyy}:${dd}${mm}${yyyy}` }[shape];
         const field = await openPicker(page);
         await field.click();
@@ -180,6 +180,7 @@ for (const shape of ['ddmmyyyy', 'dd-mm-yyyy', 'ddmmyyyy:ddmmyyyy']) {
 }
 
 test('the «I dag» range and the «Clear» range still work as before, also after typing', async ({ page }) => {
+    await fixToday(page);
     const field = await openPicker(page);
     // a click in the range list searches at once, without «Søg»
     await field.click();
@@ -188,10 +189,10 @@ test('the «I dag» range and the «Clear» range still work as before, also aft
     await page.locator('.daterangepicker .ranges li', { hasText: 'I dag' }).click();
     await field.click();
     await page.locator('.daterangepicker .ranges li', { hasText: 'Clear' }).click();
-    expect(await page.evaluate(() => window.searched)).toEqual([today(), '']);
+    expect(await page.evaluate(() => window.searched)).toEqual([TODAY, '']);
 });
 
-// The server leaves out a date it cannot read (1=1) and finds nothing for a range that ends before it starts; «Søg» now does what Enter does.
+// Text the picker cannot hold goes to the server as typed, as Enter sends it, so «Søg» and Enter search the same; it was the last part that parsed.
 for (const typed of ['0000-01-01', '29022025', '0101202', '01012026:1711', '17112026:01012026', 'abc']) {
     test(`text the picker cannot hold, "${typed}", + Søg is submitted as typed, as Enter does`, async ({ page }) => {
         const field = await openPicker(page);
