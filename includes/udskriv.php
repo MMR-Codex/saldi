@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/udskriv.php --- ver 5.1.1 --- 2026-11-13---
+// --- includes/udskriv.php --- ver 5.1.1 --- 2026-12-01---
 // LICENS
 //
 // This program is free software. You can redistribute it and / or
@@ -53,10 +53,17 @@
 // 20261023 CL/LH MB-58: Tilbage after printing from an order returns to that order again, not the order list.
 //                The route now follows where the print started (bulk/list/order) instead of the area file,
 //                which only records the list tab the last order was opened from.
+// 20261103 CL/ASR $permission_key declared for the roles and permissions system, as every page does now; nothing else changed here.
+// 20261104 CL/ASR A PDF print that cannot be made shows the error box (includes/errorReport.php) with a report to Saldi instead of "Kontakt support"; Tilbage stays below it.
 // 20261105 CL/MMR SD-807 The PDF error texts and the print choice screen (Luk, Udskriftsvalg) are shown in the user's language.
 //                 The print-batch error is escaped in the page charset.
 // 20261112 CL/MMR SST-1015 Removed the DIAG error_log line written on every print.
 // 20261113 CDX/NTR Keep error reporting and translate the PDF fallback in the page charset.
+// 20261120 CDX/NTR Prepare non-A4 backgrounds as real PDFs and rebuild invalid cached copies.
+// 20261120 CDX/NTR Extract background preparation into a directly testable helper.
+// 20261127 CDX/NTR Return single POS delivery-note PDFs to the same checkout sale in both menu layouts.
+// 20261130 CL/MMR SST-1052 historik(): the document is uploaded and checked with ncftpRun() (no shell); files are moved in PHP and ps2pdf gets a quoted file name.
+// 20261201 CDX/NTR Use the checkout's explicit return URL for delivery notes.
 
 @session_start();
 $s_id=session_id();
@@ -68,6 +75,7 @@ header('Pragma: no-cache');
 $css="../css/standard.css";		
 		
 include("../includes/connect.php");
+$permission_key = 'any';
 include("../includes/online.php");
 include("../includes/std_func.php");
 
@@ -92,6 +100,7 @@ $ordreliste    = if_isset($_GET, NULL, 'ordreliste');
 $ordre_antal   = if_isset($_GET, NULL, 'ordre_antal');
 $returside    = if_isset($_GET, NULL, 'returside');
 // 20260812 MJ Begraens til same-origin stier — afviser protokoller (javascript:, http://) og cross-origin URL'er
+// 20260916 Sawaneh Declared $permission_key (roles & permissions, phase 3)
 // 20261008 CDX/PHR Explain unavailable print files without incorrectly blaming PS2PDF.
 $returside = (function($s) {
     $s = trim((string)$s);
@@ -210,7 +219,7 @@ if ($valg) {
 			);
 		} catch (RuntimeException $error) {
 			fwrite($log, 'Print batch failed: ' . $error->getMessage() . "\n");
-			print '<p>' . htmlspecialchars(findtekst('8446|PDF-udskriften kunne ikke oprettes. Kontakt support.', $sprog_id), ENT_QUOTES, $charset) . '</p>';
+			if (!function_exists('saldi_error_box') || saldi_error_box(__FILE__ . ' linje ' . __LINE__, 'Print batch failed: ' . $error->getMessage(), '', false, 'app') === 'nosession') print '<p>' . htmlspecialchars(findtekst('8446|PDF-udskriften kunne ikke oprettes. Kontakt support.', $sprog_id), ENT_QUOTES, $charset) . '</p>';
 			print '<a href="' . htmlspecialchars($returside ?: '../debitor/ordreliste.php', ENT_QUOTES, 'UTF-8') . '">' . findtekst('30|Tilbage', $sprog_id) . '</a>';
 			exit;
 		}
@@ -301,28 +310,8 @@ if (file_exists("../temp/$ps_fil.pdf")) {
 			# error_log("DIAG: pdftk_bin=$pdftk");
 
 			if ($printBatch === null && $pdftk && file_exists($bg_fil) && $udskriv_til != 'PDF-tekst' && $udskriv_til != 'fil') {
-				// Self-heal non-A4 letterheads. A background that isn't A4 makes pdftk
-				if (function_exists('shell_exec')) {
-					$pinf = @shell_exec("pdfinfo " . escapeshellarg($bg_fil) . " 2>/dev/null");
-					if ($pinf && strpos($pinf, '(A4)') === false) {
-						$a4c = preg_replace('/\.pdf$/i', '', $bg_fil) . '.a4.pdf';
-						if (!file_exists($a4c) || filemtime($a4c) < filemtime($bg_fil)) {
-							$pf = $a4c . '.' . getmypid() . '.tmp';
-							$a4c_tmp = $a4c . '.' . getmypid() . '.new';
-							@shell_exec("pdftoppm -png -r 200 -f 1 -l 1 " . escapeshellarg($bg_fil) . " " . escapeshellarg($pf) . " 2>/dev/null");
-							if (file_exists($pf . '-1.png')) {
-								@shell_exec("convert " . escapeshellarg($pf . '-1.png') . " -resize 1654x2339 -background white -gravity center -extent 1654x2339 -units PixelsPerInch -density 200 " . escapeshellarg($a4c_tmp) . " 2>/dev/null");
-								@unlink($pf . '-1.png');
-								if (file_exists($a4c_tmp) && filesize($a4c_tmp) > 0) {
-									@rename($a4c_tmp, $a4c);
-								} else {
-									@unlink($a4c_tmp);
-								}
-							}
-						}
-						if (file_exists($a4c) && filesize($a4c) > 0) $bg_fil = $a4c;
-					}
-				}
+				require_once __DIR__ . '/stdFunc/preparePrintBackground.php';
+				$bg_fil = preparePrintBackground($bg_fil);
 				$out = "../temp/" . $ps_fil . "x.pdf";
 				system("$pdftk ../temp/$ps_fil.pdf background $bg_fil output $out", $rc);
 				error_log("DIAG: pdftk rc=$rc, out_exists=" . (file_exists($out) ? 'YES' : 'NO'));
@@ -385,7 +374,7 @@ if (file_exists("../temp/$ps_fil.pdf")) {
 					$href = "../debitor/rykker.php?rykker_id=" . (int)$id;
 				 } elseif (substr($art,0,1)=='K'){
 					$href="\"../kreditor/ordre.php?tjek=$id&id=$id&returside=" . urlencode($returside) . "\" accesskey=\"L\"";
-				 } elseif (strpos($returside, '../debitor/ordre.php?') === 0) {
+				 } elseif (strpos($returside, '../debitor/ordre.php?') === 0 || strpos($returside, '../debitor/pos_ordre.php?') === 0) {
 					$href = "\"" . htmlspecialchars($returside, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') . "\" accesskey=\"L\"";
 				 } elseif (strpos($returside, "ordreliste.php") !== false && ($bulk || $locat || $requestedReturside)) {
 					// Bulk print, or a print started from the order list: back to the list. Any art (DO, DK, PO)
@@ -552,33 +541,48 @@ global $exec_path;
 	$undermappe="debitor_$konto_id";
 	$ftpfilnavn="doc_".$bilag_id;
 
-	$fp=fopen("../temp/$db/ftpscript.$bruger_id","w");
-	if ($fp) {
-		fwrite ($fp,"mkdir $mappe\ncd $mappe\nmkdir $undermappe\ncd $undermappe\nput $ftpfilnavn\nbye\n");
-	}
-	fclose($fp);
+	require_once(__DIR__ . '/ncftpFunc.php');
+	$ftpDir="../temp/$db";
 	$pdfnavn=$ftpfilnavn.".pdf";
-	$kommando="cd \"../temp/$db\"\nrm \"$ftpfilnavn\"\nmv \"../$filnavn\" \"$ftpfilnavn\"\n$ps2pdf \"$ftpfilnavn\"\n rm \"$ftpfilnavn\"\nmv \"$pdfnavn\" \"$ftpfilnavn\"\n$exec_path/ncftp ftp://".$box2.":".$box3."@".$box1." < ftpscript.$bruger_id > ftplog\nrm $ftpfilnavn\n";#rm ftpscript.$bruger_id";
-	system ($kommando);
-		$fp=fopen("../temp/$db/ftpscript.$bruger_id","w");
-		if ($fp) {
-			fwrite ($fp, "cd $mappe\ncd $undermappe\nget $ftpfilnavn\nbye\n");
+	$putDirCommands = array("mkdir $mappe", "cd $mappe", "mkdir $undermappe", "cd $undermappe");
+	$getDirCommands = array("cd $mappe", "cd $undermappe");
+	$verified = false;
+	// The print file is only touched when ncftp can run. The PDF is uploaded and checked by downloading it again
+	// (ncftpPutVerified()); it is only removed after that, otherwise it stays as <name>.pdf.
+	if (ncftpCanRun($box1, $box2, $box3, array_merge($putDirCommands, array("put $ftpfilnavn", "bye")))) {
+		// A file left by an earlier run must not be taken for this print's PDF.
+		foreach (array($ftpfilnavn, $pdfnavn) as $old) {
+			if (is_file("$ftpDir/$old")) {
+				unlink("$ftpDir/$old");
+			}
 		}
-		fclose($fp);
-		$kommando="cd ../temp/$db\n$exec_path/ncftp ftp://".$box2.":".$box3."@".$box1." < ftpscript.$bruger_id >> ftplog\n";
-		system ($kommando);
-		$langt_filnavn="../temp/$db/".$ftpfilnavn;
-		if (file_exists($langt_filnavn)) {
-			$tmp=explode("/",$filnavn);
-			$filnavn=($tmp[count($tmp)-1]);
-			$filnavn.=".pdf";
-			$filnavn=db_escape_string($filnavn);
-			db_modify("update historik set dokument='$filnavn' where id='$bilag_id'",__FILE__ . " linje " . __LINE__);
-			$alerttekst=findtekst(490,$sprog_id);
-			print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
-		} else {
-			$alerttekst=findtekst(506,$sprog_id);
-			print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
+		if (file_exists("$ftpDir/../$filnavn")) {
+			rename("$ftpDir/../$filnavn", "$ftpDir/$ftpfilnavn");
 		}
+		system("cd ".escapeshellarg($ftpDir)."\n$ps2pdf ".escapeshellarg($ftpfilnavn)."\n");
+		// As before: the original is removed even when ps2pdf made no PDF, so only a PDF can be uploaded.
+		if (file_exists("$ftpDir/$ftpfilnavn")) {
+			unlink("$ftpDir/$ftpfilnavn");
+		}
+		if (is_file("$ftpDir/$pdfnavn")) {
+			$verified = ncftpPutVerified($box1, $box2, $box3, $putDirCommands, $getDirCommands, $ftpDir, $pdfnavn, $ftpfilnavn, "ftplog");
+			if ($verified) {
+				unlink("$ftpDir/$pdfnavn");
+			}
+		}
+	}
+	$langt_filnavn="../temp/$db/".$ftpfilnavn;
+	if ($verified) {
+		$tmp=explode("/",$filnavn);
+		$filnavn=($tmp[count($tmp)-1]);
+		$filnavn.=".pdf";
+		$filnavn=db_escape_string($filnavn);
+		db_modify("update historik set dokument='$filnavn' where id='$bilag_id'",__FILE__ . " linje " . __LINE__);
+		$alerttekst=findtekst(490,$sprog_id);
+		print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
+	} else {
+		$alerttekst=findtekst(506,$sprog_id);
+		print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
+	}
 }
 ?>

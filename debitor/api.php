@@ -5,7 +5,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/api.php --- ver 5.1.1 --- 2026-11-18 ---
+// --- debitor/api.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -41,19 +41,13 @@
 // 20260825 CL/NTR - Added 0184 (Danish CVR) to the Peppol scheme map so an "0184:xxxxxxxx" EAN gets the DK prefix and correct country code instead of falling through unprefixed.
 // &&       Also added "0088" as a swedish prefix.
 // 20260914 Sawaneh    JOB-141: getInvoicesOrder() classifies EasyUBL's reply with
-// 20261008 CDX/PHR Route locator requests to the PostgreSQL service on ssl3.
 //                     easyubl_interpret_response() (includes/stdFunc/easyUblResponse.php) - the
 //                     error branch looked for errorMessage/error, which EasyUBL never sends
 //                     (it returns errNo/message), so real API errors showed as "Uventet svar".
 //                     Every failure now logs one fakture-error file, sets ordrer.digital_status
 //                     to SendFailed so the order shows it and a resend asks first, and reports
 //                     through findtekst(); an HTTP 500 with a document is no longer a success.
-// 20261019 CL/MJ SST-870 sendInvoice() reads the country code off the invoice's own land field
-//                  (countryCodeIso2()), and only falls back to the prefix in the CVR field and
-//                  then DK. A foreign customer without a prefixed CVR was sent as DK whatever
-//                  the address said - 33 of MEDSHOP's invoices in a year, all Swedish or
-//                  Norwegian. lev_land gives the delivery address its own code when it is
-//                  filled. Greenland and the Faroe Islands are still sent as DK.
+// 20260916 SS Declared $permission_key (roles & permissions, phase 3).
 // 20261007 MJ SST-860 sendInvoice() no longer sends an empty accountingCustomerParty
 //                  companyId. A customer registered with an EAN/GLN and no CVR took the
 //                  GLN branch, which leaves $cvrnr_with_prefix empty, and the payload
@@ -62,6 +56,11 @@
 //                  PartyLegalEntity/CompanyID under schemeID 0088 instead of a CVR under
 //                  0184. The key is omitted when no CVR is known; routing on the GLN and
 //                  the GLN exemptions in both missing-CVR guards are unchanged.
+// 20261008 CDX/PHR Route locator requests to the PostgreSQL service on ssl3.
+// 20261019 CL/MJ SST-870 sendInvoice() reads the country code off the invoice's own land field (countryCodeIso2()), and only falls back to the prefix in the CVR field and then DK.
+//                A foreign customer without a prefixed CVR was sent as DK whatever the address said - 33 of MEDSHOP's invoices in a year, all Swedish or Norwegian.
+//                lev_land gives the delivery address its own code when it is filled.
+//                Greenland and the Faroe Islands are still sent as DK.
 // 20261023 CL/MMR SST-884 sendInvoice() falls back to the customer card's CVR when the order has none, like EAN.
 // 20261023 CL/MMR SD-774 sendInvoice() stops before sending when a Danish receiver is reached on a GLN and neither the order nor the debitor card has a CVR, and the popup window says why (easyUblCvrMissing()).
 //                 Receivers reject such invoices (DK-R-017 / E-APS24003); EasyUBL requires the CVR since 2026-10-22.
@@ -86,15 +85,18 @@
 // 20261110 CL/MJ SST-865 getInvoicesOrder() sends the invoice when EasyUBL refuses the company update, instead of stopping with die().
 //                updateCompany() saves EasyUBL's answer to temp/<db>/Update-company-error-*.json when it answers hasEndpointPeppol false.
 // 20261111 CL/MJ SST-865 That file leaves out the contact and bank details (defaultContact, payment), as temp/ is under the web root (CodeRabbit).
+// 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261118 CL/MMR SST-1003 The other error logs of updateCompany() and the NemHandel creation leave out the contact and bank details too.
 // 20261118 CL/MMR SST-1007 updateCompany() counts an answer that is not 2xx as a failure, so updatedCompany is not set on a 401 or 5xx.
 // 20261118 CL/MMR SST-1003 easyUblLogSafe() removes the contact and bank details at any depth and masks them in texts (Codex).
 // 20261118 CL/MMR SST-1003 easyUblLogAnswer() writes no text from EasyUBL's answer: known fields with checkable values, the rest by kind and size or counted (Codex).
-// 20261118 CL/MMR SST-1003 A code is compared with the private numbers (phone, reg. no., account) as a number, so «0042» sent is not kept as 42 (Codex).
+// 20261118 CL/MMR SST-1003 A code is compared as a number with the private values that are numbers (phone, reg. no., account, not digits in an e-mail address), so «0042» sent is not kept as 42 (Codex).
 // 20261118 CL/MMR SST-1038 The success log of the company update is written through easyUblLogAnswer() too, so no contact or bank details from EasyUBL's answer.
-// 20261118 CL/MMR SST-1006 A refused company update is kept in settings easyUBL/updateCompanyRefused and shown on peppol.php (text 8520).
-//                 A new log file is only written when the answer changes, and the notice goes when EasyUBL accepts the update.
-
+// 20261203 CL/MMR SST-1003 The log masking converts a LATIN9 regnskab's texts to UTF-8 first, so they are no longer logged empty with PHP warnings (CodeRabbit, PR #1163).
+//                 The NemHandel refusal log keeps the HTTP status code, like the company update logs (CodeRabbit, PR #1163).
+// 20261223 CL/MMR SST-1006 A refused company update (a 2xx answer with hasEndpointPeppol false) is kept in settings easyUBL/updateCompanyRefused and shown on peppol.php (text einvoice.company_update_refused).
+//                 A new log file is only written when EasyUBL's answer changes or the last file could not be written.
+//                 The notice goes when EasyUBL accepts the update.
     @session_start();
     $s_id=session_id();
     include("../includes/connect.php");
@@ -106,6 +108,7 @@
     $apiKey = $res["var_value"];
     //echo $apiKey . "<br>";
 
+    $permission_key = 'debitor.ordre';
     include("../includes/online.php");
     include("../includes/forfaldsdag.php");
     include_once(__DIR__ . "/../includes/stdFunc/easyUblResponse.php");
@@ -224,7 +227,7 @@
                 // Only the contact and bank fields themselves: the blocks also hold the company name.
                 $field = is_string($key) && easyUblIsPrivateKey($key) && !in_array(strtolower($key), array('defaultcontact', 'payment', 'contact', 'contacts'), true);
                 if ($field && (is_string($item) || is_int($item) || is_float($item)) && trim((string)$item) !== '') {
-                    $values[] = trim((string)$item);
+                    $values[] = easyUblUtf8(trim((string)$item));
                 } else {
                     $walk($item);
                 }
@@ -247,6 +250,18 @@
     }
 
     /**
+     * A text as UTF-8 for the log masking: a LATIN9 regnskab's database texts arrive as ISO-8859-15 bytes, which
+     * the /u patterns in easyUblMaskValue() refuse (preg_replace() returns null). Valid UTF-8 is kept as it is.
+     *
+     * @param string $text
+     * @return string
+     */
+    function easyUblUtf8($text) {
+        $text = (string)$text;
+        return mb_check_encoding($text, 'UTF-8') ? $text : mb_convert_encoding($text, 'UTF-8', 'ISO-8859-15');
+    }
+
+    /**
      * A text or number for a log file with the contact and bank values masked: a value that is one of them
      * becomes «[removed]», and in a text each of them (3 characters or more) is masked where it stands as a
      * word of its own, as is anything that looks like an e-mail address.
@@ -259,18 +274,28 @@
         if (!is_string($value) && !is_int($value) && !is_float($value)) {
             return $value;
         }
+        if (is_string($value)) {
+            $value = easyUblUtf8($value);
+        }
+        $privateValues = array_map('easyUblUtf8', $privateValues);
         if (in_array(trim((string)$value), $privateValues, true)) {
             return '[removed]';
         }
         if (!is_string($value)) {
             return $value;
         }
+        // Should a pattern still fail (preg_replace() returns null), the text is not written at all, never unmasked.
+        $failed = '[text, ' . mb_strlen($value) . ' characters]';
         foreach ($privateValues as $private) {
             if (strlen($private) >= 3) {
                 $value = preg_replace('/(?<![\p{L}\p{N}])' . preg_quote($private, '/') . '(?![\p{L}\p{N}])/u', '[removed]', $value);
+                if ($value === null) {
+                    return $failed;
+                }
             }
         }
-        return preg_replace('/[^\s@"\'<>(),;:]+@[^\s@"\'<>(),;:]+\.[a-z]{2,}/i', '[e-mail removed]', $value);
+        $value = preg_replace('/[^\s@"\'<>(),;:]+@[^\s@"\'<>(),;:]+\.[a-z]{2,}/i', '[e-mail removed]', $value);
+        return $value === null ? $failed : $value;
     }
 
     /**
@@ -417,19 +442,20 @@
             file_put_contents("../temp/$db/Update-company-error-$timestamp.json", json_encode($error, JSON_UNESCAPED_UNICODE)."\n".json_encode(easyUblLogSafe($data, $privateValues), JSON_UNESCAPED_UNICODE));
 
             return ['success' => false, 'message' => 'Error updating company: ' . (is_string($errorMessage) ? $errorMessage : json_encode($errorMessage))];
-        } else if (isset($response["hasEndpointPeppol"]) && (false === $response["hasEndpointPeppol"])) {
+        } else if ($httpCode >= 200 && $httpCode < 300 && isset($response["hasEndpointPeppol"]) && (false === $response["hasEndpointPeppol"])) {
             $errorNumber = curl_errno($ch);
             $errorMessage = curl_error($ch);
             // The update registers the company as a recipient; EasyUBL refuses that when the CVR is a
             // Peppol endpoint elsewhere. Keep its answer, as the other error branches do, but not the
-            // contact and bank details: temp/ is under the web root.
+            // contact and bank details: temp/ is under the web root. Only a 2xx answer counts as a refusal
+            // (SST-1006); another status with the flag goes to the non-2xx branch below.
             $logged = json_encode(['response' => easyUblLogAnswer($response, $privateValues), 'status code' => $httpCode], JSON_UNESCAPED_UNICODE);
-            $sent = json_encode(easyUblLogSafe($data, $privateValues), JSON_UNESCAPED_UNICODE);
-            // SST-1006: the refusal is kept on the regnskab (shown after a send by easyUblRefusalNotice()), and a
-            // new file is only written when EasyUBL's answer differs from the stored one, not on every send.
-            if (easyUblRefusalSave(md5($logged . "\n" . $sent))) {
-                file_put_contents("../temp/$db/Update-company-error-$timestamp.json", $logged . "\n" . $sent);
-            }
+            $logText = $logged . "\n" . json_encode(easyUblLogSafe($data, $privateValues), JSON_UNESCAPED_UNICODE);
+            // SST-1006: the refusal is kept on the regnskab and shown after a send, and the file is only written
+            // when the answer differs from the stored refusal (or the last file could not be written).
+            easyUblRefusalRecord(easyUblRefusalFingerprint($response, $httpCode, $privateValues), function () use ($db, $timestamp, $logText) {
+                return easyUblLogNewFile("../temp/$db/Update-company-error-$timestamp", $logText);
+            });
             return ['success' => false,
                 'message' => 'CVR is already registered in Semantics elsewhere, you have to cancel that first.',
                 'easyUBL_message' => 'Error updating company: ' . json_encode($errorMessage, JSON_PRETTY_PRINT),
@@ -453,51 +479,170 @@
     }
 
     /**
-     * The stored refusal of the company update (SST-1006). While EasyUBL refuses it (hasEndpointPeppol false),
-     * settings easyUBL/updateCompanyRefused holds {"fingerprint", "since", "last"} (times as Y-m-d H:i).
+     * Takes the lock that serialises changes to the stored refusal of the company update (SST-1006), per regnskab,
+     * so two sends at once cannot both see «no refusal», both write a log file or leave two rows. Same shape as
+     * shop_order_lock() in api/rest_api.php: a session lock, released by easyUblRefusalUnlock() or with the connection.
      *
-     * @return array{fingerprint: string, since: string, last: string}|null
+     * @return bool True when the lock is held.
+     */
+    function easyUblRefusalLock() {
+        global $db_type;
+        if ($db_type == 'mysql' || $db_type == 'mysqli') {
+            $query = db_select("SELECT GET_LOCK(CONCAT('saldi:easyubl_refusal:', MD5(DATABASE())), 10) AS locked", __FILE__ . " linje " . __LINE__);
+            $row = $query ? db_fetch_array($query) : null;
+            return ($row && isset($row['locked']) && (string)$row['locked'] === '1');
+        }
+        $query = db_select("SELECT pg_advisory_lock(hashtext('easyubl_refusal')) AS locked", __FILE__ . " linje " . __LINE__);
+        return ($query && db_fetch_array($query) !== false);
+    }
+
+    /**
+     * Releases the lock taken by easyUblRefusalLock().
+     *
+     * @return void
+     */
+    function easyUblRefusalUnlock() {
+        global $db_type;
+        if ($db_type == 'mysql' || $db_type == 'mysqli') {
+            db_select("SELECT RELEASE_LOCK(CONCAT('saldi:easyubl_refusal:', MD5(DATABASE())))", __FILE__ . " linje " . __LINE__);
+        } else {
+            db_select("SELECT pg_advisory_unlock(hashtext('easyubl_refusal'))", __FILE__ . " linje " . __LINE__);
+        }
+    }
+
+    /**
+     * The stored refusal of the company update (SST-1006). While EasyUBL refuses it (a 2xx answer with
+     * hasEndpointPeppol false), settings easyUBL/updateCompanyRefused holds {"fingerprint", "since", "last",
+     * "logged"} (times as Y-m-d H:i; logged tells whether the log file for this answer was written).
+     *
+     * @return array{fingerprint: string, since: string, last: string, logged: bool}|null
      */
     function easyUblRefusalGet() {
-        $query = db_select("SELECT var_value FROM settings WHERE var_name = 'updateCompanyRefused' AND var_grp = 'easyUBL'", __FILE__ . " linje " . __LINE__);
-        $row = db_fetch_array($query);
+        $query = db_select("SELECT var_value FROM settings WHERE var_name = 'updateCompanyRefused' AND var_grp = 'easyUBL' ORDER BY id DESC", __FILE__ . " linje " . __LINE__);
+        $row = $query ? db_fetch_array($query) : false;
         $refusal = $row ? json_decode((string)$row['var_value'], true) : null;
         if (!is_array($refusal) || !isset($refusal['fingerprint'], $refusal['since'])) {
             return null;
         }
         return array('fingerprint' => (string)$refusal['fingerprint'], 'since' => (string)$refusal['since'],
-            'last' => (string)($refusal['last'] ?? $refusal['since']));
+            'last' => (string)($refusal['last'] ?? $refusal['since']), 'logged' => !empty($refusal['logged']));
     }
 
     /**
-     * Records that EasyUBL refused the company update now.
+     * Replaces the stored refusal with $refusal: every row of the key is deleted first, so one row is left.
+     * Call it while easyUblRefusalLock() is held.
      *
-     * @param string $fingerprint A hash of the logged answer and request, to tell a new answer from a repeated one.
-     * @return bool True when this answer differs from the stored refusal (or there was none): the caller logs it.
+     * @param array{fingerprint: string, since: string, last: string, logged: bool} $refusal
+     * @return void
      */
-    function easyUblRefusalSave($fingerprint) {
-        $now = date('Y-m-d H:i');
-        $old = easyUblRefusalGet();
-        $changed = !$old || $old['fingerprint'] !== $fingerprint;
-        $value = db_escape_string(json_encode(array('fingerprint' => $fingerprint, 'since' => $changed ? $now : $old['since'], 'last' => $now)));
+    function easyUblRefusalPut(array $refusal) {
+        $value = db_escape_string(json_encode($refusal));
         db_modify("DELETE FROM settings WHERE var_name = 'updateCompanyRefused' AND var_grp = 'easyUBL'", __FILE__ . " linje " . __LINE__);
         db_modify("INSERT INTO settings (var_name, var_grp, var_value) VALUES ('updateCompanyRefused', 'easyUBL', '$value')", __FILE__ . " linje " . __LINE__);
-        return $changed;
     }
 
     /**
-     * Removes the stored refusal once EasyUBL accepts the company update.
+     * What tells one refusal answer from another (SST-1006): a hash of the HTTP status and EasyUBL's whole answer,
+     * with the contact and bank details taken out first (easyUblLogSafe()). A different reason text or code is
+     * a new answer; a change only in what Saldi sent is not. Only the hash is stored, no text from the answer.
+     *
+     * @param mixed $response EasyUBL's decoded answer.
+     * @param int $httpCode The HTTP status of the answer.
+     * @param list<string> $privateValues From easyUblPrivateValues() on what was sent.
+     * @return string sha256 in hex.
+     */
+    function easyUblRefusalFingerprint($response, $httpCode, array $privateValues) {
+        $canonical = function ($value) use (&$canonical) {
+            if (!is_array($value)) {
+                return $value;
+            }
+            if (!array_is_list($value)) {
+                ksort($value, SORT_STRING);
+            }
+            return array_map($canonical, $value);
+        };
+        return hash('sha256', (int)$httpCode . "\n" . serialize($canonical(easyUblLogSafe($response, $privateValues))));
+    }
+
+    /**
+     * Records that EasyUBL refused the company update now (SST-1006), and writes the log file through $writeLog
+     * only when the answer is new: no stored refusal, another fingerprint, or the file for the stored one could
+     * not be written (e.g. temp/<db>/ was missing). Runs under easyUblRefusalLock(); when the lock cannot be
+     * taken, the file is written as before SST-1006 and the stored refusal is left as it is.
+     *
+     * @param string $fingerprint From easyUblRefusalFingerprint().
+     * @param callable(): bool $writeLog Writes the log file; returns true when it was written.
+     * @return bool True when $writeLog was called.
+     */
+    function easyUblRefusalRecord($fingerprint, callable $writeLog) {
+        if (!easyUblRefusalLock()) {
+            $writeLog();
+            return true;
+        }
+        try {
+            $now = date('Y-m-d H:i');
+            $old = easyUblRefusalGet();
+            $changed = !$old || $old['fingerprint'] !== $fingerprint;
+            $write = $changed || !$old['logged'];
+            $logged = $write ? (bool)$writeLog() : true;
+            easyUblRefusalPut(array('fingerprint' => $fingerprint, 'since' => $changed ? $now : $old['since'], 'last' => $now, 'logged' => $logged));
+        } finally {
+            easyUblRefusalUnlock();
+        }
+        return $write;
+    }
+
+    /**
+     * Removes the stored refusal once EasyUBL accepts the company update (SST-1006), under the same lock as
+     * easyUblRefusalRecord(), so an acceptance and a refusal at the same time end in the state of the later one.
      *
      * @return void
      */
     function easyUblRefusalClear() {
-        db_modify("DELETE FROM settings WHERE var_name = 'updateCompanyRefused' AND var_grp = 'easyUBL'", __FILE__ . " linje " . __LINE__);
+        $locked = easyUblRefusalLock();
+        try {
+            db_modify("DELETE FROM settings WHERE var_name = 'updateCompanyRefused' AND var_grp = 'easyUBL'", __FILE__ . " linje " . __LINE__);
+        } finally {
+            if ($locked) {
+                easyUblRefusalUnlock();
+            }
+        }
+    }
+
+    /**
+     * Writes $text to a new file $base.json, or $base-2.json, $base-3.json … when that name is taken, so two
+     * different answers in the same second each keep their own file (SST-1006).
+     *
+     * @param string $base The path without ".json", e.g. "../temp/$db/Update-company-error-$timestamp".
+     * @param string $text The file content.
+     * @return bool True when a new file was written in full; false when the folder is missing or not writable.
+     */
+    function easyUblLogNewFile($base, $text) {
+        for ($n = 1; $n <= 50; $n++) {
+            $path = $base . ($n > 1 ? "-$n" : '') . '.json';
+            if (file_exists($path)) {
+                continue;
+            }
+            $handle = fopen($path, 'x');
+            if ($handle === false) {
+                if (file_exists($path)) {
+                    continue; // created by another request just now
+                }
+                return false;
+            }
+            $written = fwrite($handle, $text);
+            fclose($handle);
+            return $written === strlen($text);
+        }
+        return false;
     }
 
     /**
      * The notice peppol.php shows while the company update is refused (SST-1006), or '' when it is not.
+     * The text is UTF-8 whatever the regnskab's encoding (findtekst_utf8()), as peppol.php is a UTF-8 page.
+     * Call it before the page's HTML is sent: the first lookup of the text can add it to the tekster table.
      *
-     * @param int|string $sprogId $sprog_id for findtekst()
+     * @param int|string $sprogId $sprog_id for the text.
      * @return string HTML
      */
     function easyUblRefusalNotice($sprogId) {
@@ -505,8 +650,9 @@
         if (!$refusal) {
             return '';
         }
-        $text = str_replace('<variable>', $refusal['last'],
-            findtekst('8520|Bemærk: EasyUBL afviste senest <variable> at opdatere virksomhedens oplysninger, fordi CVR-nummeret allerede er registreret som modtager i Peppol et andet sted. Fakturaer kan stadig sendes digitalt. For at kunne modtage e-fakturaer i Saldi skal den anden registrering først frigives. Kontakt saldi.dk support for hjælp.', $sprogId));
+        $time = strtotime($refusal['last']);
+        $text = findtekst_utf8('einvoice.company_update_refused|Bemærk: Ved den seneste opdatering af virksomhedens oplysninger (%s) meldte EasyUBL, at virksomheden ikke er registreret som modtager af e-fakturaer i Peppol. Det sker typisk, når CVR-nummeret allerede er registreret som modtager et andet sted. Det forhindrer ikke, at fakturaer sendes. Kontakt Saldi support, hvis virksomheden skal kunne modtage e-fakturaer i Saldi.', $sprogId);
+        $text = str_replace('%s', $time === false ? $refusal['last'] : date('d-m-Y H:i', $time), (string)$text);
         return '<div class="alert alert-warning mt-3" role="alert">' . htmlspecialchars($text, ENT_QUOTES, 'UTF-8') . '</div>';
     }
 
@@ -555,7 +701,9 @@
 				<?php
 				exit;
 			} elseif(isset($response["companyID"]) && $response["companyID"] === "00000000-0000-0000-0000-000000000000" || $httpCode >= 400) {
-				file_put_contents("../temp/$db/Create-in-nemhandel-error-$timestamp.json", json_encode(easyUblLogAnswer($response, $privateValues), JSON_UNESCAPED_UNICODE)."\n".json_encode(easyUblLogSafe($data, $privateValues), JSON_UNESCAPED_UNICODE));
+				// The locally observed status code tells a 503 from a 400 refusal, as in updateCompany()'s logs.
+				$logged = json_encode(['response' => easyUblLogAnswer($response, $privateValues), 'status code' => $httpCode], JSON_UNESCAPED_UNICODE);
+				file_put_contents("../temp/$db/Create-in-nemhandel-error-$timestamp.json", $logged."\n".json_encode(easyUblLogSafe($data, $privateValues), JSON_UNESCAPED_UNICODE));
 				?>
 				<script>
 					alert("Der opstod en fejl under oprettelsen (Nemhandel). Prøv igen senere eller kontakt support");

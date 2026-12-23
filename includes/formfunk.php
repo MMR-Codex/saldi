@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/formfunk.php --- ver 5.1.1 --- 2026-11-13 ---
+// --- includes/formfunk.php --- ver 5.1.1 --- 2026-12-18 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -92,17 +92,24 @@
 // 20261103 LOE SST-908 kontoprint(): kilde=openpost prints the open posts only, and its
 //                opening balance and running balance then cover those posts only. A NULL
 //                udlignet counts as open, as it does in the ledger.
+// 20261103 CL/ASR The form editor's print-language lock is read from the settings table through fe_printlang_get() in includes/formEditorState.php instead of a JSON file under logolib.
 // 20261103 CL/SZ SD-797 With set prices shown, a felt_4 that is no number (text or empty) stopped the print with a TypeError.
 //                It now counts as 0, so felt_3 and felt_4 print blank as for 0.
+// 20261109 CL/SZ SST-926 formularprint() counts the mails send_mails() actually sent in $mailSentCount.
 // 20261112 CL/MMR SST-1015 Removed the PBS debug logging that wrote the order's e-mail to temp/<db>/pbs_email_debug.log.
 //
 #use PHPMailer\PHPMailer\PHPMailer;
 #use PHPMailer\PHPMailer\Exception; 
-
+// 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261218 CL/MMR SST-1178 A layout variable whose field is no column of its table (e.g. $eget_Ordre) no longer stops the print with a database error.
+//                 The lookup is skipped (form_variable_column_exists() in formFuncIncludes/formVariableColumn.php): on a normal row the variable's text prints as before («Ukendt eget_Ordre»), on a page-break row (!S, skriv()) it prints blank, as a column with no row does.
+//                 Each variable starts without a lookup result, so it never reads the one before it; $afdeling_note is blank without a department note.
+//                 The employee lookups ($ansat_...) escape the order's reference, so an apostrophe in it no longer gives a database error.
 
 require_once __DIR__ . '/formFuncIncludes/htmlStyle.php';
 require_once __DIR__ . '/formFuncIncludes/htmlLayoutVersion.php';
 require_once __DIR__ . '/formFuncIncludes/descriptionLayout.php';
+require_once __DIR__ . '/formFuncIncludes/formVariableColumn.php';
 include_once(__DIR__ . "/stdFunc/mbWordwrap.php");
 
 if (!function_exists('skriv')) {
@@ -302,30 +309,35 @@ if (!function_exists('skriv')) {
 						if (isset($streng[$i]) && substr($streng[$i], 0, 1) == "$") {
 							$streng[$i] = substr($streng[$i], 1);
 							list($tabel, $variabel) = explode("_", $streng[$i], 2);
+							$q2 = NULL; // each variable reads its own lookup, never the one before it
 							if ($tabel == "ordre") {
 								if ($variabel == 'creditedinvoice') {
 									$qtxt = "kred_ord_id from ordrer where id=$id";
 									exit;
 								}
-								if ($variabel == "rykkerdate")
+								if ($variabel == "rykkerdate") {
 									$variabel = "fakturadate";
-								if ($variabel == "tlf")
+								}
+								if ($variabel == "tlf") {
 									$variabel = "phone";
+								}
 								$qtxt = "select $variabel from ordrer where id=$id";
-								$q2 = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+								$q2 = form_variable_column_exists('ordrer', $variabel) ? db_select($qtxt, __FILE__ . " linje " . __LINE__) : NULL;
 							} elseif ($tabel == "eget" || $tabel == "egen") {
 								$db_variabel = ($variabel == 'cvr') ? 'cvrnr' : (($variabel == 'fax') ? 'mobile' : $variabel);
-								$q2 = db_select("select $db_variabel as $variabel from adresser where art='S'", __FILE__ . " linje " . __LINE__);
+								$q2 = form_variable_column_exists('adresser', $db_variabel) ? db_select("select $db_variabel as $variabel from adresser where art='S'", __FILE__ . " linje " . __LINE__) : NULL;
 							} elseif (($tabel == "adresser") || ($tabel == "adresser")) {
 								$db_variabel = ($variabel == 'cvr') ? 'cvrnr' : (($variabel == 'fax') ? 'mobile' : $variabel);
-								$q2 = db_select("select $db_variabel as $variabel from adresser where id='$id'", __FILE__ . " linje " . __LINE__);
+								$q2 = form_variable_column_exists('adresser', $db_variabel) ? db_select("select $db_variabel as $variabel from adresser where id='$id'", __FILE__ . " linje " . __LINE__) : NULL;
 							} elseif ($tabel == "ansat" && $ref) {
 								$r2 = db_fetch_array(db_select("select id from adresser where art='S'", __FILE__ . " linje " . __LINE__));
-								$q2 = db_select("select $variabel from ansatte where konto_id=$r2[id] and navn = '$ref'", __FILE__ . " linje " . __LINE__);
+								$ownId = $r2 ? (int)$r2['id'] : 0;
+								$refSql = db_escape_string((string)$ref);
+								$q2 = form_variable_column_exists('ansatte', $variabel) ? db_select("select $variabel from ansatte where konto_id=$ownId and navn = '$refSql'", __FILE__ . " linje " . __LINE__) : NULL;
 							}
 							if ($tabel != "formular") {
-								$r2 = db_fetch_array($q2);
-								$streng[$i] = $r2[$variabel];
+								$r2 = $q2 ? db_fetch_array($q2) : false;
+								$streng[$i] = $r2 ? $r2[$variabel] : NULL;
 							} else {
 								if ($variabel == 'ialt')
 									$streng[$i] = $ialt;
@@ -612,8 +624,8 @@ if (!function_exists('find_form_tekst')) {
 							list($if_tabel, $if_variabel) = explode("_", $streng[$y], 2); #07.10.2007 -->
 							if (substr($if_tabel, 1) == "ordre") {
 								$qtxt = "select $if_variabel from ordrer where id=$id";
-								$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-								$tmp = $r[$if_variabel];
+								$r = form_variable_column_exists('ordrer', $if_variabel) ? db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__)) : false;
+								$tmp = $r ? $r[$if_variabel] : NULL;
 								if (!$tmp) { #Variablen er ikke fundet så der skal ikke udskrives noget.
 									$udskriv = 0;
 									$row['beskrivelse'] = "";
@@ -659,11 +671,13 @@ if (!function_exists('find_form_tekst')) {
 				if (isset($streng[$x]) && substr($streng[$x], 0, 1) == "$") {
 					$streng[$x] = substr($streng[$x], 1);
 					list($tabel, $variabel) = explode("_", $streng[$x], 2);
+					$q2 = NULL; // each variable reads its own lookup, never the one before it
 
 					if (($tabel == "ordre") && (($variabel == "lev_navn") || ($variabel == "lev_addr1") || ($variabel == "lev_addr2") || ($variabel == "lev_postnr") || ($variabel == "lev_bynavn") || ($variabel == "lev_kontakt")) && (($formular == 3) || get_settings_value("showBothAddrExtra", "ordre", "off") === "on")) {
 						$variabel = tjek_lev_addr($variabel, $id, $formular);
 					}
 					if ($tabel == "afdeling" && $variabel == "note") {
+						$streng[$x] = ''; // blank unless the order's department has a note
 						$qtxt = "select afd from ordrer where id=$id";
 						if ($tmp = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))[0]) {
 							$qtxt = "select box2 from grupper where art = 'AFD' and kodenr='$tmp'";
@@ -678,17 +692,21 @@ if (!function_exists('find_form_tekst')) {
 								$streng[$x] = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))[0];
 								$q2 = $variabel = NULL;
 							}
-						} elseif ($variabel == "rykkerdate")
+						} elseif ($variabel == "rykkerdate") {
 							$variabel = "fakturadate";
-						if ($variabel == "tlf")
+						}
+						if ($variabel == "tlf") {
 							$variabel = "phone";
-						if ($variabel) {
+						}
+						if ($variabel && form_variable_column_exists('ordrer', $variabel)) {
 							$qtxt = "select $variabel from ordrer where id=$id";
 							$q2 = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+						} elseif ($variabel) {
+							$q2 = NULL; // no such column: the text prints as written, without a database error
 						}
 					} elseif ($tabel == "eget" || $tabel == "egen") {
 						$db_variabel = ($variabel == 'cvr') ? 'cvrnr' : (($variabel == 'fax') ? 'mobile' : $variabel);
-						$q2 = db_select("select $db_variabel as $variabel from adresser where art='S'", __FILE__ . " linje " . __LINE__);
+						$q2 = form_variable_column_exists('adresser', $db_variabel) ? db_select("select $db_variabel as $variabel from adresser where art='S'", __FILE__ . " linje " . __LINE__) : NULL;
 					} elseif ($tabel == "adresser" || $tabel == "konto") {
 						if ($variabel == 'udtog') {
 							// 20260805 MJ konto_udtog: udestående saldo fra openpost
@@ -725,16 +743,19 @@ if (!function_exists('find_form_tekst')) {
 							$q2 = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 						} else {
 							$db_variabel = ($variabel == 'cvr') ? 'cvrnr' : (($variabel == 'fax') ? 'mobile' : $variabel);
-							$q2 = db_select("select $db_variabel as $variabel from adresser where id='$id'", __FILE__ . " linje " . __LINE__);
+							$q2 = form_variable_column_exists('adresser', $db_variabel) ? db_select("select $db_variabel as $variabel from adresser where id='$id'", __FILE__ . " linje " . __LINE__) : NULL;
 						}
 					} elseif ($tabel == "kunde") {
 						$db_variabel = ($variabel == 'cvr') ? 'cvrnr' : (($variabel == 'fax') ? 'mobile' : $variabel);
-						$q2 = db_select("select $db_variabel as $variabel from adresser where art='D' and id=$id", __FILE__ . " linje " . __LINE__);
+						$q2 = form_variable_column_exists('adresser', $db_variabel) ? db_select("select $db_variabel as $variabel from adresser where art='D' and id=$id", __FILE__ . " linje " . __LINE__) : NULL;
 					} elseif ($tabel == "levering") {
-						$q2 = db_select("select $variabel from batch_salg where ordre_id=$id and lev_nr=$lev_nr", __FILE__ . " linje " . __LINE__);
+						$levNr = (int)$lev_nr;
+						$q2 = form_variable_column_exists('batch_salg', $variabel) ? db_select("select $variabel from batch_salg where ordre_id=$id and lev_nr=$levNr", __FILE__ . " linje " . __LINE__) : NULL;
 					} elseif ($tabel == "ansat") {
 						$r2 = db_fetch_array(db_select("select id from adresser where art='S'", __FILE__ . " linje " . __LINE__));
-						$q2 = db_select("select $variabel from ansatte where konto_id=$r2[id] and navn='$ref'", __FILE__ . " linje " . __LINE__);
+						$ownId = $r2 ? (int)$r2['id'] : 0;
+						$refSql = db_escape_string((string)$ref);
+						$q2 = form_variable_column_exists('ansatte', $variabel) ? db_select("select $variabel from ansatte where konto_id=$ownId and navn='$refSql'", __FILE__ . " linje " . __LINE__) : NULL;
 					} elseif ($formular == 11 && ($tabel == "forfalden" || $tabel == "skyldig")) { #20191107 finder forfalden_sum / skyldig_sum på kontokort
 						$opensum = 0;
 						$dd = date("Y-m-d");
@@ -1088,7 +1109,7 @@ if (!function_exists('formularprint')) {
 		global $ialt;
 		#	global $id;
 		global $lev_nr, $linjeafstand, $logo, $logoart;
-		global $mailantal, $mappe, $moms, $momsgrundlag, $momssats;
+		global $mailantal, $mailSentCount, $mappe, $moms, $momsgrundlag, $momssats;
 		global $nextside;
 		global $pdftk, $ps2pdf, $printerid, $printfilnavn;
 		global $ref, $hvem, $regnaar, $returside;
@@ -1097,7 +1118,7 @@ if (!function_exists('formularprint')) {
 		global $vis_saet, $weasyprint;
 		global $y, $ya, $locat;
 		$bgr = $psfp1 = $htmfp1 = $kommentarprint = $rvnr = $skjul_nul_lin = NULL;
-		$folgeseddel = $mailantal = $nomailantal = 0;
+		$folgeseddel = $mailantal = $nomailantal = $mailSentCount = 0;
 		$side_x = 210;
 		$side_y = 297;
 
@@ -1323,15 +1344,13 @@ if (!function_exists('formularprint')) {
 				// Per-form print-language lock (set in the visual form editor):
 				// force the whole print into one language regardless of the
 				// customer's language. No lock file => behaviour unchanged.
-				$fe_lock = "../logolib/$db_id/fe_printlang_$formular.json";
-				if (@file_exists($fe_lock)) {
-					$fe_pl = @json_decode(@file_get_contents($fe_lock), true);
-					if (is_array($fe_pl) && !empty($fe_pl['sprog'])) {
-						// value is interpolated into SQL below; restrict to a safe
-						// charset in case the lock file was tampered with on disk.
-						$fe_lang = preg_replace('/[^\p{L}\p{N} ._\-]/u', '', (string) $fe_pl['sprog']);
-						if ($fe_lang !== '') $formularsprog = strtolower($fe_lang);
-					}
+				// 20261005 Sawaneh G6.1 (FE3): the lock lives in the settings table (a lock file from before is moved there).
+				include_once(__DIR__ . '/formEditorState.php');
+				$fe_pl_sprog = fe_printlang_get($db_id, (int) $formular);
+				if ($fe_pl_sprog !== '') {
+					// value is interpolated into SQL below; restrict to a safe charset.
+					$fe_lang = preg_replace('/[^\p{L}\p{N} ._\-]/u', '', $fe_pl_sprog);
+					if ($fe_lang !== '') $formularsprog = strtolower($fe_lang);
 				}
 				if (($formular == 4) || ($formular == 5)) {
 					if (!$fakturanr) { #20130508
@@ -2384,6 +2403,11 @@ if (!function_exists('formularprint')) {
 					exit;
 				}
 				$svar = send_mails("$ordre_id[$o]", "$mappe/$pfliste[$x].pdf", $email[$x], $mailsprog[$x], $form_nr[$x], "$mail_subj", "$mail_text", "$mail_bilag", $x);
+				// send_mails() returns "Mail sent to ..." only when the mail went out; a rejected address,
+				// a missing sender or the 30-second repeat guard return without sending.
+				if (is_string($svar) && strpos($svar, 'Mail sent to') === 0) {
+					$mailSentCount++;
+				}
 			}
 		} elseif ($nomailantal > 0) {
 			print "<big><b>Vent - Udskrift genereres</b></big><br>";
