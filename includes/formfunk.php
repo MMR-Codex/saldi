@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/formfunk.php --- ver 5.1.1 --- 2026-11-17 ---
+// --- includes/formfunk.php --- ver 5.1.1 --- 2026-12-18 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -101,10 +101,23 @@
 #use PHPMailer\PHPMailer\PHPMailer;
 #use PHPMailer\PHPMailer\Exception; 
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261217 CL/MMR SD-916 kontoprint() can mail the open invoices' PDFs with the statement, within a size limit.
+//                 formularprint() has its own mode 'kontoudtog' that makes the invoice PDF and returns its path; inkasso is unchanged.
+//                 In that mode it prints into the statement's own folder, keeps a waiting print batch and returns instead of exiting on a missing layout.
+//                 formularprint() uses ifset() for returside and kontotype, and the includes in the edited blocks use __DIR__, also the mailer choice.
+//                 In the 'kontoudtog' mode a failed conversion step (nonzero exit status) returns a failure instead of the PDF path.
+//                 kontoprint() escapes the single account, name pattern and account type, and the name search uses str_replace() again.
+//                 With the box ticked kontoprint() sends nothing when the statement PDF failed (exit status, missing or empty file) or could not be attached.
+// 20261218 CL/MMR SD-916 formularprint() makes its print folder only when it is not there yet: statementInvoicePdfs() makes and checks the statement's own (CodeRabbit).
+// 20261218 CL/MMR SST-1178 A layout variable whose field is no column of its table (e.g. $eget_Ordre) no longer stops the print with a database error.
+//                 The lookup is skipped (form_variable_column_exists() in formFuncIncludes/formVariableColumn.php): on a normal row the variable's text prints as before («Ukendt eget_Ordre»), on a page-break row (!S, skriv()) it prints blank, as a column with no row does.
+//                 Each variable starts without a lookup result, so it never reads the one before it; $afdeling_note is blank without a department note.
+//                 The employee lookups ($ansat_...) escape the order's reference, so an apostrophe in it no longer gives a database error.
 
 require_once __DIR__ . '/formFuncIncludes/htmlStyle.php';
 require_once __DIR__ . '/formFuncIncludes/htmlLayoutVersion.php';
 require_once __DIR__ . '/formFuncIncludes/descriptionLayout.php';
+require_once __DIR__ . '/formFuncIncludes/formVariableColumn.php';
 include_once(__DIR__ . "/stdFunc/mbWordwrap.php");
 
 if (!function_exists('skriv')) {
@@ -304,30 +317,35 @@ if (!function_exists('skriv')) {
 						if (isset($streng[$i]) && substr($streng[$i], 0, 1) == "$") {
 							$streng[$i] = substr($streng[$i], 1);
 							list($tabel, $variabel) = explode("_", $streng[$i], 2);
+							$q2 = NULL; // each variable reads its own lookup, never the one before it
 							if ($tabel == "ordre") {
 								if ($variabel == 'creditedinvoice') {
 									$qtxt = "kred_ord_id from ordrer where id=$id";
 									exit;
 								}
-								if ($variabel == "rykkerdate")
+								if ($variabel == "rykkerdate") {
 									$variabel = "fakturadate";
-								if ($variabel == "tlf")
+								}
+								if ($variabel == "tlf") {
 									$variabel = "phone";
+								}
 								$qtxt = "select $variabel from ordrer where id=$id";
-								$q2 = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+								$q2 = form_variable_column_exists('ordrer', $variabel) ? db_select($qtxt, __FILE__ . " linje " . __LINE__) : NULL;
 							} elseif ($tabel == "eget" || $tabel == "egen") {
 								$db_variabel = ($variabel == 'cvr') ? 'cvrnr' : (($variabel == 'fax') ? 'mobile' : $variabel);
-								$q2 = db_select("select $db_variabel as $variabel from adresser where art='S'", __FILE__ . " linje " . __LINE__);
+								$q2 = form_variable_column_exists('adresser', $db_variabel) ? db_select("select $db_variabel as $variabel from adresser where art='S'", __FILE__ . " linje " . __LINE__) : NULL;
 							} elseif (($tabel == "adresser") || ($tabel == "adresser")) {
 								$db_variabel = ($variabel == 'cvr') ? 'cvrnr' : (($variabel == 'fax') ? 'mobile' : $variabel);
-								$q2 = db_select("select $db_variabel as $variabel from adresser where id='$id'", __FILE__ . " linje " . __LINE__);
+								$q2 = form_variable_column_exists('adresser', $db_variabel) ? db_select("select $db_variabel as $variabel from adresser where id='$id'", __FILE__ . " linje " . __LINE__) : NULL;
 							} elseif ($tabel == "ansat" && $ref) {
 								$r2 = db_fetch_array(db_select("select id from adresser where art='S'", __FILE__ . " linje " . __LINE__));
-								$q2 = db_select("select $variabel from ansatte where konto_id=$r2[id] and navn = '$ref'", __FILE__ . " linje " . __LINE__);
+								$ownId = $r2 ? (int)$r2['id'] : 0;
+								$refSql = db_escape_string((string)$ref);
+								$q2 = form_variable_column_exists('ansatte', $variabel) ? db_select("select $variabel from ansatte where konto_id=$ownId and navn = '$refSql'", __FILE__ . " linje " . __LINE__) : NULL;
 							}
 							if ($tabel != "formular") {
-								$r2 = db_fetch_array($q2);
-								$streng[$i] = $r2[$variabel];
+								$r2 = $q2 ? db_fetch_array($q2) : false;
+								$streng[$i] = $r2 ? $r2[$variabel] : NULL;
 							} else {
 								if ($variabel == 'ialt')
 									$streng[$i] = $ialt;
@@ -614,8 +632,8 @@ if (!function_exists('find_form_tekst')) {
 							list($if_tabel, $if_variabel) = explode("_", $streng[$y], 2); #07.10.2007 -->
 							if (substr($if_tabel, 1) == "ordre") {
 								$qtxt = "select $if_variabel from ordrer where id=$id";
-								$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-								$tmp = $r[$if_variabel];
+								$r = form_variable_column_exists('ordrer', $if_variabel) ? db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__)) : false;
+								$tmp = $r ? $r[$if_variabel] : NULL;
 								if (!$tmp) { #Variablen er ikke fundet så der skal ikke udskrives noget.
 									$udskriv = 0;
 									$row['beskrivelse'] = "";
@@ -661,11 +679,13 @@ if (!function_exists('find_form_tekst')) {
 				if (isset($streng[$x]) && substr($streng[$x], 0, 1) == "$") {
 					$streng[$x] = substr($streng[$x], 1);
 					list($tabel, $variabel) = explode("_", $streng[$x], 2);
+					$q2 = NULL; // each variable reads its own lookup, never the one before it
 
 					if (($tabel == "ordre") && (($variabel == "lev_navn") || ($variabel == "lev_addr1") || ($variabel == "lev_addr2") || ($variabel == "lev_postnr") || ($variabel == "lev_bynavn") || ($variabel == "lev_kontakt")) && (($formular == 3) || get_settings_value("showBothAddrExtra", "ordre", "off") === "on")) {
 						$variabel = tjek_lev_addr($variabel, $id, $formular);
 					}
 					if ($tabel == "afdeling" && $variabel == "note") {
+						$streng[$x] = ''; // blank unless the order's department has a note
 						$qtxt = "select afd from ordrer where id=$id";
 						if ($tmp = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))[0]) {
 							$qtxt = "select box2 from grupper where art = 'AFD' and kodenr='$tmp'";
@@ -680,17 +700,21 @@ if (!function_exists('find_form_tekst')) {
 								$streng[$x] = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))[0];
 								$q2 = $variabel = NULL;
 							}
-						} elseif ($variabel == "rykkerdate")
+						} elseif ($variabel == "rykkerdate") {
 							$variabel = "fakturadate";
-						if ($variabel == "tlf")
+						}
+						if ($variabel == "tlf") {
 							$variabel = "phone";
-						if ($variabel) {
+						}
+						if ($variabel && form_variable_column_exists('ordrer', $variabel)) {
 							$qtxt = "select $variabel from ordrer where id=$id";
 							$q2 = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+						} elseif ($variabel) {
+							$q2 = NULL; // no such column: the text prints as written, without a database error
 						}
 					} elseif ($tabel == "eget" || $tabel == "egen") {
 						$db_variabel = ($variabel == 'cvr') ? 'cvrnr' : (($variabel == 'fax') ? 'mobile' : $variabel);
-						$q2 = db_select("select $db_variabel as $variabel from adresser where art='S'", __FILE__ . " linje " . __LINE__);
+						$q2 = form_variable_column_exists('adresser', $db_variabel) ? db_select("select $db_variabel as $variabel from adresser where art='S'", __FILE__ . " linje " . __LINE__) : NULL;
 					} elseif ($tabel == "adresser" || $tabel == "konto") {
 						if ($variabel == 'udtog') {
 							// 20260805 MJ konto_udtog: udestående saldo fra openpost
@@ -727,16 +751,19 @@ if (!function_exists('find_form_tekst')) {
 							$q2 = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 						} else {
 							$db_variabel = ($variabel == 'cvr') ? 'cvrnr' : (($variabel == 'fax') ? 'mobile' : $variabel);
-							$q2 = db_select("select $db_variabel as $variabel from adresser where id='$id'", __FILE__ . " linje " . __LINE__);
+							$q2 = form_variable_column_exists('adresser', $db_variabel) ? db_select("select $db_variabel as $variabel from adresser where id='$id'", __FILE__ . " linje " . __LINE__) : NULL;
 						}
 					} elseif ($tabel == "kunde") {
 						$db_variabel = ($variabel == 'cvr') ? 'cvrnr' : (($variabel == 'fax') ? 'mobile' : $variabel);
-						$q2 = db_select("select $db_variabel as $variabel from adresser where art='D' and id=$id", __FILE__ . " linje " . __LINE__);
+						$q2 = form_variable_column_exists('adresser', $db_variabel) ? db_select("select $db_variabel as $variabel from adresser where art='D' and id=$id", __FILE__ . " linje " . __LINE__) : NULL;
 					} elseif ($tabel == "levering") {
-						$q2 = db_select("select $variabel from batch_salg where ordre_id=$id and lev_nr=$lev_nr", __FILE__ . " linje " . __LINE__);
+						$levNr = (int)$lev_nr;
+						$q2 = form_variable_column_exists('batch_salg', $variabel) ? db_select("select $variabel from batch_salg where ordre_id=$id and lev_nr=$levNr", __FILE__ . " linje " . __LINE__) : NULL;
 					} elseif ($tabel == "ansat") {
 						$r2 = db_fetch_array(db_select("select id from adresser where art='S'", __FILE__ . " linje " . __LINE__));
-						$q2 = db_select("select $variabel from ansatte where konto_id=$r2[id] and navn='$ref'", __FILE__ . " linje " . __LINE__);
+						$ownId = $r2 ? (int)$r2['id'] : 0;
+						$refSql = db_escape_string((string)$ref);
+						$q2 = form_variable_column_exists('ansatte', $variabel) ? db_select("select $variabel from ansatte where konto_id=$ownId and navn='$refSql'", __FILE__ . " linje " . __LINE__) : NULL;
 					} elseif ($formular == 11 && ($tabel == "forfalden" || $tabel == "skyldig")) { #20191107 finder forfalden_sum / skyldig_sum på kontokort
 						$opensum = 0;
 						$dd = date("Y-m-d");
@@ -1075,12 +1102,16 @@ if (!function_exists('formularprint')) {
 		print "<!--function formularprint start-->";
 
 		($udskriv_alle_til == 'inkasso') ? $inkasso = 'on' : $inkasso = NULL;
+		// SD-916 'kontoudtog' makes the invoice PDF as for a mail and returns its path instead of sending it,
+		// so an account statement mail can carry it. The inkasso mode above is left as it was.
+		$statementAttachment = ($udskriv_alle_til == 'kontoudtog');
 
-		include("../includes/std_func.php");
-		include("../includes/var2str.php");
-		include_once("../includes/stdFunc/getKontaktEmail.php");
+		include(__DIR__ . "/std_func.php");
+		include(__DIR__ . "/var2str.php");
+		include_once(__DIR__ . "/stdFunc/getKontaktEmail.php");
 
 		global $bruger_id, $brugsamletpris;
+		global $statementPrintFolder;
 		global $charset;
 		global $db, $db_id, $dkdato;
 		global $exec_path;
@@ -1107,7 +1138,7 @@ if (!function_exists('formularprint')) {
 		$side_y = afrund($side_y * 2.86, 0);
 
 		$preview = NULL;
-		if(!$returside) $returside = if_isset($_GET, NULL, 'returside');
+		if(!$returside) $returside = ifset($_GET, 'returside', NULL);
 		$ps_ini = "%!\n%%Creator: Saldi\n%%Pages: 1\n%%BoundingBox: 0 0 $side_x $side_y\n%%EndComments\n<< /PageSize [$side_x $side_y] >> setpagedevice\n";
 		#$ps_ini="%!\n%%Creator: Saldi\n%%Pages: 1\n%%EndComments\n";
 
@@ -1169,7 +1200,7 @@ if (!function_exists('formularprint')) {
 		if ($id) {
 			$qtxt = "SELECT adresser.kontotype FROM ordrer,adresser WHERE ordrer.id = '$id' AND adresser.id=ordrer.konto_id";
 			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-			$kontotype = if_isset($r, 0, 'kontotype');
+			$kontotype = ifset($r, 'kontotype', 0);
 			if ($kontotype == 'erhverv') {
 				$incl_moms = $vatBusinessCustomers; // Use business customer VAT setting for business customers
 			} else {
@@ -1193,10 +1224,19 @@ if (!function_exists('formularprint')) {
 		if (!file_exists("../temp/$db"))
 			mkdir("../temp/$db", 0775);
 
-		$mappe = "../temp/$db/" . abs($bruger_id);
-		if (!$inkasso)
-			system("rm -r $mappe");
-		mkdir("$mappe", 0775);
+		if ($statementAttachment) {
+			// SD-916 A folder of the statement's own (statementInvoicePdfs() names it), so the user's print
+			// folder and a print waiting in it stay as they are.
+			$mappe = $statementPrintFolder ? $statementPrintFolder : "../temp/$db/kontoudtog_" . abs((int)$bruger_id) . '_' . date('Ymd_His') . '_' . bin2hex(random_bytes(6));
+		} else {
+			$mappe = "../temp/$db/" . abs($bruger_id);
+			if (!$inkasso) {
+				system("rm -r $mappe");
+			}
+		}
+		if (!is_dir($mappe)) { # SD-916 statementInvoicePdfs() has made the statement's folder already
+			mkdir("$mappe", 0775);
+		}
 		if ($ordre_antal > 1) {
 			$printfilnavn = 'udskrift';
 			if ($formular <= 1)
@@ -1220,7 +1260,10 @@ if (!function_exists('formularprint')) {
 		}
 		$printBatchName = $printfilnavn ?? 'udskrift';
 		$printBatchDocuments = array();
-		unset($_SESSION['printBatch']);
+		if (!$statementAttachment) {
+			// A statement attachment is no print, so a print batch waiting in the session stays.
+			unset($_SESSION['printBatch']);
+		}
 		for ($o = 0; $o < $ordre_antal; $o++) {
 			$printBatchIndex = null;
 			#		$psfp=$psfp1;
@@ -1626,6 +1669,10 @@ if (!function_exists('formularprint')) {
 			}
 
 			if (!$found || $var_antal == 0) {
+				if ($statementAttachment) {
+					// SD-916 The statement is still sent; the caller names this invoice as not attached.
+					return ('Background values not set for this form');
+				}
 				echo "<script>alert('Background values not set for this form');</script>";
 				echo "<button onclick='window.history.go(-3)'>Go Back</button>";
 				exit;
@@ -1636,9 +1683,10 @@ if (!function_exists('formularprint')) {
 				$r2 = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 				$lev_nr = (int) $r2['lev_nr'];
 			}  
-			if ($formular == 3 || $formular == 9)
+			if ($formular == 3 || $formular == 9) {
 				$udskriv_til = 'PDF';
-			if ($mail_fakt && $formular != 3 && $udskriv_til == 'email') {
+			}
+			if (($mail_fakt && $formular != 3 && $udskriv_til == 'email') || ($statementAttachment && $formular != 3)) {
 				$mailantal++;
 				$filnavne = [
 					1 => "tilbud$ordrenr",
@@ -2343,6 +2391,9 @@ if (!function_exists('formularprint')) {
 			$r = db_fetch_array(db_select("select box3 from grupper where art='PV' and kodenr='1'", __FILE__ . " linje " . __LINE__));
 			($r['box3']) ? $formgen = 'html' : $formgen = 'ps';
 			for ($x = 1; $x <= $mailantal; $x++) {
+				// SD-916 Any conversion step that fails makes the statement attachment fail; a converter can
+				// leave a blank PDF behind with a nonzero exit status, so the file alone proves nothing.
+				$conversionFailed = false;
 				#		print "<!-- kommentar for at skjule uddata til siden \n";
 				if ($formgen == 'html') {
 					rename($mappe . "/" . $pfliste[$x] . ".htm", $mappe . "/" . $pfliste[$x] . "_1.htm");
@@ -2351,18 +2402,22 @@ if (!function_exists('formularprint')) {
 					while (file_exists($mappe . "/" . $pfliste[$x] . "_" . $i . ".htm")) {
 						$indfil = $mappe . "/" . $pfliste[$x] . "_" . $i . ".htm";
 						$udfil = $mappe . "/" . $pfliste[$x] . "_" . $i . ".pdf";
-						system("weasyprint -e UTF-8 $indfil $udfil");
+						system("weasyprint -e UTF-8 $indfil $udfil", $commandStatus);
+						$conversionFailed = $conversionFailed || $commandStatus !== 0;
 						$sidepdf[] = escapeshellarg($udfil);
 						$i++;
 					}
 					// Merge in page order; the shell glob _*.pdf put _10.pdf before _2.pdf
-					system("$pdftk " . implode(' ', $sidepdf) . " output $mappe/$pfliste[$x].pdf");
-					if (file_exists($mappe . "/" . $pfliste[$x] . "_*.htm"))
+					system("$pdftk " . implode(' ', $sidepdf) . " output $mappe/$pfliste[$x].pdf", $commandStatus);
+					$conversionFailed = $conversionFailed || $commandStatus !== 0;
+					if (file_exists($mappe . "/" . $pfliste[$x] . "_*.htm")) {
 						unlink($mappe . "/" . $pfliste[$x] . "_*.htm");
+					}
 					#				unlink ($mappe."/".$pfliste[$x]."_*.pdf");
 				} else {
 
-					system("$ps2pdf $mappe/$pfliste[$x].ps $mappe/$pfliste[$x].pdf");
+					system("$ps2pdf $mappe/$pfliste[$x].ps $mappe/$pfliste[$x].pdf", $commandStatus);
+					$conversionFailed = $conversionFailed || $commandStatus !== 0;
 				}
 				#			print "--> \n";
 				// if ($logoart == 'PDF') {
@@ -2375,11 +2430,16 @@ if (!function_exists('formularprint')) {
 
 				if ($logoart == 'PDF' && $background_pdf_path && file_exists($background_pdf_path)) {
 					$out = $mappe . "/" . $pfliste[$x] . "x.pdf";
-					system("$pdftk $mappe/$pfliste[$x].pdf background $background_pdf_path output $out");
-					system("mv $out $mappe/$pfliste[$x].pdf");
+					system("$pdftk $mappe/$pfliste[$x].pdf background $background_pdf_path output $out", $commandStatus);
+					$conversionFailed = $conversionFailed || $commandStatus !== 0;
+					system("mv $out $mappe/$pfliste[$x].pdf", $commandStatus);
+					$conversionFailed = $conversionFailed || $commandStatus !== 0;
 				}
 				$o = $x - 1;
-				if ($inkasso) {
+				if ($statementAttachment && $conversionFailed) {
+					return ('PDF conversion failed');
+				}
+				if ($inkasso || $statementAttachment) {
 					return ("$mappe/$pfliste[$x].pdf");
 					exit;
 				}
@@ -2523,10 +2583,12 @@ if (!function_exists('bundtekst')) {
 	}
 }
 if (!function_exists('send_mails')) {
-	if (file_exists("../../vendor/autoload.php"))
-		include("../includes/formFuncIncludes/sendMail.php");
-	else
-		include("../includes/formFuncIncludes/oldSendMail.php");
+	// The same vendor folder (beside the installation) that sendMail.php loads PHPMailer from.
+	if (file_exists(__DIR__ . "/../../vendor/autoload.php")) {
+		include(__DIR__ . "/formFuncIncludes/sendMail.php");
+	} else {
+		include(__DIR__ . "/formFuncIncludes/oldSendMail.php");
+	}
 }
 if (!function_exists('find_saldo')) {
 	function find_saldo($ordre_id)
@@ -2887,7 +2949,26 @@ if (!function_exists('rykkerprint')) {
 } #endfunc rykkerprint
 #######################################################################################################
 if (!function_exists('kontoprint')) {
-	function kontoprint($konto_fra, $konto_til, $dato_fra, $dato_til, $kontoart, $email, $lang = 'Dansk')
+	/**
+	 * Prints account statements, or mails them as one PDF when an address is given.
+	 *
+	 * @param int|string $konto_fra First account number (or a name pattern).
+	 * @param int|string $konto_til Last account number.
+	 * @param string $dato_fra First date, dd-mm-yyyy; empty means from the start.
+	 * @param string $dato_til Last date, dd-mm-yyyy.
+	 * @param string $kontoart Account type, D or K.
+	 * @param string $email Recipient(s); empty prints instead of mailing.
+	 * @param string $lang Not used.
+	 * @param array<int, array{path: string, name: string, fakturanr: string}>|null $invoiceAttachments
+	 *        SD-916 null: as before. An array (also an empty one) means «Vedhæft åbne fakturaer» is ticked: the
+	 *        invoice PDFs from statementInvoicePdfs() go with the statement as far as STATEMENT_MAIL_ATTACHMENT_LIMIT
+	 *        allows, and a statement that alone passes the limit is not sent.
+	 * @return array{statementFailed: bool, statementTooLarge: bool, included: array<int, array{path: string, name: string, fakturanr: string}>, skipped: array<int, string>, sent: bool}|null
+	 *         With $invoiceAttachments and a mail made: their split and whether the mail went out; statementFailed when the
+	 *         statement PDF could not be made (a conversion step failed or the file is missing or empty) or attached,
+	 *         and then nothing is sent; otherwise null.
+	 */
+	function kontoprint($konto_fra, $konto_til, $dato_fra, $dato_til, $kontoart, $email, $lang = 'Dansk', $invoiceAttachments = null)
 	{
 		global $bruger_id;
 		global $db, $db_id;
@@ -2923,7 +3004,7 @@ if (!function_exists('kontoprint')) {
 			$formularsprog = 'dansk';
 		$r = db_fetch_array(db_select("select count(id) as antal from formularer where formular = '$formular' and lower(sprog)='$formularsprog'", __FILE__ . " linje " . __LINE__));
 		if ($r['antal'] < 5) {
-			include("../includes/formularimport.php");
+			include(__DIR__ . "/formularimport.php");
 			formularimport("../importfiler/formular.txt", '11');
 		}
 		// Each print request keeps its own files so another tab cannot delete them.
@@ -2968,15 +3049,23 @@ if (!function_exists('kontoprint')) {
 				$kontoart_esc  = db_escape_string($kontoart);
 				$qtxt = "select id,gruppe from adresser where kontonr>='$konto_fra_esc' and kontonr<='$konto_til_esc' and art = '$kontoart_esc' and (lukket is null or lukket != 'on')";
 			} else {
-				$qtxt = "select id,gruppe from adresser where kontonr='$konto_fra' and art = '$kontoart'";
+				$konto_fra_esc = db_escape_string($konto_fra);
+				$kontoart_esc  = db_escape_string($kontoart);
+				$qtxt = "select id,gruppe from adresser where kontonr='$konto_fra_esc' and art = '$kontoart_esc'";
 			}
 		} elseif ($konto_fra && $konto_fra != '*') {
-			$konto_fra = str_beskrivelsreplace("*", "%", $konto_fra);
-			$tmp1 = strtolower($konto_fra);
-			$tmp2 = strtoupper($konto_fra);
-			$qtxt = "select id,gruppe from adresser where (firmanavn like '$konto_fra' or lower(firmanavn) like '$tmp1' or upper(firmanavn) like '$tmp2') and art = '$kontoart' order by firmanavn";
-		} else
-			$qtxt = "select id,gruppe from adresser where art = '$kontoart' order by firmanavn";
+			// SD-916 str_replace(): an earlier search/replace had turned it into str_beskrivelsreplace(), which
+			// does not exist. * is the user's wildcard and becomes SQL's %; the escaping keeps the % as a wildcard.
+			$konto_fra = str_replace("*", "%", $konto_fra);
+			$tmp1 = db_escape_string(strtolower($konto_fra));
+			$tmp2 = db_escape_string(strtoupper($konto_fra));
+			$konto_fra_esc = db_escape_string($konto_fra);
+			$kontoart_esc  = db_escape_string($kontoart);
+			$qtxt = "select id,gruppe from adresser where (firmanavn like '$konto_fra_esc' or lower(firmanavn) like '$tmp1' or upper(firmanavn) like '$tmp2') and art = '$kontoart_esc' order by firmanavn";
+		} else {
+			$kontoart_esc = db_escape_string($kontoart);
+			$qtxt = "select id,gruppe from adresser where art = '$kontoart_esc' order by firmanavn";
+		}
 		$q = db_select("$qtxt", __FILE__ . " linje " . __LINE__);
 		while ($r = db_fetch_array($q)) {
 			$konto_id[$x] = $r['id'];
@@ -3244,8 +3333,9 @@ if (!function_exists('kontoprint')) {
 		fclose($htmfp);
 		#if ($mailantal>0) include("mail_faktura.php");
 		if ($mailantal > 0) {
-			if (!isset($exec_path))
+			if (!isset($exec_path)) {
 				$exec_path = "/usr/bin";
+			}
 			#	$qtxt="select * from formularer where formular = '11' and art = '5' and sprog='Dansk' order by xa,id";
 			#	$r=db_fetch_array(db_select($qtxt",__FILE__ . " linje " . __LINE__));
 			// SST-819 review: this ran once per account. $printfilnavn is a single document
@@ -3255,18 +3345,48 @@ if (!function_exists('kontoprint')) {
 			// account; a visible regression once it works. Send it once.
 
 			#		print "<!-- kommentar for at skjule uddata til siden \n";$db/$printfilnavn
-			system("$ps2pdf $printfilnavn.ps $printfilnavn.pdf");
+			// SD-916 Each step's exit status is kept; only the ticked «Vedhæft åbne fakturaer» acts on it below.
+			$statementFailed = false;
+			system("$ps2pdf $printfilnavn.ps $printfilnavn.pdf", $commandStatus);
+			$statementFailed = $statementFailed || $commandStatus !== 0;
 			if (file_exists($pdftk) && file_exists("../logolib/$db_id/bg.pdf")) {
 				$out = $printfilnavn . "x.pdf";
-				system("$pdftk $printfilnavn.pdf background ../logolib/$db_id/bg.pdf output $out");
-				if (file_exists("$printfilnavn.pdf"))
+				system("$pdftk $printfilnavn.pdf background ../logolib/$db_id/bg.pdf output $out", $commandStatus);
+				$statementFailed = $statementFailed || $commandStatus !== 0;
+				if (file_exists("$printfilnavn.pdf")) {
 					unlink("$printfilnavn.pdf");
-				system("mv $out $printfilnavn.pdf");
+				}
+				system("mv $out $printfilnavn.pdf", $commandStatus);
+				$statementFailed = $statementFailed || $commandStatus !== 0;
 				#		} else {
 				#			if (file_exists("$printfilnavn.pdf")) unlink ("$printfilnavn.pdf");
 				#			system ("mv ../temp/$db/$printfilnavn.pdf $printfilnavn.pdf");
 			}
-			send_mails(0, "$printfilnavn.pdf", $email, $mailsprog, $formular, '', '', '', 0);
+			$attachmentResult = null;
+			if (is_array($invoiceAttachments)) {
+				include_once(__DIR__ . '/formFuncIncludes/statementInvoices.php');
+				$statementFailed = $statementFailed || !is_file("$printfilnavn.pdf") || !is_readable("$printfilnavn.pdf") || !filesize("$printfilnavn.pdf");
+				if ($statementFailed) {
+					// SD-916 No usable statement PDF: the invoices are not sent on their own, the caller says so.
+					return array('statementFailed' => true, 'statementTooLarge' => false, 'included' => array(), 'skipped' => array(), 'sent' => false);
+				}
+				$statementBytes = filesize("$printfilnavn.pdf");
+				$attachmentResult = statementAttachmentsWithinLimit($statementBytes, $invoiceAttachments);
+				$attachmentResult['statementFailed'] = false;
+				if ($attachmentResult['statementTooLarge']) {
+					// SD-916 The statement alone passes the mail size limit: it is not sent, the caller says so.
+					$attachmentResult['sent'] = false;
+					return $attachmentResult;
+				}
+			}
+			$svar = send_mails(0, "$printfilnavn.pdf", $email, $mailsprog, $formular, '', '', '', 0, $attachmentResult ? $attachmentResult['included'] : NULL);
+			if ($attachmentResult) {
+				// send_mails() returns "Mail sent to ..." only when the mail went out, and STATEMENT_NOT_ATTACHED
+				// when it could not attach the statement itself (nothing sent).
+				$attachmentResult['sent'] = is_string($svar) && strpos($svar, 'Mail sent to') === 0;
+				$attachmentResult['statementFailed'] = ($svar === 'STATEMENT_NOT_ATTACHED');
+			}
+			return $attachmentResult;
 		}
 		if ($nomailantal > 0) {
 			print "<meta http-equiv=\"refresh\" content=\"0;URL=../includes/udskriv.php?ps_fil=$printfilnavn&udskriv_til=PDF&udskrift=kontokort\">";
