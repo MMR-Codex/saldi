@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-21 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -253,6 +253,9 @@
 //                 There no order counts as a webshop order, so the delivery fields are filled as on any other order.
 // 20261218 CL/MMR SD-665 An empty, blank or text Pos. on an order line counts as 0 again (PHP 7 behaviour), so Gem and Opslag no longer stop with «Unsupported operand types: string * int»; the minus hint is read where it is shown, so it also appears for the first line.
 // 20261221 CL/MMR SD-665 The discount alert «Intet varenummer til kontering af øredifferencer ved rabat» reads its text where it is shown, so it is no longer empty (review of PR #1487).
+// 20261223 CL/MMR SST-1223 Att. on an order for a customer with more than one contact is a dropdown with all the contacts and «-- Skriv selv --» again (as #20260409), rendered by orderIncludes/renderContactField.php.
+//                 The text field with suggestions (#20260807) only suggested names that began with the text in the field, so with the first contact filled in the others could not be seen.
+//                 A saved name that is not a contact is kept in the text field, and Att. tlf. follows the picked contact.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -5350,10 +5353,11 @@ function ordreside($id, $regnskab)
 
 		// Query til kunde kontakt
 		$x = 0; #20140826
-		$a_email[$x] = $a_kontakt = array();
+		$a_email[$x] = $a_kontakt = $a_kontakt_raw = $a_mobil = array();
 		$q = db_select("select * from ansatte where konto_id='$konto_id' order by posnr", __FILE__ . " linje " . __LINE__);
 		while ($r = db_fetch_array($q)) {
 			$a_kontakt[$x] = htmlspecialchars($r['navn']);
+			$a_kontakt_raw[$x] = (string) $r['navn']; #20261223
 			$a_mobil[$x] = $r['mobil'];
 			$a_email[$x] = $r['email'];
 			$x++;
@@ -5445,34 +5449,16 @@ function ordreside($id, $regnskab)
 		print "<tr><td style=\"color:$tekstcolor;\" title=\"$k_land\">" . findtekst('593|Lande', $sprog_id) . "</td><td colspan=\"2\"><input class = 'inputbox' type = 'text' style=\"width:200px\" name=\"land\" onfocus=\"document.forms[0].fokus.value=this.name;\"  value=\"$land\" onchange=\"javascript:docChange = true;\" $disabled></td></tr>\n";
 		if (!$sag_id && count($a_kontakt) <= 1) { #20140826 #20260409 show dropdown when multiple contacts
 			print "<tr><td>" . findtekst('2530|Att.', $sprog_id) . "</td><td colspan=\"2\"><input class = 'inputbox' type = 'text' style=\"width:200px\" name=\"kontakt\" onfocus=\"document.forms[0].fokus.value=this.name;\" value=\"$kontakt\" onchange=\"javascript:docChange = true;\" $disabled></td></tr>\n";
-		} else { #20260807 editable contact field with suggestions
-			if (empty($kontakt) && count($a_kontakt) > 0) $kontakt = $a_kontakt[0]; # default to first contact
-			print "<script language=\"javascript\" type=\"text/javascript\">\n";
-			print "var kontaktTlfMap = {};\n";
-			for ($y = 0; $y < count($a_kontakt); $y++) {
-				$jsName = json_encode(html_entity_decode($a_kontakt[$y], ENT_QUOTES, 'UTF-8'));
-				$jsTlf = json_encode(html_entity_decode($a_mobil[$y], ENT_QUOTES, 'UTF-8'));
-				print "kontaktTlfMap[$jsName] = $jsTlf;\n";
-			}
-			print "</script>\n";
-			print "<tr><td>" . findtekst('2530|Att.', $sprog_id) . "</td><td colspan=\"2\">";
-			print "<input class='inputbox' type='text' name='kontakt' id='kontakt_input' list='kontakt_options' style=\"width:200px\" value=\"$kontakt\" onchange=\"javascript:docChange = true;\" $disabled>\n";
-			print "<datalist id='kontakt_options'>\n";
-			for ($y = 0; $y < count($a_kontakt); $y++) {
-				print "<option value=\"$a_kontakt[$y]\"></option>\n";
-			}
-			print "</datalist>\n";
-			print "</td></tr>\n";
-			print "<tr><td>" . findtekst('2530|Att.', $sprog_id) . " " . strtolower(findtekst('49|Tlf', $sprog_id)) . "</td><td colspan=\"2\"><input class = 'inputbox' type = 'text' style=\"width:200px\" name=\"kontakt_tlf\" id=\"kontakt_tlf\" onfocus=\"document.forms[0].fokus.value=this.name;\" value=\"$kontakt_tlf\" onchange=\"javascript:docChange = true;\" $disabled></td></tr>\n";
-			print "<script language=\"javascript\" type=\"text/javascript\">
-							$('#kontakt_input').on('input change', function () {
-								var val = $(this).val();
-								if (kontaktTlfMap.hasOwnProperty(val)) {
-									$('#kontakt_tlf').val(kontaktTlfMap[val]);
-								}
-								docChange = true;
-							});
-						</script>\n";
+		} else { #20260807 #20261223 dropdown with all contacts and «-- Skriv selv --» again (SST-1223)
+			include_once(__DIR__ . '/orderIncludes/renderContactField.php');
+			$attLabel = findtekst('2530|Att.', $sprog_id);
+			print renderOrderContactField($kontakt, $a_kontakt_raw, $a_mobil, $kontakt_tlf, array(
+				'att' => $attLabel,
+				'att_tlf' => $attLabel . ' ' . strtolower(findtekst('49|Tlf', $sprog_id)),
+				'custom' => findtekst('debtor.order.contact_custom|-- Skriv selv --', $sprog_id),
+				'placeholder' => findtekst('debtor.order.contact_custom_placeholder|Skriv navn...', $sprog_id),
+				'list' => findtekst('debtor.order.contact_list|Liste', $sprog_id),
+			), !empty($disabled));
 		}
 		if (!$kundeordnr) $kundeordnr = '';
 		$kundeordnr_display = (is_numeric($kundeordnr) ? intval($kundeordnr) : $kundeordnr);
