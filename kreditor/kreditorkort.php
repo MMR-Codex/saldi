@@ -60,6 +60,7 @@
 //                The version comes straight after the account's id, before the contact persons, so a post that PHP cuts at max_input_vars still has it; a Gem without one is refused.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261223 CL/MMR SST-1190 review: the Fakturaliste links search the supplier orders for the stored account number, URL-encoded and not trimmed, so a padded account finds its own orders.
+//                 The value is empty on a new card, so its links raise no undefined-variable warning (Codex r7).
 
 @session_start();
 $s_id = session_id();
@@ -339,12 +340,14 @@ if ($menu != 'T') {
 }
 
 
+// SST-1190: the Kontonr search of the order list is exact, so the Fakturaliste links pass the stored value as it is
+// (empty on a new card).
+$kontonrSearch = '';
 if ($id > 0) {
 	$q = db_select("select * from adresser where id = '$id'", __FILE__ . " linje " . __LINE__);
 	$r = db_fetch_array($q);
 	$accountCard = $r ?: array(); // the row the fields are drawn from, for the form's version (account_card_version_field())
 	$kontonr = trim($r['kontonr']);
-	// SST-1190: the Kontonr search of the order list is exact, so its links pass the stored value as it is.
 	$kontonrSearch = urlencode((string) $r['kontonr']);
 	$firmanavn = htmlentities(trim($r['firmanavn']), ENT_COMPAT, $charset);
 	$addr1 = htmlentities(trim($r['addr1']), ENT_COMPAT, $charset);
