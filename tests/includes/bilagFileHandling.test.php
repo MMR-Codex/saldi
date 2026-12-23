@@ -163,6 +163,9 @@ namespace {
 	 *                 replaced during the conversion (swap) keep the image; the pdf check walks xref, trailer, catalogue and page tree; only a taken name is silent (SST-1085).
 	 *                 Codex round 2: wholePdf() draws an image on every page; bin/gs is the real Ghostscript when there is one; wrong generations, a missing page,
 	 *                 an image that cannot be drawn and a page that draws nothing keep the image; a whole multi-page pdf converts only when gs confirms it (SST-1085).
+	 * 20261223 CL/MMR Codex round 3: convert gets -compress (JPEG for a jpg, Zip otherwise); image data that stops early (Flate or JPEG, also with fitted /Length,
+	 *                 zero padding or an EOI after the cut), an encoding or colour space the check does not decode, an inline image and an image outside the
+	 *                 table keep the image; whole Flate and JPEG data still convert; the JPEG and ASCII85 decoders and ICC profiles are checked directly (SST-1085).
 	 */
 	final class bilagFileHandling extends TestCase
 	{
@@ -384,7 +387,7 @@ namespace {
 			$output = $this->browse("foto_'a'.jpg");
 			$this->assertNoShell();
 			$pool = '../documents/' . self::DB . '/pulje';
-			$this->assertMatchesRegularExpression('#^' . preg_quote("$pool/foto_'a'.jpg\npdf:$pool/.", '#') . '[0-9a-f]{16}\.convert\n$#', (string) file_get_contents($this->root . '/bin/convert.args'));
+			$this->assertMatchesRegularExpression('#^' . preg_quote("$pool/foto_'a'.jpg\n-compress\nJPEG\npdf:$pool/.", '#') . '[0-9a-f]{16}\.convert\n$#', (string) file_get_contents($this->root . '/bin/convert.args'));
 			$this->assertFileExists($this->pool("foto_'a'.pdf"));
 			$this->assertFileDoesNotExist($this->pool("foto_'a'.jpg"));
 			$this->assertStringContainsString('name="puljefil" value="foto_&#039;a&#039;.pdf"', $output);
@@ -408,7 +411,7 @@ namespace {
 			$pool = '../documents/' . self::DB . '/pulje';
 			// SST-1085: convert shrinks while it converts; mogrify never changes the original in place.
 			$this->assertFileDoesNotExist($this->root . '/bin/mogrify.args');
-			$this->assertMatchesRegularExpression('#^' . preg_quote("$pool/stor.jpg\n-resize\n76%\npdf:$pool/.", '#') . '[0-9a-f]{16}\.convert\n$#', (string) file_get_contents($this->root . '/bin/convert.args'));
+			$this->assertMatchesRegularExpression('#^' . preg_quote("$pool/stor.jpg\n-resize\n76%\n-compress\nJPEG\npdf:$pool/.", '#') . '[0-9a-f]{16}\.convert\n$#', (string) file_get_contents($this->root . '/bin/convert.args'));
 			$this->assertFileExists($this->pool('stor.pdf'));
 			$this->assertFileDoesNotExist($this->pool('stor.jpg'));
 		}
@@ -653,12 +656,17 @@ namespace {
 		/**
 		 * A small pdf that a reader opens and that draws on every page, as convert writes it: catalogue, page tree with
 		 * $pages pages, each page drawing one 2 x 2 grey image (Flate), a cross-reference table with the real offsets and
-		 * a trailer. $imageStream replaces the image's compressed bytes (a damaged image).
+		 * a trailer. $imageStream replaces the image's compressed bytes (a damaged image). $options (SST-1085, Codex round
+		 * 3): 'image' replaces the image's entries (size, colour space, filter), 'content' the page content, 'xobjects' the
+		 * page's XObject entries, and 'extra' adds objects by number (numbers left out of the table are free entries).
+		 *
+		 * @param array{image?: string, content?: string, xobjects?: string, extra?: array<int, string>} $options
 		 */
-		private static function wholePdf(int $pages = 1, ?string $imageStream = null): string
+		private static function wholePdf(int $pages = 1, ?string $imageStream = null, array $options = array()): string
 		{
 			$image = $imageStream ?? (string) gzcompress("\x00\x80\x80\xff");
-			$content = "q 20 0 0 20 0 0 cm /Im0 Do Q";
+			$entries = $options['image'] ?? '/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode';
+			$content = $options['content'] ?? 'q 20 0 0 20 0 0 cm /Im0 Do Q';
 			$kids = array();
 			for ($page = 0; $page < $pages; $page++) {
 				$kids[] = (6 + $page) . ' 0 R';
@@ -666,25 +674,161 @@ namespace {
 			$objects = array(
 				1 => '<< /Type /Catalog /Pages 2 0 R >>',
 				2 => '<< /Type /Pages /Kids [' . implode(' ', $kids) . "] /Count $pages >>",
-				3 => '<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ' . strlen($image) . " >>\nstream\n$image\nendstream",
+				3 => "<< /Type /XObject /Subtype /Image $entries /Length " . strlen($image) . " >>\nstream\n$image\nendstream",
 				4 => '<< /Length ' . strlen($content) . " >>\nstream\n$content\nendstream",
-				5 => '<< /XObject << /Im0 3 0 R >> >>',
+				5 => '<< /XObject << ' . ($options['xobjects'] ?? '/Im0 3 0 R') . ' >> >>',
 			);
 			for ($page = 0; $page < $pages; $page++) {
 				$objects[6 + $page] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources 5 0 R /Contents 4 0 R >>';
 			}
+			$objects += $options['extra'] ?? array();
+			ksort($objects);
 			$pdf = "%PDF-1.4\n";
 			$offsets = array();
 			foreach ($objects as $number => $body) {
-				$offsets[] = strlen($pdf);
+				$offsets[$number] = strlen($pdf);
 				$pdf .= "$number 0 obj\n$body\nendobj\n";
 			}
+			$size = max(array_keys($objects)) + 1;
 			$xref = strlen($pdf);
-			$pdf .= "xref\n0 " . (count($objects) + 1) . "\n0000000000 65535 f \n";
-			foreach ($offsets as $offset) {
-				$pdf .= sprintf("%010d 00000 n \n", $offset);
+			$pdf .= "xref\n0 $size\n0000000000 65535 f \n";
+			for ($number = 1; $number < $size; $number++) {
+				$pdf .= isset($offsets[$number]) ? sprintf("%010d 00000 n \n", $offsets[$number]) : "0000000000 00000 f \n";
 			}
-			return $pdf . "trailer\n<< /Size " . (count($objects) + 1) . " /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n";
+			return $pdf . "trailer\n<< /Size $size /Root 1 0 R >>\nstartxref\n$xref\n%%EOF\n";
+		}
+
+		/** A 48 x 32 colour JPEG as convert writes into a pdf (baseline, 4:2:0, here with a restart marker every 2 MCUs) (SST-1085). */
+		private static function jpeg(): string
+		{
+			return (string) base64_decode(
+				'/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUo'
+				. 'KSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAgADADASIAAhEB'
+				. 'AxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS'
+				. '0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKz'
+				. 'tLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgEC'
+				. 'BAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpj'
+				. 'ZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6'
+				. '/90ABAAC/9oADAMBAAIRAxEAPwCoWxKFLYGMe1E4GGAIz7c1aUI5KkDHuKrzQhEY8gYwK+UlFXVj1Y433TIlZgd/zFQMVVmdGTcQMnqc1o3ML+USpUgd'
+				. 'sVizKwkO8HaOPauqnRujSniufVM//9Dh5pETC7clu9V5UTbk8gkdTk1FcFt4Lfw9uhNODb48cAgd68JU1Fe6z1pVGlozvpDgbgRnjOfWmsz7WJdW7EVH'
+				. 'M6bd2eR16YNV2uBsKsW5OQMdK4abaWqPIR//0abkE4fJx6dqo3MQdWy3XtjNPmmZR8jnJGScDNU5biUqzdUHXPU189Tu1czlSqR96JlXluzs5U4IyOlZ'
+				. 'gLq2JMYzg+9bzncjHgA8ZrGvVKkFGyceldNrKwqWJltLQ//Z'
+			);
+		}
+
+		/** A 64 x 64 grey image, one shade per row, and its zlib data (SST-1085). @return array{0: string, 1: string} */
+		private static function greyImage(): array
+		{
+			$raw = '';
+			for ($row = 0; $row < 64; $row++) {
+				$raw .= str_repeat(chr($row * 4), 64);
+			}
+			return array($raw, (string) gzcompress($raw));
+		}
+
+		/** @return array<string, array{string}> Name => the pdf convert writes. */
+		public static function incompleteImageData(): array
+		{
+			list($raw, $flate) = self::greyImage();
+			$grey = array('image' => '/Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode');
+			$jpeg = self::jpeg();
+			$half = intdiv(strlen($jpeg), 2);
+			$rgb = array('image' => '/Width 48 /Height 32 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode');
+			return array(
+				'Flate data cut short, /Length and table fitted' => array(self::wholePdf(1, substr($flate, 0, intdiv(strlen($flate), 2)), $grey)),
+				'Flate data cut short and padded with zero bytes' => array(self::wholePdf(1, str_pad(substr($flate, 0, intdiv(strlen($flate), 2)), strlen($flate), "\0"), $grey)),
+				'Flate data whole, but only half the rows' => array(self::wholePdf(1, (string) gzcompress(substr($raw, 0, 2048)), $grey)),
+				'Flate data with bytes after its end' => array(self::wholePdf(1, $flate . 'more', $grey)),
+				'JPEG data cut short' => array(self::wholePdf(1, substr($jpeg, 0, $half), $rgb)),
+				'JPEG data cut short, EOI added' => array(self::wholePdf(1, substr($jpeg, 0, $half) . "\xFF\xD9", $rgb)),
+				'JPEG data cut short and padded with zero bytes' => array(self::wholePdf(1, str_pad(substr($jpeg, 0, $half), strlen($jpeg), "\0"), $rgb)),
+				'JPEG frame of another width than the image' => array(self::wholePdf(1, $jpeg, array('image' => str_replace('/Width 48', '/Width 47', $rgb['image'])))),
+				'an encoding the check does not decode (LZW)' => array(self::wholePdf(1, $flate, array('image' => str_replace('FlateDecode', 'LZWDecode', $grey['image'])))),
+				'Flate with a predictor' => array(self::wholePdf(1, $flate, array('image' => $grey['image'] . ' /DecodeParms << /Predictor 15 /Columns 64 >>'))),
+				'an inline image in the page content' => array(self::wholePdf(1, null, array('content' => "q 20 0 0 20 0 0 cm /Im0 Do Q BI /W 2 /H 2 /CS /G /BPC 8 ID \x00\x80\x80\xff EI"))),
+				'the page names an image that is not in the table' => array(self::wholePdf(1, null, array('xobjects' => '/Im0 3 0 R /Im1 40 0 R'))),
+			);
+		}
+
+		/**
+		 * SST-1085 (Codex round 3): Ghostscript draws an image whose data stops early (the rows it got, the rest blank)
+		 * and reports nothing. Image data that does not decode to its end, or that the check cannot decode, keeps the
+		 * image byte for byte, on the old page and through the helper the Bilagspulje calls: no pdf, no hidden file, no
+		 * reload. The data check runs before gs, so no case here needs the real one.
+		 */
+		#[DataProvider('incompleteImageData')]
+		public function testAPdfWhoseImageDataStopsEarlyKeepsTheImage(string $pdf): void
+		{
+			file_put_contents($this->root . '/bin/whole.pdf', $pdf);
+			touch($this->root . '/bin/convert-works');
+			file_put_contents($this->pool('scan.png'), 'png bytes');
+			$output = $this->browse('scan.png');
+			$this->assertSame(array('scan.png'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+			$this->assertSame('png bytes', file_get_contents($this->pool('scan.png')));
+			$this->assertStringNotContainsString('http-equiv="refresh"', $output);
+			$pool = '../documents/' . self::DB . '/pulje';
+			$this->assertSame('', bilagPoolConvertImage($pool, 'scan.png', $GLOBALS['exec_path']));
+			$this->assertSame(array('scan.png'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+			$read = bilagPdfRead($this->root . '/bin/whole.pdf');
+			$this->assertNotNull($read, 'the structure itself is sound; only the data check refuses it');
+			$this->assertFalse(bilagPdfDataComplete($read['pdf'], $read['objects'], $read['pages']));
+		}
+
+		/** @return array<string, array{string}> Name => a pdf whose image data is whole. */
+		public static function wholeImageData(): array
+		{
+			list(, $flate) = self::greyImage();
+			return array(
+				'Flate, 64 x 64 grey' => array(self::wholePdf(1, $flate, array('image' => '/Width 64 /Height 64 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [ /FlateDecode ]'))),
+				'JPEG, 48 x 32 colour with restart markers' => array(self::wholePdf(1, self::jpeg(), array('image' => '/Width 48 /Height 32 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [ /DCTDecode ]'))),
+			);
+		}
+
+		/** SST-1085 (Codex round 3): whole image data of both kinds convert writes still replaces the image, with the pdf byte for byte. */
+		#[DataProvider('wholeImageData')]
+		public function testWholeImageDataStillConverts(string $pdf): void
+		{
+			file_put_contents($this->root . '/bin/whole.pdf', $pdf);
+			touch($this->root . '/bin/convert-works');
+			file_put_contents($this->pool('scan.png'), 'png bytes');
+			$output = $this->browse('scan.png');
+			$this->assertSame(array('scan.pdf'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
+			$this->assertSame($pdf, file_get_contents($this->pool('scan.pdf')));
+			$this->assertStringContainsString('http-equiv="refresh"', $output);
+		}
+
+		/**
+		 * SST-1085 (Codex round 3): the decoders themselves. JPEG: whole data with restart markers, but not cut short, not
+		 * with EOI after a cut, not for another size or number of components, not progressive. ASCII85 (convert's ICC
+		 * profiles): z, a short last group and ~>; an ICC colour space counts the profile's /N, and a cut profile is refused.
+		 */
+		public function testTheImageDataDecodersReadToTheEnd(): void
+		{
+			$jpeg = self::jpeg();
+			$this->assertTrue(bilagJpegComplete($jpeg, 48, 32, 3));
+			$this->assertFalse(bilagJpegComplete(substr($jpeg, 0, -2), 48, 32, 3), 'no EOI');
+			$this->assertFalse(bilagJpegComplete(substr($jpeg, 0, -40) . "\xFF\xD9", 48, 32, 3), 'the last MCUs missing');
+			$this->assertFalse(bilagJpegComplete($jpeg . "\x00", 48, 32, 3), 'a byte after EOI');
+			$this->assertFalse(bilagJpegComplete($jpeg, 48, 40, 3), 'another height');
+			$this->assertFalse(bilagJpegComplete($jpeg, 48, 32, 1), 'another number of components');
+			$this->assertFalse(bilagJpegComplete(preg_replace('/\xFF\xC0/', "\xFF\xC2", $jpeg, 1), 48, 32, 3), 'progressive');
+			$this->assertSame('Man is ' . "\0\0\0\0" . ' profile', bilagAscii85("<~9jqo^BlbBs!!!!AE,ol/\nBl%>~>"));
+			$this->assertSame("\0\0\0\0", bilagAscii85('z~>'));
+			$this->assertNull(bilagAscii85('9jqo^Blb'), 'no ~>');
+			$this->assertNull(bilagAscii85('9jqo^B~>'), 'a last group of one character');
+			$this->assertNull(bilagAscii85('9jqo^vvvvv~>'), 'a character outside ! to u');
+			$image = '/Width 2 /Height 2 /ColorSpace 20 0 R /BitsPerComponent 8 /Filter /FlateDecode';
+			$profile = "<~9jqo^BlbBs!!!!AE,ol/Bl%>~>";
+			foreach (array($profile => true, substr($profile, 0, 10) => false) as $data => $whole) {
+				$pdf = self::wholePdf(1, (string) gzcompress(str_repeat("\x10\x20\x30", 4)), array('image' => $image, 'extra' => array(
+					20 => '[/ICCBased 21 0 R]',
+					21 => '<< /N 3 /Alternate /DeviceRGB /Filter /ASCII85Decode /Length ' . strlen($data) . " >>\nstream\n$data\nendstream",
+				)));
+				file_put_contents($this->root . '/check.pdf', $pdf);
+				$read = bilagPdfRead($this->root . '/check.pdf');
+				$this->assertNotNull($read);
+				$this->assertSame($whole, bilagPdfDataComplete($read['pdf'], $read['objects'], $read['pages']));
+			}
 		}
 
 		/** @return array<string, array{string[], string}> */

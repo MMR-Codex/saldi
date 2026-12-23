@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/bilagFileFunc.php --- ver 5.1.1 --- 2026-12-19 ---
+// --- includes/bilagFileFunc.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -44,6 +44,9 @@
 //                 The pdf check reads the file as a pdf reader does (xref, trailer, catalogue, page tree, a page), the image is taken out with one rename and removed only when it is still the converted file (bilagPoolSwapImage()).
 //                 The pdf check counts the pages of the whole page tree with generation numbers checked (bilagPdfPages()), and Ghostscript (gs in exec_path, as ps2pdf) must draw each of them (bbox device); without gs the image is kept.
 //                 Only a taken name or missing hard-link support is answered silently (bilagFileCall()); other file warnings are shown.
+// 20261223 CL/MMR SST-1085 Codex round 3: Ghostscript draws image data that stops early without a word, so the pdf check also decodes every stream to its end (bilagPdfDataComplete()).
+//                 convert gets -compress (JPEG for a jpg, Zip otherwise), so the image data is Flate (zlib to its end and checksum, exactly width x height) or baseline JPEG (every block decoded, EOI last).
+//                 Every page must draw images from the table; any other encoding, colour space, an inline image or a form is not trusted and the image is kept.
 
 /**
  * A voucher file name as a folder holds it: a bare name, never a path.
@@ -398,8 +401,10 @@ function bilagPoolPrepare($poolDir, $name, $execPath) {
  *
  * The image itself is only read: convert shrinks a file over 500 kB with -resize while it converts (mogrify used to
  * shrink the original in place) and writes a hidden temporary file in the pool (pdf: prefix, so the name needs no .pdf
- * and the Bilagspulje's folder sync, which lists *.pdf and *.xml, never sees it). The new file must come from a
- * convert that ends with status 0, and its structure and Ghostscript must both confirm every page (bilagPdfLooksComplete()). Then the
+ * and the Bilagspulje's folder sync, which lists *.pdf and *.xml, never sees it). -compress makes convert store the
+ * image data with the two encodings the check can decode to the end: JPEG for a jpg, Zip (Flate) for the others. The new
+ * file must come from a convert that ends with status 0, and its structure, its image data and Ghostscript must all
+ * confirm every page (bilagPdfLooksComplete()). Then the
  * image and the pdf change places in bilagPoolSwapImage(): only the very file that was converted is removed, and the
  * pdf never replaces an entry with its name. Any failure leaves the image (or a file that took its name meanwhile) and
  * an existing pdf byte for byte as they were, and the temporary file is removed.
@@ -419,7 +424,7 @@ function bilagPoolConvertImage($poolDir, $name, $execPath) {
 	$tmp = "$poolDir/." . bin2hex(random_bytes(8)) . '.convert';
 	$argv = array("$execPath/convert", "$poolDir/$name");
 	if ($image['size'] > 500000) array_push($argv, '-resize', round(50000000 / $image['size'], 0) . '%');
-	$argv[] = "pdf:$tmp";
+	array_push($argv, '-compress', in_array(strtolower($ext), array('jpg', 'jpeg'), true) ? 'JPEG' : 'Zip', "pdf:$tmp");
 	$published = bilagRunProgram($argv) === 0 && bilagPdfLooksComplete($tmp, $execPath) && bilagPoolSwapImage($poolDir, $name, $image, $tmp, $pdfName);
 	if (is_link($tmp) || is_file($tmp)) unlink($tmp);
 	return $published ? $pdfName : '';
@@ -473,24 +478,25 @@ function bilagPoolSwapImage($poolDir, $name, array $image, $pdf, $pdfName) {
 }
 
 /**
- * Whether a converted file is a pdf that opens and shows every page (SST-1085). Two readers must agree. First
- * bilagPdfPages() reads the structure as a pdf reader does and counts the pages of the whole page tree. Then
- * Ghostscript ($execPath/gs, the program behind ps2pdf that Saldi's printing already uses) draws every page with its
- * bbox device: it must end with status 0, report no error and give each page a drawn area, for exactly as many pages
- * as the tree has. An image whose data cannot be decoded, or a reference of the wrong kind, draws nothing or stops gs.
- * Without gs (not executable in $execPath) nothing can be confirmed, so the file is not trusted and the image is kept.
+ * Whether a converted file is a pdf that opens and shows every page whole (SST-1085). Three checks must agree. First
+ * bilagPdfRead() reads the structure as a pdf reader does and lists the pages of the whole page tree. Then
+ * bilagPdfDataComplete() decodes every stream of the file to its end and checks that each page draws its own images,
+ * so image data that stops early (Ghostscript draws the rows it got and reports nothing) is caught. Last Ghostscript
+ * ($execPath/gs, the program behind ps2pdf that Saldi's printing already uses) draws every page with its bbox device:
+ * it must end with status 0, report no error and give each page a drawn area, for exactly as many pages as the tree
+ * has. Without gs (not executable in $execPath) nothing can be confirmed, so the file is not trusted and the image is kept.
  *
  * @param string $path The file.
  * @param string $execPath The folder that holds gs (the same as for convert).
- * @return bool True when both readers confirm every page.
+ * @return bool True when all three checks confirm every page.
  */
 function bilagPdfLooksComplete($path, $execPath) {
-	$pages = bilagPdfPages($path);
-	if ($pages < 1 || !is_executable("$execPath/gs")) return false;
+	$read = bilagPdfRead($path);
+	if ($read === null || !bilagPdfDataComplete($read['pdf'], $read['objects'], $read['pages']) || !is_executable("$execPath/gs")) return false;
 	list($status, $output) = bilagRunProgramOutput(array("$execPath/gs", '-q', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-dPDFSTOPONERROR', '-dPDFSTOPONWARNING', '-sDEVICE=bbox', $path));
 	if ($status !== 0 || strpos($output, '****') !== false || stripos($output, 'error') !== false) return false;
 	preg_match_all('/^%%BoundingBox:\s*(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?\d+)\s*$/m', $output, $boxes, PREG_SET_ORDER);
-	if (count($boxes) !== $pages) return false;
+	if (count($boxes) !== count($read['pages'])) return false;
 	foreach ($boxes as $box) {
 		if ((int) $box[3] <= (int) $box[1] || (int) $box[4] <= (int) $box[2]) return false;
 	}
@@ -498,41 +504,55 @@ function bilagPdfLooksComplete($path, $execPath) {
 }
 
 /**
- * The number of pages of a pdf, read as a pdf reader reads it (SST-1085): %PDF- at the start, the last startxref and
- * %%EOF at the end, the classic cross-reference table it points at (every entry with its offset and generation), the
- * trailer's /Root, the catalogue (/Type /Catalog) and the whole page tree (bilagPdfPageTree()). Every reference must
- * name an object the table lists with the same generation, and that object must stand at its offset. A cross-reference
- * stream (PDF 1.5) is not read, so such a file is not trusted (convert writes the classic table).
+ * The number of pages of a pdf, read as bilagPdfRead() reads it.
  *
  * @param string $path The file.
  * @return int The pages, or 0 when anything in the chain is missing or wrong.
  */
 function bilagPdfPages($path) {
+	$read = bilagPdfRead($path);
+	return ($read === null) ? 0 : count($read['pages']);
+}
+
+/**
+ * Reads a pdf as a pdf reader does (SST-1085): %PDF- at the start, the last startxref and %%EOF at the end, the classic
+ * cross-reference table it points at (every entry with its offset and generation), the trailer's /Root, the catalogue
+ * (/Type /Catalog) and the whole page tree (bilagPdfPageTree()). Every reference must name an object the table lists
+ * with the same generation, and that object must stand at its offset. A cross-reference stream (PDF 1.5) is not read,
+ * so such a file is not trusted (convert writes the classic table).
+ *
+ * @param string $path The file.
+ * @return array{pdf: string, objects: array<int, array{0: int, 1: int}>, pages: array<int, array{0: int, 1: int}>}|null
+ *         The file, its table (object number => offset and generation) and its pages (object number and generation, in
+ *         page order), or null when anything in the chain is missing or wrong or the tree has no page.
+ */
+function bilagPdfRead($path) {
 	clearstatcache();
-	if (is_link($path) || !is_file($path)) return 0;
+	if (is_link($path) || !is_file($path)) return null;
 	$pdf = file_get_contents($path);
-	if (!is_string($pdf) || strncmp($pdf, '%PDF-', 5) !== 0) return 0;
+	if (!is_string($pdf) || strncmp($pdf, '%PDF-', 5) !== 0) return null;
 	$tail = max(0, strlen($pdf) - 1024);
-	if (!preg_match_all('/startxref\s+(\d+)\s+%%EOF/', $pdf, $end, PREG_SET_ORDER, $tail)) return 0;
+	if (!preg_match_all('/startxref\s+(\d+)\s+%%EOF/', $pdf, $end, PREG_SET_ORDER, $tail)) return null;
 	$pos = (int) $end[count($end) - 1][1];
-	if ($pos >= strlen($pdf) || !preg_match('/\Gxref\s+/', $pdf, $match, 0, $pos)) return 0;
+	if ($pos >= strlen($pdf) || !preg_match('/\Gxref\s+/', $pdf, $match, 0, $pos)) return null;
 	$pos += strlen($match[0]);
 	$objects = array();
 	while (preg_match('/\G(\d+)\s+(\d+)\s+/', $pdf, $section, 0, $pos)) {
 		$pos += strlen($section[0]);
-		if ((int) $section[2] > 1000000) return 0;
+		if ((int) $section[2] > 1000000) return null;
 		for ($i = 0; $i < (int) $section[2]; $i++) {
-			if (!preg_match('/\G(\d{10}) (\d{5}) ([nf])\s*/', $pdf, $entry, 0, $pos)) return 0;
+			if (!preg_match('/\G(\d{10}) (\d{5}) ([nf])\s*/', $pdf, $entry, 0, $pos)) return null;
 			$pos += strlen($entry[0]);
 			if ($entry[3] === 'n') $objects[(int) $section[1] + $i] = array((int) $entry[1], (int) $entry[2]);
 		}
 	}
-	if (!preg_match('/\Gtrailer\s*<<(.*?)>>\s*startxref/s', $pdf, $trailer, 0, $pos)) return 0;
-	if (!preg_match('#/Root\s+(\d+)\s+(\d+)\s+R#', $trailer[1], $root)) return 0;
+	if (!preg_match('/\Gtrailer\s*<<(.*?)>>\s*startxref/s', $pdf, $trailer, 0, $pos)) return null;
+	if (!preg_match('#/Root\s+(\d+)\s+(\d+)\s+R#', $trailer[1], $root)) return null;
 	$catalog = bilagPdfObject($pdf, $objects, (int) $root[1], (int) $root[2]);
-	if (!preg_match('#/Type\s*/Catalog(?![A-Za-z])#', $catalog) || !preg_match('#/Pages\s+(\d+)\s+(\d+)\s+R#', $catalog, $tree)) return 0;
-	$seen = array();
-	return max(0, bilagPdfPageTree($pdf, $objects, (int) $tree[1], (int) $tree[2], 0, $seen));
+	if (!preg_match('#/Type\s*/Catalog(?![A-Za-z])#', $catalog) || !preg_match('#/Pages\s+(\d+)\s+(\d+)\s+R#', $catalog, $tree)) return null;
+	$seen = $pages = array();
+	if (bilagPdfPageTree($pdf, $objects, (int) $tree[1], (int) $tree[2], 0, $seen, $pages) < 1) return null;
+	return array('pdf' => $pdf, 'objects' => $objects, 'pages' => $pages);
 }
 
 /**
@@ -545,23 +565,27 @@ function bilagPdfPages($path) {
  * @param int $generation The generation the reference names.
  * @param int $depth How deep the node is (a tree deeper than 32 levels is not trusted).
  * @param array<int, bool> $seen The nodes met so far (a node met twice is a loop).
+ * @param array<int, array{0: int, 1: int}> $pages Gets each page found (object number and generation), in page order.
  * @return int The pages, or -1 when the node or anything below it is missing or wrong.
  */
-function bilagPdfPageTree($pdf, array $objects, $number, $generation, $depth, array &$seen) {
+function bilagPdfPageTree($pdf, array $objects, $number, $generation, $depth, array &$seen, array &$pages) {
 	if ($depth > 32 || isset($seen[$number])) return -1;
 	$seen[$number] = true;
 	$node = bilagPdfObject($pdf, $objects, $number, $generation);
-	if (preg_match('#/Type\s*/Page(?![A-Za-z])#', $node)) return 1;
+	if (preg_match('#/Type\s*/Page(?![A-Za-z])#', $node)) {
+		$pages[] = array((int) $number, (int) $generation);
+		return 1;
+	}
 	if (!preg_match('#/Type\s*/Pages(?![A-Za-z])#', $node) || !preg_match('#/Count\s+(\d+)#', $node, $count)) return -1;
 	if (!preg_match('#/Kids\s*\[([^\]]*)\]#', $node, $kids) || trim(preg_replace('#\d+\s+\d+\s+R#', '', $kids[1])) !== '') return -1;
 	preg_match_all('#(\d+)\s+(\d+)\s+R#', $kids[1], $refs, PREG_SET_ORDER);
-	$pages = 0;
+	$below = 0;
 	foreach ($refs as $ref) {
-		$below = bilagPdfPageTree($pdf, $objects, (int) $ref[1], (int) $ref[2], $depth + 1, $seen);
-		if ($below < 0) return -1;
-		$pages += $below;
+		$found = bilagPdfPageTree($pdf, $objects, (int) $ref[1], (int) $ref[2], $depth + 1, $seen, $pages);
+		if ($found < 0) return -1;
+		$below += $found;
 	}
-	return ($pages === (int) $count[1]) ? $pages : -1;
+	return ($below === (int) $count[1]) ? $below : -1;
 }
 
 /**
@@ -578,6 +602,541 @@ function bilagPdfObject($pdf, array $objects, $number, $generation) {
 	if (!isset($objects[$number]) || $objects[$number][1] !== (int) $generation || $objects[$number][0] >= strlen($pdf)) return '';
 	if (!preg_match('/\G' . (int) $number . '\s+' . (int) $generation . '\s+obj\b(.*?)\bendobj\b/s', $pdf, $object, 0, $objects[$number][0])) return '';
 	return $object[1];
+}
+
+/**
+ * Whether every stream of a pdf decodes to its end and every page draws images whose data is whole (SST-1085, Codex
+ * round 3: Ghostscript draws an image whose data stops early, the missing rows blank, and reports nothing).
+ *
+ * Every object the table lists must stand at its offset; every stream must have the length its /Length names and
+ * decode completely (bilagPdfStreamData()), and every image stream (one with /Width and /Height, a page thumbnail too)
+ * must give exactly its width x height (bilagPdfImageComplete()). Each page must draw at least one image, every
+ * XObject it names must be such an image object from the table (no form, no other kind), its /Contents must be streams
+ * from the table, and they must not hold an inline image (BI ... ID ... EI), which no check here could decode.
+ *
+ * @param string $pdf The whole pdf.
+ * @param array<int, array{0: int, 1: int}> $objects Object number => offset and generation, from the table.
+ * @param array<int, array{0: int, 1: int}> $pages The pages (bilagPdfRead()).
+ * @return bool True when all of it holds.
+ */
+function bilagPdfDataComplete($pdf, array $objects, array $pages) {
+	if (count($objects) > 100000) return false;
+	$images = array();
+	foreach ($objects as $number => $entry) {
+		$stream = bilagPdfStream($pdf, $objects, $number, $entry[1]);
+		if ($stream === null) return false;
+		if ($stream['data'] === null) continue;
+		if (preg_match('#/Width(?![A-Za-z])#', $stream['dict']) || preg_match('#/Subtype\s*/Image(?![A-Za-z])#', $stream['dict'])) {
+			if (!bilagPdfImageComplete($pdf, $objects, $stream['dict'], $stream['data'])) return false;
+			if (preg_match('#/Subtype\s*/Image(?![A-Za-z])#', $stream['dict'])) $images[$number] = $entry[1];
+		} elseif (bilagPdfStreamData($pdf, $objects, $stream['dict'], $stream['data'], 0) === null) {
+			return false;
+		}
+	}
+	foreach ($pages as $page) {
+		$node = bilagPdfObject($pdf, $objects, $page[0], $page[1]);
+		$resources = bilagPdfDictValue($pdf, $objects, $node, 'Resources');
+		$xobjects = bilagPdfDictValue($pdf, $objects, $resources, 'XObject');
+		$inner = substr($xobjects, 2, -2);
+		if (substr($xobjects, 0, 2) !== '<<' || trim(preg_replace('#/[^\s/<>\[\]()]+\s*\d+\s+\d+\s+R#', '', $inner)) !== '') return false;
+		preg_match_all('#(\d+)\s+(\d+)\s+R#', $inner, $refs, PREG_SET_ORDER);
+		if (!$refs) return false;
+		foreach ($refs as $ref) {
+			if (!isset($images[(int) $ref[1]]) || $images[(int) $ref[1]] !== (int) $ref[2]) return false;
+		}
+		if (!preg_match('#/Contents\s*(\d+\s+\d+\s+R|\[[^\]]*\])#', $node, $contents) || !preg_match_all('#(\d+)\s+(\d+)\s+R#', $contents[1], $parts, PREG_SET_ORDER)) return false;
+		if (trim(preg_replace('#\d+\s+\d+\s+R#', '', trim($contents[1], '[]'))) !== '') return false;
+		foreach ($parts as $part) {
+			$stream = bilagPdfStream($pdf, $objects, (int) $part[1], (int) $part[2]);
+			$data = ($stream === null || $stream['data'] === null) ? null : bilagPdfStreamData($pdf, $objects, $stream['dict'], $stream['data'], 1000000);
+			if ($data === null || !is_string($data[1]) || preg_match('/(?<![^\s\]\)>])BI(?=\s)/', $data[1])) return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * One object of a pdf as a dictionary and, when it is a stream, the stream's bytes: the object must stand at the offset
+ * the table lists with the generation the reference names; a stream's data is exactly /Length bytes (a number or a
+ * reference to one) and must be followed by endstream.
+ *
+ * @param string $pdf The whole pdf.
+ * @param array<int, array{0: int, 1: int}> $objects Object number => offset and generation, from the table.
+ * @param int $number The object's number.
+ * @param int $generation The generation the reference names.
+ * @return array{dict: string, data: string|null}|null The dictionary ('' for an object that is no dictionary) and the
+ *         stream's bytes (null for no stream), or null when the object is not where and what the table says.
+ */
+function bilagPdfStream($pdf, array $objects, $number, $generation) {
+	if (!isset($objects[$number]) || $objects[$number][1] !== (int) $generation) return null;
+	if (!preg_match('/\G' . (int) $number . '\s+' . (int) $generation . '\s+obj\s*/', $pdf, $head, 0, $objects[$number][0])) return null;
+	$start = $objects[$number][0] + strlen($head[0]);
+	if (substr($pdf, $start, 2) !== '<<') return array('dict' => '', 'data' => null);
+	$end = bilagPdfDictEnd($pdf, $start);
+	if ($end < 0) return null;
+	$dict = substr($pdf, $start, $end - $start);
+	if (!preg_match('/\G\s*stream(?:\r\n|\n)/', $pdf, $open, 0, $end)) return array('dict' => $dict, 'data' => null);
+	$length = bilagPdfDictValue($pdf, $objects, $dict, 'Length');
+	if (!preg_match('/^\d{1,10}$/', $length)) return null;
+	$from = $end + strlen($open[0]);
+	$data = (string) substr($pdf, $from, (int) $length);
+	if (strlen($data) !== (int) $length || !preg_match('/\G(?:\r\n|\r|\n)?endstream(?![A-Za-z])/', $pdf, $close, 0, $from + (int) $length)) return null;
+	return array('dict' => $dict, 'data' => $data);
+}
+
+/**
+ * Where a pdf dictionary that starts at $pos ("<<") ends: just after its own ">>", past nested dictionaries, strings
+ * ((...) with escapes and nesting, <hex>) and names.
+ *
+ * @param string $pdf The whole pdf.
+ * @param int $pos Where the dictionary's "<<" stands.
+ * @return int The position after its ">>", or -1 when it does not end.
+ */
+function bilagPdfDictEnd($pdf, $pos) {
+	$size = strlen($pdf);
+	$depth = 0;
+	while ($pos < $size) {
+		$pair = substr($pdf, $pos, 2);
+		if ($pair === '<<' || $pair === '>>') {
+			$depth += ($pair === '<<') ? 1 : -1;
+			$pos += 2;
+			if ($depth === 0) return $pos;
+			continue;
+		}
+		if ($pdf[$pos] === '(') {
+			$nested = 0;
+			for (; $pos < $size; $pos++) {
+				if ($pdf[$pos] === '\\') {
+					$pos++;
+				} elseif ($pdf[$pos] === '(') {
+					$nested++;
+				} elseif ($pdf[$pos] === ')' && --$nested === 0) {
+					break;
+				}
+			}
+		} elseif ($pdf[$pos] === '<') {
+			$close = strpos($pdf, '>', $pos);
+			if ($close === false) return -1;
+			$pos = $close;
+		}
+		$pos++;
+	}
+	return -1;
+}
+
+/**
+ * The value of one key of a pdf dictionary, with a reference ("<n> <gen> R") followed to the object it names (as the
+ * table lists it): a number, a name, an array or a dictionary as text.
+ *
+ * @param string $pdf The whole pdf.
+ * @param array<int, array{0: int, 1: int}> $objects Object number => offset and generation, from the table.
+ * @param string $dict The dictionary's text.
+ * @param string $key The key without its slash, e.g. "Length".
+ * @return string The value, trimmed; '' when the key is missing or its reference leads nowhere.
+ */
+function bilagPdfDictValue($pdf, array $objects, $dict, $key) {
+	if (!preg_match('#/' . preg_quote($key, '#') . '(?![A-Za-z0-9])\s*#', (string) $dict, $match, PREG_OFFSET_CAPTURE)) return '';
+	$pos = $match[0][1] + strlen($match[0][0]);
+	if (preg_match('#\G(\d+)\s+(\d+)\s+R(?![A-Za-z])#', $dict, $ref, 0, $pos)) {
+		$text = trim(bilagPdfObject($pdf, $objects, (int) $ref[1], (int) $ref[2]));
+		if (substr($text, 0, 2) !== '<<') return $text;
+		$end = bilagPdfDictEnd($text, 0);
+		return ($end < 0) ? '' : substr($text, 0, $end);
+	}
+	if (substr($dict, $pos, 2) === '<<') {
+		$end = bilagPdfDictEnd($dict, $pos);
+		return ($end < 0) ? '' : substr($dict, $pos, $end - $pos);
+	}
+	if (preg_match('#\G(\[[^\]]*\]|/[^\s/<>\[\]()]+|[-+]?\d+(?:\.\d+)?|true|false)#', $dict, $value, 0, $pos)) return $value[1];
+	return '';
+}
+
+/**
+ * Decodes one stream's data through its filters, to the end (SST-1085). Only the filters convert writes are read:
+ * ASCII85Decode (first), FlateDecode or DCTDecode (last, DCT only for an image); /DecodeParms, an external file (/F)
+ * and any other filter are not trusted. Flate must reach the end of its zlib stream, whose checksum then covers every
+ * byte, with no byte left over (bilagFlateLength()).
+ *
+ * @param string $pdf The whole pdf.
+ * @param array<int, array{0: int, 1: int}> $objects Object number => offset and generation, from the table.
+ * @param string $dict The stream's dictionary.
+ * @param string $data The stream's bytes.
+ * @param int $keep Up to how many decoded bytes to return (0 = none, only the length); more than that is not trusted.
+ * @return array{0: int, 1: string|null, 2: string}|null The decoded length, the decoded bytes (null when not kept, or
+ *         for DCT the JPEG data itself) and the last filter ('' for none), or null when the data does not decode whole.
+ */
+function bilagPdfStreamData($pdf, array $objects, $dict, $data, $keep) {
+	if (preg_match('#/(DecodeParms|DP|F|FFilter|FDecodeParms)(?![A-Za-z0-9])#', $dict)) return null;
+	$filter = bilagPdfDictValue($pdf, $objects, $dict, 'Filter');
+	if (preg_match('#/(?:Filter)(?![A-Za-z0-9])#', $dict) && $filter === '') return null;
+	preg_match_all('#/([A-Za-z0-9]+)#', $filter, $names);
+	$filters = $names[1];
+	if (trim(preg_replace('#/[A-Za-z0-9]+#', '', trim($filter, '[]'))) !== '' || count($filters) > 2) return null;
+	if ($filters && $filters[0] === 'ASCII85Decode') {
+		$data = bilagAscii85($data);
+		if ($data === null) return null;
+		array_shift($filters);
+	}
+	if (!$filters) return ($keep > 0 && strlen($data) > $keep) ? null : array(strlen($data), ($keep > 0) ? $data : null, '');
+	if (count($filters) > 1) return null;
+	if ($filters[0] === 'DCTDecode') return array(strlen($data), $data, 'DCTDecode');
+	if ($filters[0] !== 'FlateDecode') return null;
+	$flate = bilagFlateLength($data, $keep);
+	return ($flate === null) ? null : array($flate[0], $flate[1], 'FlateDecode');
+}
+
+/**
+ * Whether one image stream of a pdf holds a whole image (SST-1085): /Width and /Height (1 to 65535), 8 bits per
+ * component for JPEG (1, 2, 4, 8 or 16 otherwise), a colour space whose number of components is known (DeviceGray,
+ * DeviceRGB, DeviceCMYK, or ICCBased with /N 1, 3 or 4), or /ImageMask true (one bit). JPEG data must decode to its last
+ * block (bilagJpegComplete()); other data must decode to exactly height rows of width x components x bits.
+ *
+ * @param string $pdf The whole pdf.
+ * @param array<int, array{0: int, 1: int}> $objects Object number => offset and generation, from the table.
+ * @param string $dict The image's dictionary.
+ * @param string $data The image's stream bytes.
+ * @return bool True when the image data is whole.
+ */
+function bilagPdfImageComplete($pdf, array $objects, $dict, $data) {
+	$width = bilagPdfDictValue($pdf, $objects, $dict, 'Width');
+	$height = bilagPdfDictValue($pdf, $objects, $dict, 'Height');
+	if (!preg_match('/^\d{1,5}$/', $width) || !preg_match('/^\d{1,5}$/', $height) || (int) $width < 1 || (int) $height < 1 || (int) $width > 65535 || (int) $height > 65535) return false;
+	if (bilagPdfDictValue($pdf, $objects, $dict, 'ImageMask') === 'true') {
+		$components = 1;
+		$bits = '1';
+	} else {
+		$bits = bilagPdfDictValue($pdf, $objects, $dict, 'BitsPerComponent');
+		$components = bilagPdfComponents($pdf, $objects, bilagPdfDictValue($pdf, $objects, $dict, 'ColorSpace'));
+	}
+	if ($components < 1 || !in_array($bits, array('1', '2', '4', '8', '16'), true)) return false;
+	$decoded = bilagPdfStreamData($pdf, $objects, $dict, $data, 0);
+	if ($decoded === null) return false;
+	if ($decoded[2] === 'DCTDecode') return $bits === '8' && bilagJpegComplete($decoded[1], (int) $width, (int) $height, $components);
+	return $decoded[0] === (int) $height * intdiv((int) $width * $components * (int) $bits + 7, 8);
+}
+
+/**
+ * The number of colour components of a pdf colour space convert writes: DeviceGray 1, DeviceRGB 3, DeviceCMYK 4, or
+ * [/ICCBased <profile>] with the profile stream's /N (1, 3 or 4). The profile itself is checked with the other streams.
+ *
+ * @param string $pdf The whole pdf.
+ * @param array<int, array{0: int, 1: int}> $objects Object number => offset and generation, from the table.
+ * @param string $space The colour space (bilagPdfDictValue()).
+ * @return int The components, or 0 for a colour space that is not trusted (Indexed, Separation, a pattern ...).
+ */
+function bilagPdfComponents($pdf, array $objects, $space) {
+	$device = array('/DeviceGray' => 1, '/DeviceRGB' => 3, '/DeviceCMYK' => 4);
+	if (isset($device[$space])) return $device[$space];
+	if (!preg_match('#^\[\s*/ICCBased\s+(\d+)\s+(\d+)\s+R\s*\]$#', $space, $ref)) return 0;
+	$profile = bilagPdfStream($pdf, $objects, (int) $ref[1], (int) $ref[2]);
+	if ($profile === null || $profile['data'] === null) return 0;
+	$count = bilagPdfDictValue($pdf, $objects, $profile['dict'], 'N');
+	return in_array($count, array('1', '3', '4'), true) ? (int) $count : 0;
+}
+
+/**
+ * Inflates zlib data to its end, in steps of 4 kB so a large image is counted rather than held (SST-1085). The data is
+ * whole only when inflate reaches the end of the zlib stream (its Adler-32 checksum over every decoded byte then
+ * matches) and has read every byte given. inflate's own warning about broken data is answered here (the data is not
+ * whole); every other warning goes on to the error handler that was there before (or PHP's own).
+ *
+ * @param string $data The zlib data.
+ * @param int $keep Up to how many decoded bytes to return (0 = none); more than that is not trusted.
+ * @return array{0: int, 1: string|null}|null The decoded length and, when kept, the bytes; null when not whole.
+ */
+function bilagFlateLength($data, $keep) {
+	if (!function_exists('inflate_init') || $data === '') return null;
+	$context = inflate_init(ZLIB_ENCODING_DEFLATE);
+	if ($context === false) return null;
+	$broken = false;
+	$previous = null;
+	$previous = set_error_handler(function ($errno, $message, $file = '', $line = 0) use (&$broken, &$previous) {
+		if (strncmp((string) $message, 'inflate_add(): ', 15) === 0) {
+			$broken = true;
+			return true;
+		}
+		return is_callable($previous) ? (bool) call_user_func($previous, $errno, $message, $file, $line) : false;
+	});
+	$length = 0;
+	$kept = '';
+	$size = strlen($data);
+	try {
+		for ($at = 0; $at < $size && !$broken; $at += 4096) {
+			$out = inflate_add($context, substr($data, $at, 4096), ($at + 4096 >= $size) ? ZLIB_FINISH : ZLIB_SYNC_FLUSH);
+			if ($out === false) break;
+			$length += strlen($out);
+			if ($keep > 0) $kept .= $out;
+			if (($keep > 0 && strlen($kept) > $keep) || inflate_get_status($context) === ZLIB_STREAM_END) break;
+		}
+	} finally {
+		restore_error_handler();
+	}
+	if ($broken || ($keep > 0 && strlen($kept) > $keep) || inflate_get_status($context) !== ZLIB_STREAM_END || inflate_get_read_len($context) !== $size) return null;
+	return array($length, ($keep > 0) ? $kept : null);
+}
+
+/**
+ * Decodes ASCII85 data (the filter convert uses for an ICC profile): groups of five characters ! to u, z for four zero
+ * bytes, white space ignored, ending with ~>.
+ *
+ * @param string $data The encoded data.
+ * @return string|null The bytes, or null when the data is not whole ASCII85.
+ */
+function bilagAscii85($data) {
+	$data = (string) preg_replace('/\s+/', '', (string) $data);
+	if (substr($data, -2) !== '~>') return null;
+	$data = substr($data, (strncmp($data, '<~', 2) === 0) ? 2 : 0, -2);
+	$out = '';
+	$group = array();
+	$size = strlen($data);
+	for ($i = 0; $i <= $size; $i++) {
+		if ($i === $size) {
+			if (count($group) === 1) return null;
+			if (!$group) break;
+			$missing = 5 - count($group);
+			$group = array_pad($group, 5, 84);
+		} elseif ($data[$i] === 'z' && !$group) {
+			$out .= "\0\0\0\0";
+			continue;
+		} else {
+			$value = ord($data[$i]) - 33;
+			if ($value < 0 || $value > 84) return null;
+			$group[] = $value;
+			$missing = 0;
+		}
+		if (count($group) < 5) continue;
+		$number = (((($group[0] * 85 + $group[1]) * 85 + $group[2]) * 85 + $group[3]) * 85) + $group[4];
+		if ($number > 0xFFFFFFFF) return null;
+		$out .= substr(pack('N', $number), 0, 4 - $missing);
+		$group = array();
+	}
+	return $out;
+}
+
+/**
+ * Whether JPEG data (a pdf's DCTDecode image) decodes to its last block (SST-1085): SOI, quantisation and Huffman
+ * tables, one baseline frame (SOF0 or SOF1, 8 bits) with the image's width, height and components, one scan that holds
+ * every component, then the entropy-coded data decoded block by block (every Huffman code must exist and every block must
+ * stay inside its 64 coefficients) for all MCUs, with each restart marker where DRI puts it, and EOI as the last bytes.
+ * Data that stops early, or reaches a marker before the last block, is not whole. A progressive, lossless or arithmetic
+ * coded JPEG is not read, so it is not trusted (convert writes baseline JPEG).
+ *
+ * @param string $jpg The JPEG data.
+ * @param int $width The image's /Width.
+ * @param int $height The image's /Height.
+ * @param int $components The colour space's components.
+ * @return bool True when every block decodes and EOI ends the data.
+ */
+function bilagJpegComplete($jpg, $width, $height, $components) {
+	$size = strlen((string) $jpg);
+	if ($size < 4 || strncmp($jpg, "\xFF\xD8", 2) !== 0) return false;
+	$pos = 2;
+	$tables = array(array(), array());
+	$quant = $frame = array();
+	$interval = 0;
+	while ($pos < $size) {
+		if ($jpg[$pos] !== "\xFF") return false;
+		while ($pos < $size && $jpg[$pos] === "\xFF") $pos++;
+		if ($pos + 3 > $size) return false;
+		$marker = ord($jpg[$pos]);
+		$length = (ord($jpg[$pos + 1]) << 8) | ord($jpg[$pos + 2]);
+		if (in_array($marker, array(0x00, 0x01, 0xD8, 0xD9), true) || ($marker >= 0xD0 && $marker <= 0xD7) || $length < 2 || $pos + 1 + $length > $size) return false;
+		$segment = substr($jpg, $pos + 3, $length - 2);
+		$pos += 1 + $length;
+		if ($marker === 0xDB) {
+			for ($at = 0; $at < strlen($segment); $at += 1 + ((ord($segment[$at]) >> 4) ? 128 : 64)) {
+				if (ord($segment[$at]) >> 4 > 1 || (ord($segment[$at]) & 15) > 3) return false;
+				$quant[ord($segment[$at]) & 15] = true;
+			}
+			if ($at !== strlen($segment)) return false;
+		} elseif ($marker === 0xC4) {
+			if (!bilagJpegHuffmanTables($segment, $tables)) return false;
+		} elseif ($marker === 0xC0 || $marker === 0xC1) {
+			if ($frame || strlen($segment) < 6 || ord($segment[0]) !== 8) return false;
+			$frame = unpack('nheight/nwidth/Ccount', substr($segment, 1, 5));
+			if ($frame['height'] !== $height || $frame['width'] !== $width || $frame['count'] !== $components || strlen($segment) !== 6 + 3 * $components) return false;
+			$frame['parts'] = array();
+			for ($i = 0; $i < $components; $i++) {
+				$h = ord($segment[7 + 3 * $i]) >> 4;
+				$v = ord($segment[7 + 3 * $i]) & 15;
+				if ($h < 1 || $h > 4 || $v < 1 || $v > 4 || !isset($quant[ord($segment[8 + 3 * $i])]) || isset($frame['parts'][ord($segment[6 + 3 * $i])])) return false;
+				$frame['parts'][ord($segment[6 + 3 * $i])] = array($h, $v);
+			}
+		} elseif ($marker === 0xDD) {
+			if (strlen($segment) !== 2) return false;
+			$interval = (ord($segment[0]) << 8) | ord($segment[1]);
+		} elseif ($marker === 0xDA) {
+			return bilagJpegScan($jpg, $pos, $segment, $frame, $tables, $interval);
+		} elseif (($marker >= 0xC2 && $marker <= 0xCF) || $marker === 0xDC) {
+			return false;
+		}
+	}
+	return false;
+}
+
+/**
+ * Reads one DHT segment of a JPEG into canonical Huffman tables (as in ITU T.81 F.2.2.3): for each code length the
+ * largest code, the smallest code and where its values start, and a lookup of the next 8 bits for the codes up to 8 bits
+ * long (len 0 = a longer code).
+ *
+ * @param string $segment The segment without marker and length.
+ * @param array<int, array<int, array{max: int[], min: int[], first: int[], values: int[], len: int[], val: int[]}>> $tables DC (0) and AC (1)
+ *        tables by id; gets the tables of this segment.
+ * @return bool False when the segment is not a set of valid tables.
+ */
+function bilagJpegHuffmanTables($segment, array &$tables) {
+	$at = 0;
+	$size = strlen($segment);
+	while ($at < $size) {
+		if ($at + 17 > $size || ord($segment[$at]) >> 4 > 1 || (ord($segment[$at]) & 15) > 3) return false;
+		$class = ord($segment[$at]) >> 4;
+		$id = ord($segment[$at]) & 15;
+		$counts = array_values(unpack('C16', substr($segment, $at + 1, 16)));
+		$total = array_sum($counts);
+		if ($total < 1 || $total > 256 || $at + 17 + $total > $size) return false;
+		$table = array('max' => array(), 'min' => array(), 'first' => array(), 'values' => array_values(unpack("C$total", substr($segment, $at + 17, $total))));
+		$code = $index = 0;
+		for ($bits = 1; $bits <= 16; $bits++) {
+			$table['first'][$bits] = $index;
+			$table['min'][$bits] = $code;
+			$code += $counts[$bits - 1];
+			$index += $counts[$bits - 1];
+			if ($code > (1 << $bits)) return false;
+			$table['max'][$bits] = $counts[$bits - 1] ? $code - 1 : -1;
+			$code <<= 1;
+		}
+		$table['len'] = $table['val'] = array_fill(0, 256, 0);
+		for ($bits = 1; $bits <= 8; $bits++) {
+			for ($i = 0; $i < $counts[$bits - 1]; $i++) {
+				$first = ($table['min'][$bits] + $i) << (8 - $bits);
+				for ($fill = 0; $fill < (1 << (8 - $bits)); $fill++) {
+					$table['len'][$first + $fill] = $bits;
+					$table['val'][$first + $fill] = $table['values'][$table['first'][$bits] + $i];
+				}
+			}
+		}
+		$tables[$class][$id] = $table;
+		$at += 17 + $total;
+	}
+	return true;
+}
+
+/**
+ * Decodes the entropy-coded data of a baseline JPEG's one scan (see bilagJpegComplete()). The data after SOS must hold
+ * exactly the restart markers RST0-7 in turn that DRI asks for and end with EOI as its last two bytes; no other marker.
+ * Each restart interval (the whole scan without DRI) is decoded on its own, with the stuffed 0x00 after a 0xFF data byte
+ * removed: every block of each of its MCUs (Huffman DC size and its bits, then AC run and size codes to the end of block
+ * or coefficient 63), and the blocks must use up its bytes, the last one only partly (padding).
+ *
+ * @param string $jpg The JPEG data.
+ * @param int $pos Where the entropy-coded data starts (after the SOS segment).
+ * @param string $segment The SOS segment without marker and length.
+ * @param array{height: int, width: int, count: int, parts: array<int, array{0: int, 1: int}>} $frame The frame (SOF).
+ * @param array<int, array<int, array{max: int[], min: int[], first: int[], values: int[], len: int[], val: int[]}>> $tables The Huffman tables.
+ * @param int $interval MCUs between restart markers (0 = none).
+ * @return bool True when every block decodes, the data is used up and EOI ends it.
+ */
+function bilagJpegScan($jpg, $pos, $segment, array $frame, array $tables, $interval) {
+	if (!$frame || strlen($segment) !== 4 + 2 * $frame['count'] || ord($segment[0]) !== $frame['count'] || substr($segment, -3) !== "\x00\x3F\x00") return false;
+	$blocks = $seen = array();
+	for ($i = 0; $i < $frame['count']; $i++) {
+		$id = ord($segment[1 + 2 * $i]);
+		$dc = ord($segment[2 + 2 * $i]) >> 4;
+		$ac = ord($segment[2 + 2 * $i]) & 15;
+		if (!isset($frame['parts'][$id]) || isset($seen[$id]) || !isset($tables[0][$dc]) || !isset($tables[1][$ac])) return false;
+		$seen[$id] = true;
+		$repeat = ($frame['count'] === 1) ? 1 : $frame['parts'][$id][0] * $frame['parts'][$id][1];
+		for ($j = 0; $j < $repeat; $j++) {
+			$blocks[] = array($tables[0][$dc], $tables[1][$ac]);
+		}
+	}
+	if ($frame['count'] === 1) {
+		$mcus = intdiv($frame['width'] + 7, 8) * intdiv($frame['height'] + 7, 8);
+	} else {
+		$maxH = max(array_column($frame['parts'], 0));
+		$maxV = max(array_column($frame['parts'], 1));
+		$mcus = intdiv($frame['width'] + 8 * $maxH - 1, 8 * $maxH) * intdiv($frame['height'] + 8 * $maxV - 1, 8 * $maxV);
+	}
+	$intervals = ($interval > 0) ? intdiv($mcus + $interval - 1, $interval) : 1;
+	$scan = substr($jpg, $pos);
+	preg_match_all('/\xFF+([\x01-\xFE])/', $scan, $markers, PREG_OFFSET_CAPTURE);
+	if (count($markers[0]) !== $intervals) return false;
+	$from = 0;
+	foreach ($markers[0] as $number => $marker) {
+		$last = ($number === $intervals - 1);
+		$expected = $last ? "\xD9" : chr(0xD0 + $number % 8);
+		if ($markers[1][$number][0] !== $expected || ($last && $marker[1] + strlen($marker[0]) !== strlen($scan))) return false;
+		$count = ($last) ? $mcus - $number * $interval : $interval;
+		$data = str_replace("\xFF\x00", "\xFF", substr($scan, $from, $marker[1] - $from));
+		if (!bilagJpegInterval($data, $blocks, $count)) return false;
+		$from = $marker[1] + strlen($marker[0]);
+	}
+	return true;
+}
+
+/**
+ * Decodes the blocks of $count MCUs from one restart interval of a baseline JPEG scan (stuffing already removed). A
+ * Huffman code of up to 8 bits is found with the table's 256-entry lookup, a longer one by its length (ITU T.81 F.2.2.3).
+ * Bits past the end read as 1 only so the loop can finish; the blocks must then not have needed them, and they must
+ * end in the data's last byte.
+ *
+ * @param string $data The interval's entropy-coded bytes.
+ * @param array<int, array{0: array, 1: array}> $blocks The DC and AC table of each block of an MCU, in order.
+ * @param int $count How many MCUs the interval holds.
+ * @return bool True when every block decodes and uses up the data.
+ */
+function bilagJpegInterval($data, array $blocks, $count) {
+	$size = strlen($data);
+	$pos = $bits = $buffer = 0;
+	for ($mcu = 0; $mcu < $count; $mcu++) {
+		foreach ($blocks as $block) {
+			$table = $block[0];
+			for ($k = 0; $k < 64;) {
+				while ($bits <= 24) {
+					$buffer = (($buffer << 8) | (($pos < $size) ? ord($data[$pos]) : 0xFF)) & 0xFFFFFFFF;
+					$pos++;
+					$bits += 8;
+				}
+				$peek = ($buffer >> ($bits - 8)) & 0xFF;
+				$length = $table['len'][$peek];
+				if ($length > 0) {
+					$symbol = $table['val'][$peek];
+				} else {
+					for ($length = 9; $length <= 16; $length++) {
+						$code = ($buffer >> ($bits - $length)) & ((1 << $length) - 1);
+						if ($code <= $table['max'][$length]) break;
+					}
+					if ($length > 16) return false;
+					$symbol = $table['values'][$table['first'][$length] + $code - $table['min'][$length]];
+				}
+				$bits -= $length;
+				if ($k === 0) {
+					if ($symbol > 11) return false;
+					$extra = $symbol;
+					$table = $block[1];
+					$k = 1;
+				} elseif ($symbol === 0) {
+					break;
+				} elseif ($symbol === 0xF0) {
+					$k += 16;
+					if ($k > 64) return false;
+					continue;
+				} else {
+					$k += ($symbol >> 4) + 1;
+					$extra = $symbol & 15;
+					if ($k > 64 || $extra === 0 || $extra > 10) return false;
+				}
+				while ($bits < $extra) {
+					$buffer = (($buffer << 8) | (($pos < $size) ? ord($data[$pos]) : 0xFF)) & 0xFFFFFFFF;
+					$pos++;
+					$bits += 8;
+				}
+				$bits -= $extra;
+			}
+		}
+	}
+	$used = $pos * 8 - $bits;
+	return $used <= $size * 8 && intdiv($used + 7, 8) === $size;
 }
 
 /**
