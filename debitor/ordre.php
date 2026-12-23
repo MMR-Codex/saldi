@@ -315,7 +315,7 @@
 //                 Those fields are drawn disabled and not posted, so the save no longer stores them blank or reads the customer card again.
 //                 Gem on an OT keeps its delivery date (also with quick invoicing) and no longer changes the customer's delivery addresses.
 //                 Opening an OT (or showing its delivery address) no longer fills an empty delivery address from the customer's primary one.
-//                 The print/send handler and the request reads of the save use ifset() instead of the legacy if_isset() (not kontonr and konto_id, which #1590 rewrites), so a field the OT does not post raises no warning.
+//                 The print/send handler and the request reads of the save use ifset() instead of the legacy if_isset(), so a field the OT does not post raises no warning.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -1614,8 +1614,8 @@ if ($b_submit) {
 	$ordrenr = $_POST['ordrenr'];
 	$kred_ord_id = $_POST['kred_ord_id'];
 	$art = $_POST['art'];
-	$kontonr = db_escape_string(if_isset($_POST, 0, 'kontonr')); //don't cast to int, until tables are all updated such that no values like; 002343, 0048322, etc. which are currently valid, but would be changed if cast to int. # SD-639: was raw request input reaching the SQL below unescaped
-	$rb = if_isset($_POST, 0, 'konto_id');
+	$kontonr = db_escape_string(ifset($_POST, 'kontonr', 0)); //don't cast to int, until tables are all updated such that no values like; 002343, 0048322, etc. which are currently valid, but would be changed if cast to int. # SD-639: was raw request input reaching the SQL below unescaped
+	$rb = ifset($_POST, 'konto_id', 0);
 	$konto_id = (int)$rb; #20210719
 	if ($id && $kontonr && !$konto_id) { #20150222
 		$r = db_fetch_array(db_select("select id from adresser where kontonr = '$kontonr' and art = 'D'", __FILE__ . " linje " . __LINE__));
