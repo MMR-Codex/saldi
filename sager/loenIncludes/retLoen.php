@@ -53,6 +53,8 @@
 // 20261218 LOE SST-937 The created/transferred/approved/rejected dates go through datotidTilDatoOgTid(), so a text value cannot stop the slip page with a date() TypeError.
 // 20261218 LOE SST-937 (review) The four slip dates are trimmed before the date rows are drawn, so a space-only value omits the row and does not hide the approved date.
 // 20261218 LOE SST-937 (review) The trimmed dates are display-only ($visOprettet, $visAfsluttet, $visGodkendt, $visAfvist), so the rest of the page still uses the stored values.
+// 20261221 CL/SZ SST-965 Overfør of an akkordafregning links its rows to Dyrtid slips through akkDyrtidPaaDatoSql(), which leaves rejected slips out.
+//                The real slip, not its rejected copy, is linked, so it is not counted again on the next akkordafregning.
 // 20261221 CL/SZ SST-970 The Sum row adds up the piecework share of each employee row, so its «Akkord» cell is no longer empty; both totals start at 0.
 // 20261222 CL/SZ SST-971 An akkordafregning no longer prints its SQL, slip ids and dates at the top of the page for the user «saldi» (debug lines removed).
 
@@ -438,7 +440,7 @@ function ret_loen() {
 				db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 				for ($i=0;$i<count($ansat_id);$i++) {
 #cho __line__." $i $loen_date[$i] ".$loen_date[$i-1]." select * from loen where loendate='".usdate($loen_date[$i])."' and art = 'akktimer' and sag_id='$sag_id' and opg_id='$opg_id' and (master_id is NULL or master_id='0')<br>";
-					if ($loen_date[$i] && $r=db_fetch_array(db_select("select * from loen where loendate='".usdate($loen_date[$i])."' and art = 'akktimer' and sag_id='$sag_id' and opg_id='$opg_id' and (master_id is NULL or master_id='0')",__FILE__ . " linje " . __LINE__))) {
+					if ($loen_date[$i] && $r=db_fetch_array(db_select(akkDyrtidPaaDatoSql(usdate($loen_date[$i]), $sag_id, $opg_id),__FILE__ . " linje " . __LINE__))) { # 20261221 SST-965
 #cho __line__." $i|$r[id]<br>";
 #						if ($i<1 || $loen_date[$i]!=$loen_date[$i-1]) { 20151215
 							$t     = explode(chr(9),$timer);
@@ -1890,6 +1892,26 @@ function akkDyrtidListeSql($id, $sag_id, $opg_id) {
 	$sag_id = (int)$sag_id;
 	$opg_id = (int)$opg_id;
 	return "sag_id='$sag_id' and opg_id='$opg_id' and art='akktimer' and id != '$id' and (master_id='$id' or master_id='0' or master_id is NULL)";
+}
+
+/**
+ * The query Overfør of an akkordafregning uses to find the Dyrtid slip for one of its rows (SST-965): an
+ * unlinked slip on the same case and task with the row's date, oldest first. A rejected slip is left out, as
+ * in the list: its new copy has the same number and date, and linking the rejected one left the real slip
+ * unlinked, so the next akkordafregning on the task counted it again.
+ *
+ * @param string $dato   The row's date as yyyy-mm-dd (usdate()).
+ * @param int    $sag_id The case (sager.id).
+ * @param int    $opg_id The task (opgaver.id); 0 = no task.
+ * @return string The select, values cast or escaped.
+ */
+function akkDyrtidPaaDatoSql($dato, $sag_id, $opg_id) {
+	$dato   = db_escape_string($dato);
+	$sag_id = (int)$sag_id;
+	$opg_id = (int)$opg_id;
+	$qtxt   = "select * from loen where loendate='$dato' and art='akktimer' and sag_id='$sag_id' and opg_id='$opg_id' ";
+	$qtxt  .= "and (master_id is NULL or master_id='0') and trim(coalesce(afvist,''))='' order by id";
+	return $qtxt;
 }
 
 /**
