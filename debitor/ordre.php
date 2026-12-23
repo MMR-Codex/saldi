@@ -256,6 +256,7 @@
 // 20261223 CL/MMR SST-1223 Att. on an order for a customer with more than one contact is a dropdown with all the contacts and «-- Skriv selv --» again (as #20260409), rendered by orderIncludes/renderContactField.php.
 //                 The text field with suggestions (#20260807) only suggested names that began with the text in the field, so with the first contact filled in the others could not be seen.
 //                 A saved name that is not a contact is kept in the text field, and Att. tlf. follows the picked contact.
+//                 The contact query starts $a_email as an empty array, so the e-mail list of a case order for a customer without contacts no longer gets an «Array» option.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -5353,7 +5354,7 @@ function ordreside($id, $regnskab)
 
 		// Query til kunde kontakt
 		$x = 0; #20140826
-		$a_email[$x] = $a_kontakt = $a_kontakt_raw = $a_mobil = array();
+		$a_email = $a_kontakt = $a_kontakt_raw = $a_mobil = array(); #20261223 $a_email itself, so a customer without contacts gets no «Array» e-mail option
 		$q = db_select("select * from ansatte where konto_id='$konto_id' order by posnr", __FILE__ . " linje " . __LINE__);
 		while ($r = db_fetch_array($q)) {
 			$a_kontakt[$x] = htmlspecialchars($r['navn']);
