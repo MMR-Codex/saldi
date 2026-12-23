@@ -66,7 +66,8 @@
 //                 While levering() and bogfor() run, $webservice is set, so a refused cost transfer or a failed write comes back as bogfor()'s answer instead of stopping the page.
 //                 Their alerts are kept for the summary and their redirects to the order page are dropped; when levering() itself stops the page, the orders already invoiced are still handed over.
 //                 The order count handed to formularprint.php is the number of orders in the hand-off, not a running count, so an order that stopped or was not printed no longer makes it stop the print.
-//                 Before the hand-off the page waits for OK in Saldi's own message box (SaldiDialog.alert()), which does not stop the page as the browser's alert() does.
+// 20261223 CL/MMR SST-1079 Before the hand-off the page waits for OK in Saldi's own message box (SaldiDialog.alert()), which does not stop the page as the browser's alert() does.
+//                 The hand-off's script is one text with two placeholders, which a browser test runs.
 print "<script>
 	function fokuser(that, fgcolor, bgcolor){
 	that.style.color = fgcolor;
@@ -430,10 +431,10 @@ if ($_GET['ordreliste']) {
 				if ($alertJson) {
 					// The message is shown first; closing it opens the mails and prints of the invoiced orders. Saldi's own
 					// message box (javascript/saldi-dialog.js) does not stop the page as the browser's alert() does, so its
-					// promise is waited for.
-					$js="var m=$alertJson,u=".json_encode($printUrl).";";
-					$js.="if(window.SaldiDialog&&window.SaldiDialog.alert){window.SaldiDialog.alert(m).then(function(){window.location.replace(u)})}";
-					$js.="else{alert(m);window.location.replace(u)}";
+					// promise is waited for. __MSG__ and __URL__ become JSON strings; e2e/ret-genfakt-handoff.spec.mjs runs this
+					// text in a browser with saldi-dialog.js and without it.
+					$overlevering='var m=__MSG__,u=__URL__;if(window.SaldiDialog&&window.SaldiDialog.alert){window.SaldiDialog.alert(m).then(function(){window.location.replace(u)})}else{alert(m);window.location.replace(u)}';
+					$js=strtr($overlevering,array('__MSG__'=>$alertJson,'__URL__'=>json_encode($printUrl)));
 					print "<BODY onLoad=\"javascript:".htmlspecialchars($js,ENT_QUOTES)."\">\n";
 				} else {
 					print "<meta http-equiv=\"refresh\" content=\"0;URL=$printUrl\">";

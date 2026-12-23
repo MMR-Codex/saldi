@@ -20,6 +20,8 @@
 // 20261217 CL/MMR SST-1079 Created.
 //                 A refused cost transfer, a delivery warning and a stop inside levering() in the middle of the run (Codex round 1).
 //                 The hand-off's order count must match its ids, and formularprint.php is followed (Codex round 2).
+// 20261223 CL/MMR SST-1079 With a summary, the hand-off is exactly the page's script that waits for OK (run in a browser by e2e/ret-genfakt-handoff.spec.mjs).
+//                 A kept XML is asserted and removed without @, and tearDown removes it when a test stops first (Codex round 3).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -30,6 +32,8 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
     private string $ftp = '';
     /** @var list<array{0:string, 1:array}> the statements that put back the settings a test changed */
     private array $restore = [];
+    /** @var list<string> the XML files of the orders a test made, removed in tearDown when the test stopped before it removed them */
+    private array $xmlFiles = [];
 
     protected function setUp(): void
     {
@@ -66,6 +70,12 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
         }
         $this->restore = [];
         putenv('CHARTEST_EXEC_PATH');
+        foreach ($this->xmlFiles as $file) {
+            if (is_file($file)) {
+                unlink($file);
+            }
+        }
+        $this->xmlFiles = [];
         if ($this->ftp !== '' && is_dir($this->ftp)) {
             $items = new RecursiveIteratorIterator(
                 new RecursiveDirectoryIterator($this->ftp, FilesystemIterator::SKIP_DOTS),
@@ -215,7 +225,28 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
         parse_str($query, $q);
         $ids = array_map('intval', explode(',', $q['skriv']));
         $this->assertSame(count($ids), (int)$q['ordre_antal'], "ordre_antal matches the ids in $query");
+        $alert = self::alert($html);
+        if ($alert !== null) {
+            // The summary first; the hand-off only when it is closed, and nothing else navigates.
+            $script = strtr(self::handOffScript(), [
+                '__MSG__' => json_encode($alert, JSON_INVALID_UTF8_SUBSTITUTE),
+                '__URL__' => json_encode("formularprint.php?$query"),
+            ]);
+            $this->assertStringContainsString('<BODY onLoad="javascript:' . htmlspecialchars($script, ENT_QUOTES) . '">', $html, 'the hand-off waits for OK');
+            $this->assertSame(1, substr_count(strtolower($html), 'onload='), 'one onLoad');
+            $this->assertStringNotContainsString('http-equiv="refresh"', $html, 'no redirect competes with the hand-off');
+        }
         return $ids;
+    }
+
+    /** The hand-off script in debitor/ret_genfakt.php, with its placeholders __MSG__ and __URL__. */
+    private static function handOffScript(): string
+    {
+        $source = file_get_contents(dirname(__DIR__, 3) . '/debitor/ret_genfakt.php');
+        if (!preg_match("~\\\$overlevering='([^']*)';~", $source, $m)) {
+            self::fail('debitor/ret_genfakt.php has the hand-off script $overlevering');
+        }
+        return $m[1];
     }
 
     /** Opens the hand-off as the browser does, and checks that the print starts for every order instead of stopping. */
@@ -247,7 +278,9 @@ final class RetGenfaktInvoiceRunTest extends CharacterizationTestCase
     private function xmlFile(array $order): string
     {
         $db = self::one('SELECT current_database() AS db')['db'];
-        return dirname(__DIR__, 3) . "/temp/$db/doktype-faktura_dokid-{$order['id']}.xml";
+        $file = dirname(__DIR__, 3) . "/temp/$db/doktype-faktura_dokid-{$order['id']}.xml";
+        $this->xmlFiles[] = $file;
+        return $file;
     }
 
     public function test_an_unconfirmed_ebconnect_send_does_not_stop_the_run(): void
