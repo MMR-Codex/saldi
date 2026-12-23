@@ -49,11 +49,13 @@
 // 20261204 CL/MMR MB-80 (Codex round 36): a negative currency account in the chart is used.
 // 20261223 CL/MMR MB-80 Merge master (SD-599): an EUR invoice with a reverse-charge line posts its VAT exactly and none on that line.
 //                 A net-0 group whose VAT account is looked up posts with it, or is refused before writing when the account is not in this year's kontoplan (CodeRabbit).
+//                 Lookups with a default use ifset(), and the LATIN9 test loads salesPostingVat.php via __DIR__ (Codex round 43).
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 require_once __DIR__ . '/../../support/CharacterizationEnv.php';
+require_once __DIR__ . '/../../../../includes/std_func.php'; # ifset()
 
 final class SalesPostingPrecisionTest extends TestCase
 {
@@ -175,7 +177,7 @@ final class SalesPostingPrecisionTest extends TestCase
                  VALUES ($1, $2, 'MB-80 linje', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
                 [$orderId, $posnr, $line['antal'], $line['pris'], $line['rabat'], $line['rabatart'], $line['momssats'],
                     $line['momsfri'], $line['procent'], $line['bogf_konto'], $line['vat_account'],
-                    array_key_exists('projekt', $line) ? $line['projekt'] : '', $line['omvbet'] ?? '']
+                    array_key_exists('projekt', $line) ? $line['projekt'] : '', ifset($line, 'omvbet', '')]
             );
         }
         return $orderId;
@@ -1091,10 +1093,10 @@ final class SalesPostingPrecisionTest extends TestCase
      */
     public function test_project_code_is_quoted_with_its_latin9_bytes_unchanged(): void
     {
-        require_once CharacterizationEnv::repoRoot() . '/includes/salesPostingVat.php';
+        require_once __DIR__ . '/../../../../includes/salesPostingVat.php';
         $latin9 = CharacterizationEnv::connect(CharacterizationEnv::testDb());
         $this->assertSame(0, pg_set_client_encoding($latin9, 'LATIN9'));
-        $saved = [$GLOBALS['connection'] ?? null, $GLOBALS['db_type'] ?? null];
+        $saved = [ifset($GLOBALS, 'connection'), ifset($GLOBALS, 'db_type')];
         $GLOBALS['connection'] = $latin9;
         $GLOBALS['db_type'] = 'postgres';
         try {

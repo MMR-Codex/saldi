@@ -1508,7 +1508,7 @@ function forkontrolVatAccounts(array &$postingControl, $id)
 	global $regnaar;
 
 	# the accounts the allocation looked up are used as they are, not looked up again (CodeRabbit 22/12)
-	$postingControl['foundVatAccounts'] = ifset($postingControl, 'foundVatAccounts', array());
+	$postingControl['foundVatAccounts'] = if_array($postingControl, 'foundVatAccounts');
 	$checkedVatAccounts = array();
 	foreach ($postingControl['postingLines']['groups'] as $t => $projects) {
 		foreach ($projects as $p => $groups) {

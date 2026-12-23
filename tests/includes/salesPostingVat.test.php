@@ -17,6 +17,7 @@
 // 20261204 CL/MMR MB-80 (Codex round 22): the allocation does not depend on the order of the projects.
 // 20261223 CL/MMR MB-80 Merge master: a reverse-charge line of an invoice carries no VAT (a POS sale keeps it).
 //                 forkontrolVatAccounts() posts on the VAT account the allocation looked up (CodeRabbit).
+//                 Lookups with a default use ifset() (Codex round 43).
 
 declare(strict_types=1);
 
@@ -138,11 +139,11 @@ final class salesPostingVat extends TestCase
         $perVatAccount = [];
         foreach ($linesPerProject as $p => $lines) {
             foreach (salesPostingGroupLines($lines) as $y => $group) {
-                $perVatAccount[$group['vat_account']] = ($perVatAccount[$group['vat_account']] ?? 0) + $allocation[$p][$y];
+                $perVatAccount[$group['vat_account']] = ifset($perVatAccount, $group['vat_account'], 0) + $allocation[$p][$y];
             }
         }
         foreach ($expectedPerVatAccount as $vatAccount => $expected) {
-            self::assertEqualsWithDelta($expected, $perVatAccount[$vatAccount] ?? 0, 0.00001, "VAT account $vatAccount");
+            self::assertEqualsWithDelta($expected, ifset($perVatAccount, $vatAccount, 0), 0.00001, "VAT account $vatAccount");
         }
         self::assertEqualsWithDelta(afrund($invoiceVat * 7.45, 2), array_sum($perVatAccount), 0.00001, 'total is the converted invoice VAT');
     }
@@ -308,7 +309,7 @@ final class salesPostingVat extends TestCase
         $user = getenv('SALDI_TEST_MYSQL_USER') ?: 'root';
         $password = getenv('SALDI_TEST_MYSQL_PASS') ?: '';
         $db = new mysqli('localhost', $user, $password, '', 0, $socket);
-        $saved = [$GLOBALS['connection'] ?? null, $GLOBALS['db_type'] ?? null];
+        $saved = [ifset($GLOBALS, 'connection'), ifset($GLOBALS, 'db_type')];
         try {
             $GLOBALS['connection'] = $db;
             foreach (['mysqli', 'mysql'] as $type) {
