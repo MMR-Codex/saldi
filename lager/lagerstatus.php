@@ -81,6 +81,7 @@
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261218 CL/MMR SST-923 The CSV link gets the CSV itself as a download (UTF-8 with BOM, so Excel shows æøå).
 //                 It used to be written to temp and opened with window.open() on load, which pop-up blockers stop.
+// 20261218 CL/MMR SST-1184 $lagervare/$batchvare start as empty arrays, so the report opens (empty) when no item group is stock-tracked instead of stopping with a TypeError.
 
 /**
  * Injected by ../includes/connect.php, included below:
@@ -230,6 +231,7 @@ $lsPrintZStock = $zStock;
 $lsPrintShowClosed = $showClosed;
 
 $x=0;
+$lagervare = $batchvare = array(); // SST-1184 stays empty when no item group is stock-tracked; in_array() below needs an array
 $qtxt = "select kodenr, box9 from grupper where art = 'VG' and box8 = 'on' and fiscal_year = '$regnaar'";
 $q1= db_select($qtxt,__FILE__ . " linje " . __LINE__);
 while ($r1=db_fetch_array($q1)) {
