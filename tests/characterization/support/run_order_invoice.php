@@ -19,6 +19,9 @@
 //
 // Scenarios (argv 1):
 //   invoice <ordre_id>  - run the sequence above on an existing order
+//   invoice_dated <ordre_id> - the same sequence on an order whose fakturadate
+//                         the test has set (it is not reset to ordredate), as
+//                         the order page invoices an order from an earlier day
 //   reinvoice <ordre_id>- call bogfor() again on an already-invoiced order
 //   preflight <ordre_id>- the posting difference forkontrolPosteringsdifference() predicts
 //                         for the order as it is now (MB-80; run it after 'invoice')
@@ -26,6 +29,10 @@
 //                         method does (MB-80); $valutakurs is taken from the order
 //   pos-direct <ids>    - bogfor_nu(<ids>,'Dagsafslutning') with no caller transaction, as the day-end count
 //                         posts a POS till's sales (MB-80); <ids> is an ordre_id or a comma list
+//   invoice-webservice <ordre_id> - "invoice" with the global $webservice set, as the API callers have it:
+//                         a failed write or a stopped posting comes back as bogfor()'s answer instead of
+//                         ending the page. Like remoteBooking/api.php, the runner then rolls back its own
+//                         transaction itself, and reports transactionDepth and connectionIdle.
 //
 // Prints a single JSON object on the LAST line of stdout.
 //
@@ -36,14 +43,19 @@
 // 20261028 CL/LH Removed the inline bootstrap that the #815 merge brought back next to the
 //                bootstrap_ordrefunc.php require; it included ordrefunc.php a second time.
 // 20261111 CDX/NTR Require the caller-owned database instead of a fixed fallback.
+// 20261117 CL/ASR Scenario invoice_dated keeps the order's own fakturadate, for the exchange rate of the invoice date.
+// 20261118 CL/MMR SST-1008 Scenario invoice-webservice.
 // 20261125 CL/MMR MB-80: 'preflight' scenario, so a test can compare the pre-flight check with the posting.
 // 20261125 CL/MMR MB-80 (Codex round 4): 'direct' scenario, bogfor_nu() without a caller transaction.
 // 20261130 CL/MMR MB-80 (CodeRabbit): 'preflight' takes a blank currency as the base currency and judges the plan it returns.
+// 20261201 CL/MMR SST-1008 invoice-webservice closes its own transaction on an error answer, as remoteBooking does (CodeRabbit).
+//                 It reports the transaction depth and whether the connection is idle.
 // 20261201 CL/MMR MB-80 (Saul/CodeRabbit): 'pos-direct' scenario, a POS posting without a caller transaction.
 // 20261203 CL/MMR MB-80 (review): 'preflight' passes the order's currency, which now decides the VAT allocation.
+// 20261223 CL/MMR MB-80 Merge master: 'preflight' loads includes/salesInvoicePosting.php, where SD-599 moved the posting and its pre-flight.
 
 if ($argc < 4) {
-    fwrite(STDERR, "usage: php run_order_invoice.php <invoice|reinvoice|preflight|direct|pos-direct> <ordre_id> <tenant_db>\n");
+    fwrite(STDERR, "usage: php run_order_invoice.php <invoice|invoice_dated|invoice-webservice|reinvoice|preflight|direct|pos-direct> <ordre_id> <tenant_db>\n");
     exit(2);
 }
 $scenario = $argv[1];
@@ -56,14 +68,28 @@ error_reporting(E_ALL);
 
 $out = ['scenario' => $scenario, 'ordre_id' => $ordreId];
 
-if ($scenario === 'invoice') {
+$webserviceScenario = ($scenario === 'invoice-webservice');
+if ($webserviceScenario) {
+    $webservice = 'on';
+    $scenario = 'invoice';
+}
+if ($scenario === 'invoice' || $scenario === 'invoice_dated') {
     transaktion('begin');
-    db_modify("update ordrer set fakturadate=ordredate where id='$ordreId'", __FILE__ . " linje " . __LINE__);
+    if ($scenario === 'invoice') {
+        db_modify("update ordrer set fakturadate=ordredate where id='$ordreId'", __FILE__ . " linje " . __LINE__);
+    }
     db_modify("update ordrelinjer set leveres = antal where ordre_id='$ordreId'", __FILE__ . " linje " . __LINE__);
     $out['levering'] = levering($ordreId, 'on', NULL, 'on');
     $out['bogfor'] = bogfor($ordreId, 'on');
     if ($out['bogfor'] === 'OK') {
         transaktion('commit');
+    } elseif ($webserviceScenario) {
+        // remoteBooking/api.php rolls back its own scope when bogfor() answers with an error.
+        transaktion('rollback');
+    }
+    if ($webserviceScenario) {
+        $out['transactionDepth'] = (int)$db_transaktion_depth;
+        $out['connectionIdle'] = pg_transaction_status($connection) === PGSQL_TRANSACTION_IDLE;
     }
 } elseif ($scenario === 'reinvoice') {
     $out['bogfor'] = bogfor($ordreId, 'on');
@@ -82,6 +108,7 @@ if ($scenario === 'invoice') {
         $out['bogfor'] = get_class($error) . ': ' . $error->getMessage();
     }
 } elseif ($scenario === 'preflight') {
+    require_once __DIR__ . '/../../../includes/salesInvoicePosting.php'; # MB-80's plan lives there since SD-599
     $r = db_fetch_array(db_select("select sum, moms, valuta, valutakurs from ordrer where id = '$ordreId'", __FILE__ . " linje " . __LINE__));
     # bogfor_nu() posts a blank currency as the base currency; the verdict is on the plan returned below
     $valuta = ($r['valuta'] !== null && $r['valuta'] !== '') ? $r['valuta'] : $baseCurrency;

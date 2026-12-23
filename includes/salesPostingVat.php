@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/salesPostingVat.php ---ver 5.1.1 ----2026-12-04 ---
+//--- includes/salesPostingVat.php ---ver 5.1.1 ----2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -41,12 +41,15 @@
 // 20261203 CL/MMR MB-80 (review): salesPostingAllocateCents() never moves an øre onto an amount of 0 (a VAT account whose groups net to 0).
 // 20261204 CL/MMR MB-80 (Codex round 22): salesPostingVatAllocations() breaks øre ties by revenue account, VAT account and project code, so the order the groups come in does not matter.
 // 20261204 CL/MMR MB-80 (Codex round 28): a looked-up VAT account is kept as text (the plain account number bogfor_nu() checks), not cast to an integer.
+// 20261223 CL/MMR MB-80 Merge master: the posting is post_sales_invoice() in salesInvoicePosting.php now (SD-599). A reverse-charge (omvbet) line of
+//                 an invoice carries no VAT, as master posts it (20261119); a POS sale keeps its VAT. SST-1162's VAT on the invoiced share is this
+//                 file's rule already (20261130), so the posting and the check use it from here only.
 
 require_once __DIR__ . '/std_func.php';
 
 if (!function_exists('salesPostingAmount')) {
 	/**
-	 * Converts an amount to the base currency and rounds it the way bogfor_nu() posts it.
+	 * Converts an amount to the base currency and rounds it the way post_sales_invoice() posts it.
 	 * A foreign-currency amount is rounded once to 2 decimals (MB-80: 0.01 EUR at 745 is 0.07, where
 	 * 3 and then 2 decimals gave 0.08). A base-currency amount is rounded to 3 and then 2 decimals, as before.
 	 *
@@ -68,7 +71,7 @@ if (!function_exists('salesPostingAmount')) {
 
 if (!function_exists('salesPostingControlAmount')) {
 	/**
-	 * The amount bogfor_nu() adds to its control totals: converted and rounded to 3 decimals, as before MB-80.
+	 * The amount post_sales_invoice() adds to its control totals: converted and rounded to 3 decimals, as before MB-80.
 	 * The control totals decide whether an invoice balances (a real header/line discrepancy is refused);
 	 * the rounding left between the posted 2-decimal amounts is then booked on the currency or øre
 	 * difference account.
@@ -88,7 +91,7 @@ if (!function_exists('salesPostingControlAmount')) {
 
 if (!function_exists('salesPostingControlSide')) {
 	/**
-	 * Adds a control amount to the debit or credit control total the way bogfor_nu() does: a positive amount
+	 * Adds a control amount to the debit or credit control total the way post_sales_invoice() does: a positive amount
 	 * on its natural side, a negative one on the other side.
 	 *
 	 * @param array{d: float, k: float} $control Running debit ('d') and credit ('k') control totals, updated in place.
@@ -109,21 +112,23 @@ if (!function_exists('salesPostingControlSide')) {
 
 if (!function_exists('salesPostingGroupLines')) {
 	/**
-	 * Groups order lines into the revenue postings bogfor_nu() makes: one group per revenue account
+	 * Groups order lines into the revenue postings post_sales_invoice() makes: one group per revenue account
 	 * and VAT account, in the order the lines come in. The amounts are summed exactly as before MB-80
 	 * (net to 3 decimals, VAT per line to 3 decimals). Until MB-80 the group was found by revenue account
 	 * only, so a line on the same account with another VAT account was dropped.
 	 *
 	 * @param array<int, array<string, mixed>> $lines ordrelinjer rows.
+	 * @param bool $reverseChargeWithoutVat True for an invoice: a reverse-charge (omvbet) line carries no VAT, as
+	 *                                      master posts it (20261119). False for a POS sale, which keeps its VAT.
 	 * @return array<int, array{
 	 *   bogf_konto: string,   Revenue account.
 	 *   vat_account: int,     VAT account (0 when the line has none).
 	 *   pris: float,          Net amount in the invoice currency.
 	 *   linjemoms: float,     VAT in the invoice currency, sum of the lines' VAT (on the billed part) rounded to 3 decimals.
 	 *   vatLines: int,        Number of lines that can carry VAT (a VAT rate on a non-zero billed amount).
-	 * }> 1-based, like the arrays bogfor_nu() posts from.
+	 * }> 1-based, like the arrays post_sales_invoice() posts from.
 	 */
-	function salesPostingGroupLines(array $lines)
+	function salesPostingGroupLines(array $lines, $reverseChargeWithoutVat = true)
 	{
 		$groups = array();
 		$groupNo = array();
@@ -136,7 +141,7 @@ if (!function_exists('salesPostingGroupLines')) {
 			$billed = ($r['procent'] || $r['procent'] != '');
 			$net = $billed ? $linjesum * $r['procent'] / 100 : $linjesum;
 			# the rate is compared as a number: PostgreSQL returns a zero rate as '0.000', which PHP takes as true
-			$hasVat = ((float)$r['momssats'] != 0 && !$r['momsfri']);
+			$hasVat = ((float)$r['momssats'] != 0 && !$r['momsfri'] && !($reverseChargeWithoutVat && ifset($r, 'omvbet', '')));
 			# the VAT on the billed part of the line, as momsupdat() and the order page compute ordrer.moms; a line
 			# billed at 100% keeps the full line sum, so its VAT is computed exactly as before
 			$vatBase = ($billed && $r['procent'] != 100) ? $net : $linjesum;
@@ -190,19 +195,20 @@ if (!function_exists('salesPostingSqlText')) {
 
 if (!function_exists('salesPostingLoadGroups')) {
 	/**
-	 * Reads the order lines bogfor_nu() posts and groups them per phase and project.
+	 * Reads the order lines post_sales_invoice() posts and groups them per phase and project.
 	 * Phase 1 is the ordinary lines (posnr >= 0 with a revenue account, converted to the base currency),
 	 * phase 2 the lines with a negative posnr (posted unconverted).
 	 *
 	 * @param string $lineCondition SQL condition on ordrelinjer.ordre_id, built by the caller from integer ids.
-	 * @param array<int, string> $projects Project codes, 1-based as bogfor_nu() builds them.
+	 * @param array<int, string> $projects Project codes, 1-based as post_sales_invoice() builds them.
 	 * @param int $projectCount Number of projects (at least 1).
+	 * @param bool $reverseChargeWithoutVat Passed on to salesPostingGroupLines().
 	 * @return array{
 	 *   groups: array<int, array<int, array<int, array<string, mixed>>>>,  [phase][project] => salesPostingGroupLines().
 	 *   lines: int,  Number of lines read; a foreign-currency invoice may differ by 2 øre per line.
 	 * }
 	 */
-	function salesPostingLoadGroups($lineCondition, array $projects, $projectCount)
+	function salesPostingLoadGroups($lineCondition, array $projects, $projectCount, $reverseChargeWithoutVat = true)
 	{
 		$result = array('groups' => array(1 => array(), 2 => array()), 'lines' => 0);
 		for ($t = 1; $t <= 2; $t++) {
@@ -218,7 +224,7 @@ if (!function_exists('salesPostingLoadGroups')) {
 					$lines[] = $r;
 				}
 				$result['lines'] += count($lines);
-				$result['groups'][$t][$p] = salesPostingGroupLines($lines);
+				$result['groups'][$t][$p] = salesPostingGroupLines($lines, $reverseChargeWithoutVat);
 			}
 		}
 		return $result;
@@ -292,13 +298,13 @@ if (!function_exists('salesPostingVatAllocations')) {
 	 * @param float|string $invoiceVat ordrer.moms in the invoice currency.
 	 * @param float|string $currencyRate ordrer.valutakurs.
 	 * @param callable|null $vatAccountOf Finds the VAT account of a revenue account for a group without one, as
-	 *                                    bogfor_nu() does before it posts (findAccountVat()); null leaves it 0.
+	 *                                    post_sales_invoice() does before it posts (findAccountVat()); null leaves it 0.
 	 * @param array<int, string> $projectCodes The project code of each project index in $groups (1-based); only used
 	 *                                         to break øre ties, so the result does not depend on the order the projects
 	 *                                         were read in. Missing codes count as ''.
 	 * @return array<int, array<int, float>>|null Base-currency VAT per [project][group], or null when the lines' VAT
 	 *                                            is more than rounding away from the invoice VAT, or the invoice VAT
-	 *                                            can only be split by taking a share across zero (then bogfor_nu()
+	 *                                            can only be split by taking a share across zero (then post_sales_invoice()
 	 *                                            posts the lines' VAT as before and the control check decides).
 	 */
 	function salesPostingVatAllocations(array $groups, $invoiceVat, $currencyRate, $vatAccountOf = null, array $projectCodes = array())
@@ -314,7 +320,7 @@ if (!function_exists('salesPostingVatAllocations')) {
 				$key = $p . ':' . $y;
 				$vatAccount = $group['vat_account'];
 				if (!$vatAccount && $vatAccountOf !== null) {
-					# the account bogfor_nu() will post this group's VAT on
+					# the account post_sales_invoice() will post this group's VAT on
 					$account = (string)$group['bogf_konto'];
 					if (!array_key_exists($account, $foundVatAccount)) {
 						$foundVatAccount[$account] = (string)call_user_func($vatAccountOf, $account);

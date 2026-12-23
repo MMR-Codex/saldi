@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- kreditor/modtag.php --- ver 5.1.1 --- 2026.11.16 ---
+// --- kreditor/modtag.php --- ver 5.1.1 --- 2026.12.12 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -54,12 +54,14 @@
 //                Also removed the dead second branch of the four warehouse lookups below.
 // 20261022 CL/MJ SST-876 The receipt marks its lines and tells the webshops once, after the goods are committed, rather than syncing inside the line loop.
 // 20261028 CDX/MJ SST-876 Preserve receipt price and SKU adapter calls alongside batched stock updates.
+// 20261110 CDX/ASR Require module write access before this mutation endpoint runs.
 // 20261112 CL/MMR SST-1010 The stock log user name is cut to the 10 characters stocklog.username holds, since a longer name stopped the receipt.
 //                 The log line is only written when the confirmStockChange setting is on, as on the item card.
 //                 The name is taken unescaped from the session's online row and escaped once after cutting, so an apostrophe is stored as typed.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261116 CL/MMR SST-1010 The stock log takes the unescaped name online.php now provides, so no second lookup can fail.
 //                 Where that name is missing and the online row cannot be read either, no stock log line is written and the reason is logged.
+// 20261212 CL/SZ SD-908 A receipt sets the line's leveret to the batch_kob sum, so received goods no longer count as on order.
 /**
  * Injected by ../includes/online.php, included below (unescaped user name of this session; set since #1033,
  * absent on older code, where the stock log reads the name from the online row instead):
@@ -68,10 +70,11 @@
 @session_start();
 $s_id=session_id();
 
-include("../includes/connect.php");
+include(__DIR__ . '/../includes/connect.php');
 $permission_key = 'kreditor.ordre';
-include("../includes/online.php");
-include("../includes/std_func.php");
+$permission_level = 'write';
+include(__DIR__ . '/../includes/online.php');
+include(__DIR__ . '/../includes/std_func.php');
 
 $id = (int)($_GET['id'] ?? 0);
 if ($id <= 0) {
@@ -289,7 +292,11 @@ if ($fejl==0) {
 #					}
 				}
 			}
-			db_modify("update ordrelinjer set leveres=0 where id = $linje_id[$x]",__FILE__ . " linje " . __LINE__);
+			# SD-908: the line records what has arrived so far, the batch_kob sum kreditor/ordre.php writes on its next save,
+			# so the purchase suggestion stops counting received goods as still on order.
+			$r = db_fetch_array(db_select("select coalesce(sum(antal),0) as antal from batch_kob where linje_id = '$linje_id[$x]'",__FILE__ . " linje " . __LINE__));
+			$receivedQty = (float)$r['antal'];
+			db_modify("update ordrelinjer set leveres=0, leveret='$receivedQty' where id = $linje_id[$x]",__FILE__ . " linje " . __LINE__);
 			$qtxt="select id,var_value from settings where var_name = 'confirmStockChange' and var_grp = 'items'";
 			if (($r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) && $r['var_value']) {
 				$qtxt="select ordrenr from ordrer where id = '$id'";
