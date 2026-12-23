@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/loenIncludes/retLoen.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- sager/loenIncludes/retLoen.php --- ver 5.1.1 --- 2026-12-22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -53,6 +53,7 @@
 // 20261218 LOE SST-937 The created/transferred/approved/rejected dates go through datotidTilDatoOgTid(), so a text value cannot stop the slip page with a date() TypeError.
 // 20261218 LOE SST-937 (review) The four slip dates are trimmed before the date rows are drawn, so a space-only value omits the row and does not hide the approved date.
 // 20261218 LOE SST-937 (review) The trimmed dates are display-only ($visOprettet, $visAfsluttet, $visGodkendt, $visAfvist), so the rest of the page still uses the stored values.
+// 20261222 CL/SZ SST-971 An akkordafregning no longer prints its SQL, slip ids and dates at the top of the page for the user «saldi» (debug lines removed).
 
 function ret_loen() {
 	global $brugernavn;
@@ -774,11 +775,9 @@ function ret_loen() {
 #		else $qtxt="select * from loen where sag_id = '$sag_id' and kategori = '$listevalg' and art='akktimer' and afsluttet='' and afvist='' and  and id != '$id' order by loendate";
 		#20131003 tilføjet and opg_id='$opg_id'
 		$qtxt="select * from loen where sag_id = '$sag_id' and opg_id='$opg_id' and art='akktimer' and id != '$id' and (master_id='$id' or master_id='0' or master_id is NULL) order by loendate";
-if ($brugernavn == 'saldi') echo "$qtxt<br>";
 		$q=db_select($qtxt,__FILE__ . " linje " . __LINE__);
 		$y;
 		while ($r=db_fetch_array($q)) {
-if ($brugernavn == 'saldi') echo "ID $r[id]<br>";
 		#cho "(".!trim($r['afvist'])." and (".!trim($r['afsluttet'])," || ".$r['opg_id']."==$opg_id))";
 			if (!trim($r['afvist']) and ((!trim($r['afsluttet']) and $r['kategori']==$listevalg) || $r['opg_id']==$opg_id)) {	## 20130301 Query finder ikke afvist selvom afvist er '' - derfor dette.
 # 			if (!trim($r['afvist']) and !trim($r['afsluttet']) and $r['opg_id']==$opg_id)) {	## 20130301 Query finder ikke afvist selvom afvist er '' - derfor dette.
@@ -811,7 +810,6 @@ if ($brugernavn == 'saldi') echo "ID $r[id]<br>";
 					$km        = $k1;
 				}
 				for($x=0;$x<=substr_count($r['ansatte'],chr(9));$x++) {
-if ($brugernavn == 'saldi') echo "$r[loendate]<br>";
 					($ldate)?$ldate.=chr(9).$r['loendate']:$ldate=$r['loendate'];
 				}
 				$tmp = array(); #20131003 + næste 4 linjer
