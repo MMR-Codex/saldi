@@ -1,5 +1,5 @@
 <?php
-// --- includes/docsIncludes/poolUpload.php --- ver 5.0.0 --- 2026-10-06 ---
+// --- includes/docsIncludes/poolUpload.php --- ver 5.1.1 --- 2026-12-20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -27,6 +27,8 @@
 //                 inside the pool, so the REST attachment listing can neither show nor delete it.
 // 20261005 CL/SZ SD-727 A duplicate that matches an archived row brings that row back to the list
 //                 (poolUploadRestoreIfArchived(), poolArchiveRestoreOnArrival(), kilde 'upload').
+// 20261220 CL/MMR An upload that matches a pool document no longer reads pool_files.archived itself.
+//                 A company made at 5.1 has no such column, so the duplicate message became a database error.
 
 require_once __DIR__ . '/../std_func.php';
 require_once __DIR__ . '/FileReservation.php';
@@ -258,10 +260,8 @@ function poolUploadRestoreIfArchived($filename, $uploadedAs) {
 	if (!$available || !function_exists('poolArchiveRestoreOnArrival')) {
 		return;
 	}
-	$row = db_fetch_array(db_select("SELECT archived FROM pool_files WHERE filename = '" . db_escape_string($filename) . "'", __FILE__ . ' line ' . __LINE__));
-	if ($row && !empty($row['archived'])) {
-		poolArchiveRestoreOnArrival($filename, $uploadedAs, 'upload');
-	}
+	// It reads the row itself, and only when pool_files has the archive columns (poolArchiveReady()).
+	poolArchiveRestoreOnArrival($filename, $uploadedAs, 'upload');
 }
 
 /**

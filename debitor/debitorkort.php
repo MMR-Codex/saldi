@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-11-14 ---
+// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -153,6 +153,11 @@
 // 20261114 CL/ASR Merge of master: this card's stale-save check is master's MB-82 alone (recordHash, debitorkortIncludes/staleSave.php), as the owner decided.
 //                 The testlab's card version is taken out again: account_card_begin_save(), card_version, its card transaction and the Kundetype written before the form.
 //                 The delivery-address save has its own transaction again, and the delete guard (account_has_entries()) stays.
+// 20261218 CL/MJ SST-1166 A printed invoice overview over several sheets no longer has the buttons on top of its last rows.
+// 20261220 CL/MMR SST-1209 Gem on a company's first customer card no longer stops with «count(): ... null given».
+//                 Only adding or renaming a status writes the statuses, on the stored ones (debitorkortStatusPairs/SaveStatusName()).
+//                 An ordinary Gem leaves them alone, and a new or renamed status is escaped once, where it is written.
+// 20261221 CL/MMR SST-1209 A new status that cannot be saved because one status has two names on the company's status rows gives a message (debtor.card.status_conflict).
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -198,6 +203,7 @@ include_once("../includes/emballage_schema.php");
 include_once(__DIR__ . '/debitorkortIncludes/einvoiceCvrBanner.php');
 include_once(__DIR__ . '/../includes/stdFunc/accountHasEntries.php');
 include_once(__DIR__ . '/debitorkortIncludes/staleSave.php');
+include_once(__DIR__ . '/debitorkortIncludes/statusDefinitions.php');
 $packagingModuleEnabled = (get_settings_value("packagingModuleEnabled", "items", "off") === "on");
 if ($packagingModuleEnabled) ensure_emballage_schema();
 # >> Date picker scripts 
@@ -394,11 +400,12 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 		$rename_category = isset($_POST['rename_category']) ? $_POST['rename_category'] : NULL;
 
 		$status = db_escape_string(trim($_POST['status']));
-		(isset($_POST['ny_status'])) ? $ny_status = db_escape_string(trim($_POST['ny_status'])) : $ny_status = '';
-		$status_id = $_POST['status_id'];
-		$status_beskrivelse = $_POST['status_beskrivelse'];
+		$ny_status = trim((string) ifset($_POST, 'ny_status', '')); // escaped once, where the statuses are written
+		// The statuses the card showed, for the selection. A company's first card shows none: grupper art 'DebInfo' is made when it opens.
+		$status_id = if_array($_POST, 'status_id');
+		$status_beskrivelse = if_array($_POST, 'status_beskrivelse');
 		$status_antal = count($status_id);
-		$rename_status = if_isset($_POST['rename_status']);
+		$rename_status = ifset($_POST, 'rename_status');
 
 		if ($gl_kontotype == 'privat') {
 			// 20261029 CL/MJ SST-892 A private card switched to Erhverv (by hand or by a CVR lookup) keeps the
@@ -538,38 +545,23 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 			}
 		}
 
-		// Handle new status
-		if ($ny_status) {
-			if (!$rename_status && in_array($ny_status, $status_beskrivelse)) {
+		// A new or renamed status goes onto the statuses as they are stored now (debitorkortSaveStatusName());
+		// an ordinary Gem leaves them alone, so a card opened before another card changed them cannot write over that.
+		if ($ny_status !== '') {
+			$savedStatus = debitorkortSaveStatusName($ny_status, $rename_status);
+			if ($savedStatus['result'] === 'added') {
+				$status = $savedStatus['id'];
+			} elseif ($savedStatus['result'] === 'duplicate') {
 				$alerttekst = findtekst('344|Kategorien $ny_kategori eksisterer allerede', $sprog_id);
-			} else {
-				if (!$rename_status) {
-					$x = 1;
-					while (in_array($x, $status_id)) $x++; // Find the lowest available value
-					$status = $x;
-					$status_id[$status_antal] = $x;
-					$status_beskrivelse[$status_antal] = $ny_status;
-					$status_antal++;
-				}
-				$box3 = null;
-				$box4 = null;
+			} elseif ($savedStatus['result'] === 'missing') {
+				$alerttekst = findtekst('debtor.card.status_not_saved|Statussen er ikke gemt, fordi listen over statusser ikke kunne findes. Åbn kortet igen, og prøv igen.', $sprog_id);
+				print "<BODY onLoad=\"javascript:alert('" . htmlspecialchars(addslashes($alerttekst), ENT_QUOTES) . "')\">";
+			} elseif ($savedStatus['result'] === 'conflict') {
+				$alerttekst = findtekst('debtor.card.status_conflict|Statussen er ikke gemt, fordi en af firmaets statusser er gemt med to forskellige navne. Kontakt support.', $sprog_id);
+				print "<BODY onLoad=\"javascript:alert('" . htmlspecialchars(addslashes($alerttekst), ENT_QUOTES) . "')\">";
 			}
 		}
-
-		// Always keep existing statuses in $box3 and $box4, whether they are used or not
-		for ($x = 0; $x < $status_antal; $x++) {
-			if ($status_id[$x] == $rename_status) {
-				$status_beskrivelse[$x] = $ny_status;
-			}
-
-			// Add all statuses to $box3 and $box4 without removing them
-			appendWithTab($box3, $status_id[$x]);
-			appendWithTab($box4, $status_beskrivelse[$x]);
-		}
-
-		// Reset rename status and update database
 		$rename_status = 0;
-		db_modify("UPDATE grupper SET box3 = '$box3', box4 = '$box4' WHERE art = 'DebInfo'", __FILE__ . " linje " . __LINE__);
 
 
 		######### Tjekker om kontonr er integer
@@ -3807,6 +3799,17 @@ document.addEventListener('DOMContentLoaded', function() {
 		overflow: hidden;
 	}
 
+	/* As flex columns these boxes end too early when the list takes several sheets, and the buttons land on its last rows */
+	@media print {
+		body,
+		.outer-datatable-wrapper,
+		.purchase-history-wrapper,
+		#datatable-wrapper-purchase_history,
+		#datatable-wrapper-purchase_history form,
+		#datatable-wrapper-purchase_history .datatable-search-wrapper {
+			display: block;
+		}
+	}
 
 </style>
 
