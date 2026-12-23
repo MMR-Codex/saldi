@@ -13,6 +13,8 @@ use PHPUnit\Framework\TestCase;
 //                  Legacy entity headers show their letters, and entity-encoded payloads stay neutralised.
 // 20261113 CL/LH SST-990 review: the kolonner editor's header and description inputs post back the
 //                  stored text unchanged, while its placeholders show the decoded code texts.
+// 20261207 CL/MMR SST-1064 A LATIN9 search term with æ, ø or å stays in the search field, and the saved
+//                  search setup round-trips it.
 //
 //                  render_table_headers() is extracted from the source rather than reached by
 //                  including grid.php, which would run the whole grid at include time.
@@ -26,7 +28,8 @@ final class GridSearchTermEscapingTest extends TestCase
      */
     private static function defineHelpers(string $src): void
     {
-        foreach (['grid_plain_text', 'grid_html', 'grid_html_exact', 'grid_align'] as $name) {
+        require_once __DIR__ . '/../../../includes/grid/text.php';
+        foreach (['grid_plain_text', 'grid_html', 'grid_html_exact', 'grid_align', 'decode_grid_json_array', 'grid_search_json', 'grid_search_from_json', 'grid_search_convert'] as $name) {
             if (function_exists($name)) {
                 continue;
             }
@@ -111,6 +114,93 @@ final class GridSearchTermEscapingTest extends TestCase
             $html = ob_get_clean();
         }
         return (string)$html;
+    }
+
+    /**
+     * Renders the search row as headerHtml() does, on a regnskab with the given database encoding.
+     *
+     * @param string $searchTerm The term in that encoding.
+     * @param string $dbEncoding UTF8 or LATIN9.
+     * @return string The emitted HTML.
+     */
+    private function headerHtmlIn(string $searchTerm, string $dbEncoding): string
+    {
+        $hadEncoding = array_key_exists('db_encode', $GLOBALS);
+        $previous = $GLOBALS['db_encode'] ?? null;
+        $GLOBALS['db_encode'] = $dbEncoding;
+        try {
+            return $this->headerHtml($searchTerm);
+        } finally {
+            if ($hadEncoding) {
+                $GLOBALS['db_encode'] = $previous;
+            } else {
+                unset($GLOBALS['db_encode']);
+            }
+        }
+    }
+
+    /**
+     * SST-1064: on a LATIN9 regnskab the browser submits "Æble" as the byte C6. The search field
+     * showed an empty value, because htmlspecialchars(..., 'UTF-8') returns '' for that byte.
+     */
+    public function testLatin9TermWithDanishLettersStaysInTheSearchField(): void
+    {
+        $html = $this->headerHtmlIn("\xC6ble \xF8l \xE5", 'LATIN9');
+
+        self::assertStringContainsString("value='&#198;ble &#248;l &#229;'", $html);
+    }
+
+    /** SST-1064: a LATIN9 term is still escaped in the attribute. */
+    #[DataProvider('payloads')]
+    public function testLatin9PayloadsAreNeutralised(string $payload, string $mustNotContain): void
+    {
+        self::assertStringNotContainsString($mustNotContain, $this->headerHtmlIn("\xC6" . $payload, 'LATIN9'));
+    }
+
+    /** SST-1064: a UTF-8 regnskab shows the term exactly as before. */
+    public function testUtf8TermIsUnchanged(): void
+    {
+        self::assertStringContainsString("value='Æble &amp; øl'", $this->headerHtmlIn('Æble & øl', 'UTF8'));
+    }
+
+    /**
+     * SST-1064: json_encode() returned false for a LATIN9 term, so the saved search setup was empty.
+     * The terms are stored as UTF-8 JSON and read back in the database encoding; the keys keep the
+     * bytes the input names have, such as the UTF-8 "leverandør" in the item list.
+     */
+    public function testLatin9SearchSetupRoundTrips(): void
+    {
+        $src = file_get_contents(__DIR__ . '/../../../includes/grid.php');
+        self::defineHelpers($src);
+        $terms = ['varenr' => "\xC6ble", 'leverandør' => "\xD8rsted", 'enhed' => ''];
+
+        $json = grid_search_json($terms, 'LATIN9');
+
+        self::assertSame('{"varenr":"\\u00c6ble","leverand\\u00f8r":"\\u00d8rsted","enhed":""}', $json);
+        self::assertSame($terms, grid_search_from_json($json, 'LATIN9'));
+    }
+
+    /** SST-1064: a setup saved before the fix, with ASCII terms only, reads back unchanged. */
+    public function testSearchSetupSavedBeforeTheFixStillReads(): void
+    {
+        $src = file_get_contents(__DIR__ . '/../../../includes/grid.php');
+        self::defineHelpers($src);
+        $stored = json_encode(['varenr' => 'ABC', 'leverandør' => 'Nord']);
+
+        self::assertSame(['varenr' => 'ABC', 'leverandør' => 'Nord'], grid_search_from_json($stored, 'LATIN9'));
+        self::assertSame(['varenr' => 'ABC', 'leverandør' => 'Nord'], grid_search_from_json($stored, 'UTF8'));
+        self::assertSame([], grid_search_from_json('', 'LATIN9'));
+    }
+
+    /** SST-1064: a UTF-8 regnskab stores exactly what json_encode() stored before. */
+    public function testUtf8SearchSetupIsUnchanged(): void
+    {
+        $src = file_get_contents(__DIR__ . '/../../../includes/grid.php');
+        self::defineHelpers($src);
+        $terms = ['varenr' => 'Æble', 'beskrivelse' => "a'b"];
+
+        self::assertSame(json_encode($terms), grid_search_json($terms, 'UTF8'));
+        self::assertSame($terms, grid_search_from_json(json_encode($terms), 'UTF8'));
     }
 
     /**
