@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-19 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -301,20 +301,26 @@
 // 20261210 CL/MMR MB-178 Review (Greptile): the text lookup exemption at the permission lines reads the id with (int), as the page does.
 // 20261210 CL/MMR SST-1031 Merge of master (SST-967): the print/send handler takes the case card's email raw, as it does the form email, so its update escapes it once.
 //                 The redirect of a general copy of an OT on a case checks the posted order against the case the page was admitted for (sag_workflow_order_ok()) before it reads it.
+// 20261214 CL/MMR SST-1100 The customer card's Bemærkning in the red line under the order header is shown as text (customerNotesHtml()), not as part of the page.
+//                 In the same block: the else after the Valuta row has braces, topline_settings.php is included by __DIR__ and two lines in a commented-out block are indented with tabs.
 // 20261215 CL/SS SST-821 Print (inline) passes this order and its returside to the print, so Tilbage after printing comes back to the order and from there to where it was opened (e.g. Kassespor).
-// 20261217 CL/MMR SST-1063 The new line gives opret_ordrelinje() the raw item number, which it escapes itself, so an item number with an apostrophe (ABC'1) is found and added.
-//                 An item picked in the lookup (?vare_id=) is escaped in the query that reads it and HTML-escaped in the Varenr field, so a quote no longer breaks either.
-//                 The alert for a line that could not be added is a JavaScript string (jsString()), so an apostrophe in its text no longer breaks it.
-//                 The item number, ialt, the picked item's lager and fast_db are read with ifset() instead of if_isset(), so a missing vare0 no longer warns.
 // 20261217 CL/MMR SST-1083 Opret fragtbrev til Danske Fragtmænd only runs on a POST, under a row lock on the order, and asks DFM nothing when the order already has a consignment.
 //                 fedex_label is set only when DFM saved a consignment (201), and the POST redirects (PRG) and shows the answer once after it.
 //                 The DFM credentials are no longer logged to a fixed debug file outside the regnskab.
 //                 The block reads the posted pickup group as an integer and its optional fields with ifset(), and includes dfm_consignment.php from __DIR__.
+// 20261217 CL/MMR SST-1159 Opening an order without a delivery address no longer stops with «column "shop_id" does not exist» on a database whose ordrer table has no shop_id column.
+//                 There no order counts as a webshop order, so the delivery fields are filled as on any other order.
+// 20261217 CL/MMR SST-1063 The new line gives opret_ordrelinje() the raw item number, which it escapes itself, so an item number with an apostrophe (ABC'1) is found and added.
+//                 An item picked in the lookup (?vare_id=) is escaped in the query that reads it and HTML-escaped in the Varenr field, so a quote no longer breaks either.
+//                 The alert for a line that could not be added is a JavaScript string (jsString()), so an apostrophe in its text no longer breaks it.
+//                 The item number, ialt, the picked item's lager and fast_db are read with ifset() instead of if_isset(), so a missing vare0 no longer warns.
 // 20261218 CL/MMR Merged master into MB-178.
 // 20261219 CL/MMR SST-1176 A variant picked in the item lookup (?vare_id=..&vsc=<variant barcode>) prefills the new line from the picked item, the variant's text and its own price, as opret_ordrelinje() saves it on Gem.
 //                 The prefill no longer reads from an empty lookup or queries the item group with an empty kodenr (SQL error on prices incl. VAT).
 //                 The VAT-free check reads box7 from its own result ($r, was the unset $r2).
 //                 The pick is read in the request block ($lookupPick), the prefill is orderLookupPrefill(), and the new line's description placeholder is HTML-escaped, so a double quote in a variant text no longer cuts it off (Codex r1).
+// 20261223 CL/MMR SST-1063 Review: the alert for a line that could not be added converts its text from ISO-8859-15 only when it is not valid UTF-8.
+//                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -584,6 +590,7 @@ include_once(__DIR__ . '/orderIncludes/defaultInvoiceDate.php');
 include_once(__DIR__ . '/orderIncludes/orderLineReplay.php');
 include_once(__DIR__ . '/orderIncludes/einvoiceCvr.php');
 include_once(__DIR__ . '/../includes/stdFunc/orderLinePositions.php');
+include_once(__DIR__ . '/../includes/stdFunc/customerNotes.php');
 
 // AJAX endpoint: clear persisted delivery address fields for an order (ntr variant)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['clear_delivery']) && isset($_POST['id']) && is_numeric($_POST['id'])) {
@@ -3014,7 +3021,14 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 					$svar = opret_ordrelinje($id, "", $varenr0Raw, $antal[0], $beskrivelse[0], $pris[0], $rabat[0], $procent[0], $art, $momsfri[0], $posnr_ny[0], 0, $incl_moms, "", "", 0, "", "", "", $lager[0], __LINE__);
 
 					// If the order is created with an error display
-					if (!is_numeric($svar)) print "<BODY onLoad=\"javascript:alert(" . htmlspecialchars(jsString([html_entity_decode((string)$svar, ENT_QUOTES, $charset)]), ENT_QUOTES, 'UTF-8') . ")\">";
+					if (!is_numeric($svar)) {
+						// opret_ordrelinje() returns UTF-8 literals from includes/ordrefunc.php and tenant-encoded values ($varenr, findtekst()).
+						// jsString() would convert the whole text from ISO-8859-15 on a LATIN9 ledger and garble the literals' æøå,
+						// so the text is converted only when it is not valid UTF-8 already.
+						$alertText = html_entity_decode((string)$svar, ENT_QUOTES, $charset);
+						if (!mb_check_encoding($alertText, 'UTF-8')) $alertText = mb_convert_encoding($alertText, 'UTF-8', 'ISO-8859-15');
+						print "<BODY onLoad=\"javascript:alert(" . htmlspecialchars(json_encode($alertText, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT), ENT_QUOTES, 'UTF-8') . ")\">";
+					}
 
 					if (is_numeric($svar)) {
 						$orderLineSaved = true;
@@ -5766,13 +5780,13 @@ function ordreside($id, $regnskab, array $lookupPick = array())
 		print "<input class='inputbox' style='text-align:right;width:60px' type='text' name='momssats' ";
 		print "value=\"" . dkdecimal($momssats, 2) . "\" onchange='javascript:docChange = true;' $disabled>%</td></tr>\n";
 		/*
-    	print "<tr><td colspan=2>Send pr. mail&nbsp;</td><td><input class = 'inputbox' type=\"checkbox\" name=\"mail_fakt\" onchange=\"javascript:docChange = true;\" $mail_fakt></td>\n";
+		print "<tr><td colspan=2>Send pr. mail&nbsp;</td><td><input class = 'inputbox' type=\"checkbox\" name=\"mail_fakt\" onchange=\"javascript:docChange = true;\" $mail_fakt></td>\n";
 		if ($lev_pbs_nr) {
 			if ($pbs == "FI") $pbs_fi='checked';
 			elseif ($pbs == "BS") $pbs_bs='checked';
 			$title="PBS udsender FI indbetalingskort";
 			if (!$pbs_bs) { #naeste linje ingen apostrof omkring $pbs_fi
-        print "<td colspan=\"2\" title=\"$title\">Faktura via PBS (FI)</td><td title=\"$title\"><input class = 'inputbox' type=\"checkbox\" name=\"pbs_fi\" $pbs_fi onchange=\"javascript:docChange = true;\"></td></tr>\n";
+				print "<td colspan=\"2\" title=\"$title\">Faktura via PBS (FI)</td><td title=\"$title\"><input class = 'inputbox' type=\"checkbox\" name=\"pbs_fi\" $pbs_fi onchange=\"javascript:docChange = true;\"></td></tr>\n";
 				if ($pbs_nr && !$pbs_fi) print "<tr><td colspan=\"2\"><td>\n";
 			}
 			$title="Opkr&aelig;ves via PBS betalingsservice";
@@ -5912,8 +5926,9 @@ function ordreside($id, $regnskab, array $lookupPick = array())
 			print "<td><input style=\"width:130px;\" class = 'inputbox' name=\"ny_valuta\" value=\"$valuta\" onfocus=\"document.forms[0].fokus.value=this.name;\"></td><td>";
 			if ($valutakurs != 100) print "($valutakurs)";
 			print "</td>\n";
-		} else //print "<tr><td colspan=\"2\" width=\"200\">\n"; # udkommenteret 15052014
+		} else { //print "<tr><td colspan=\"2\" width=\"200\">\n"; # udkommenteret 15052014
 			print "</tr>\n";
+		}
 		$ansat = array();
 		$r = db_fetch_array(db_select("select id from adresser where art = 'S'", __FILE__ . " linje " . __LINE__));
 		if (isset($r['id'])) {
@@ -6027,7 +6042,7 @@ function ordreside($id, $regnskab, array $lookupPick = array())
 		// (address on top, extra fields below). The "Show delivery address" checkbox then
 		// controls only whether the address block is visible, while extra fields always show.
 		$showBothAddrExtra = get_settings_value("showBothAddrExtra", "ordre", "off") === "on";
-		include("../includes/topline_settings.php");
+		include(__DIR__ . '/../includes/topline_settings.php');
 
 		if ($showBothAddrExtra) {
 			// New mode: checkbox governs address visibility, extra fields always below.
@@ -6403,7 +6418,8 @@ function ordreside($id, $regnskab, array $lookupPick = array())
 		# SST-967 the notes belong to the order's customer row - the id the page proved - so a number in the
 		# request cannot pull another customer's notes onto this order.
 		$row2 = db_fetch_array(db_select("select notes from adresser where id = '" . (int) $konto_id . "' and art = 'D'", __FILE__ . " linje " . __LINE__)); #20142403-1
-		$notes = str_replace("\n", "<br>", if_isset($row2, NULL, 'notes'));
+		# SST-1100 the note is shown as text, not as part of the page.
+		$notes = customerNotesHtml(ifset($row2, 'notes'), $charset);
 		if ($notes) print "<tr><td colspan=\"3\" witdh=\"100%\" style=\"color: rgb(255,0,0)\">$notes</td></tr>\n";
 		/*
 		$query = db_select("select notes from adresser where kontonr = '$kontonr' and art = 'D'",__FILE__ . " linje " . __LINE__);
@@ -7507,13 +7523,20 @@ function ordreside($id, $regnskab, array $lookupPick = array())
 /**
  * Tell whether an order came from a webshop, i.e. it has a shop order id (ordrer.shop_id set and not 0).
  * Such orders are created by insert_shop_order() in api/rest_api.php or through api/v2/ordrer.php.
+ * Some older databases have no shop_id column (includes/opdat_4.0.php never added it there); they hold no such orders.
  *
  * @param int|string|null $orderId The order id (ordrer.id).
  * @return bool True when the order has a non-zero shop_id.
  */
 function orderIsWebshopOrder($orderId) {
+	static $hasShopId = null;
 	$orderId = (int)$orderId;
 	if (!$orderId) return false;
+	if ($hasShopId === null) {
+		include_once(__DIR__ . '/../includes/database/compatibility.php');
+		$hasShopId = db_column_exists('ordrer', 'shop_id');
+	}
+	if (!$hasShopId) return false;
 	$qtxt = "select shop_id from ordrer where id = '$orderId'";
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 	return $r && (int)$r['shop_id'] !== 0;
