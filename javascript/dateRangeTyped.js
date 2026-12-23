@@ -1,10 +1,12 @@
-// --- javascript/dateRangeTyped.js --- ver 5.1.1 --- 2026-12-21 ---
+// --- javascript/dateRangeTyped.js --- ver 5.1.1 --- 2026-12-23 ---
 // Copyright (c) 2026 Danosoft ApS
 // 20261207 CL/MMR SST-1030 Created: a date range typed in the order list's date picker is read the way the server reads it.
 //                 The picker only understands "dd-mm-yyyy : dd-mm-yyyy" and turned 01012026:17112026 into one day, so «Søg» searched one day while Enter (which sends the text to includes/orderFuncIncludes/dateRangeSearch.php) searched the whole range.
 //                 An emptied field + «Søg» removes the filter, as Enter does.
 // 20261208 CL/MMR SST-1030 Year 0 is not a date, as checkdate() on the server rejects it (Codex round 2).
 // 20261221 CL/MMR SST-1030 A typed range is not replaced by the saved preference when the picker opens again (or its answer comes late); «Søg» takes the typed dates (Codex round 4).
+// 20261223 CL/MMR SST-1030 Review: a typed date that matches a range in the list (today matches 'Clear') is searched as typed, not as that range.
+//                 Text that is not a date, or an interval whose end is before its start, is submitted as typed, as Enter does, instead of the last part that was a date.
 (function () {
     'use strict';
 
@@ -91,9 +93,8 @@
      *
      * @param {HTMLInputElement} input  The date field.
      * @param {Object}           picker $(input).data('daterangepicker').
-     * @returns {{typedEmpty: function(): boolean, applyTyped: function(): boolean, startRestore: function(): function(): boolean}}
-     *          typedEmpty() is true when the field was emptied by typing and nothing was clicked since.
-     *          applyTyped() gives the picker the typed dates when typing was the last thing done and the text is a date; call it first in «Søg».
+     * @returns {{applyTyped: function(): string, startRestore: function(): function(): boolean}}
+     *          applyTyped() is called first in «Søg» and says what to search when typing was the last thing done (see below).
      *          startRestore() is called when a saved preference starts loading; the function it returns says whether that preference may
      *          still replace the picker's dates (nothing typed that is not searched yet, nothing typed or clicked since, no newer load).
      */
@@ -103,12 +104,22 @@
         var restores = 0;
 
         /**
+         * The typed date or interval, when the picker can hold it: an interval's end may not be before its start.
+         *
+         * @returns {?{start: Object, end: Object}} Both ends as moments, or null.
+         */
+        function typedRange() {
+            var range = parseDateRange(input.value);
+            return (range && !range.end.isBefore(range.start)) ? range : null;
+        }
+
+        /**
          * Give the picker the typed dates, when the text is a date or an interval.
          *
          * @returns {boolean} True when the picker now holds the typed dates.
          */
         function takeTypedDates() {
-            var range = parseDateRange(input.value);
+            var range = typedRange();
             if (!range) {
                 return false;
             }
@@ -137,11 +148,28 @@
         }, true);
 
         return {
-            typedEmpty: function () {
-                return typed && input.value.trim() === '';
-            },
+            /**
+             * What «Søg» searches, when typing was the last thing done in the field.
+             *
+             * @returns {string} 'clear': the field was emptied: remove the filter, as Enter does.
+             *                   'typed': the picker now holds the typed dates, and picker.chosenLabel is the custom range, so a typed date
+             *                            that matches a range in the list (today matches 'Clear', which is [today, today]) is not taken for it.
+             *                   'raw':   the text is not a date or an interval the picker can hold (29022025, 01012026:1711, an end before
+             *                            its start): submit the field's text as it is, as Enter does; the server reads it the same way.
+             *                   '':      nothing typed since the last click: search the picker's dates, as before.
+             */
             applyTyped: function () {
-                return typed && takeTypedDates();
+                if (!typed) {
+                    return '';
+                }
+                if (input.value.trim() === '') {
+                    return 'clear';
+                }
+                if (!takeTypedDates()) {
+                    return 'raw';
+                }
+                picker.chosenLabel = picker.locale.customRangeLabel;
+                return 'typed';
             },
             startRestore: function () {
                 var mine = ++restores;

@@ -1,6 +1,7 @@
 // 20261207 CL/MMR SST-1030 A date (range) typed in the order list's date picker + «Søg» searches what the field says.
 // 20261208 CL/MMR SST-1030 Year 0 is not a date, as on the server (checkdate()); ISO input + «Søg» (Codex round 2).
 // 20261221 CL/MMR SST-1030 The saved preference put back when the picker opens (also late) does not replace a typed range (Codex round 4).
+// 20261223 CL/MMR SST-1030 Review: today's date typed + «Søg» searches today, not 'Clear'; text that is not a date (or a range ending before it starts) is submitted as typed, as Enter does.
 import { test, expect } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 
@@ -8,8 +9,10 @@ const asset = (path) => fileURLToPath(new URL(`../${path}`, import.meta.url));
 
 /**
  * An isolated page with the order list's picker setup and an active filter (15-03-2026): autoUpdateInput off, ' : ' separator, the 'Clear' range, an
- * apply handler that does what debitor/ordreliste.php does with the dates (without the AJAX and the form submit), and its show handler, which puts the
- * saved preference (window.savedPref) back in the picker when the answer arrives. With window.holdPref set, the answer waits for window.releasePref().
+ * apply handler that does what debitor/ordreliste.php does with the dates (without the AJAX and the form submit; window.searched gets what is searched,
+ * 'raw:<text>' when the field's text is submitted as typed), and its show handler, which puts the saved preference (window.savedPref) back in the
+ * picker when the answer arrives. With window.holdPref set, the answer waits for window.releasePref().
+ * The ranges start with 'Clear': [] and 'I dag', as on the page; daterangepicker turns 'Clear' into [today, today].
  */
 async function openPicker(page) {
     await page.route('http://saldi.test/**', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body>
@@ -23,7 +26,7 @@ async function openPicker(page) {
         $(input).daterangepicker({
             singleDatePicker: false, autoUpdateInput: false, autoApply: false, linkedCalendars: false, alwaysShowCalendars: true,
             showCustomRangeLabel: true, startDate: moment('15-03-2026', 'DD-MM-YYYY'), endDate: moment('15-03-2026', 'DD-MM-YYYY'),
-            ranges: { 'Clear': [], 'Dette år': [moment().startOf('year'), moment().endOf('year')] },
+            ranges: { 'Clear': [], 'I dag': [moment(), moment()], 'Dette år': [moment().startOf('year'), moment().endOf('year')] },
             locale: { format: 'DD-MM-YYYY', separator: ' : ', applyLabel: 'Søg', cancelLabel: 'Ryd', customRangeLabel: 'Brugerdefineret' },
         });
         const picker = $(input).data('daterangepicker');
@@ -33,11 +36,16 @@ async function openPicker(page) {
         window.holdPref = false;
         window.prefAnswers = 0;
         window.picker = picker;
+        window.chosenLabels = [];
         $(input).on('apply.daterangepicker', function (ev, picker) {
-            if (typedRange.typedEmpty()) {
+            const typedSearch = typedRange.applyTyped();
+            if (typedSearch === 'clear') {
                 picker.chosenLabel = 'Clear';
+            } else if (typedSearch === 'raw') {
+                window.searched.push('raw:' + input.value);
+                return;
             }
-            typedRange.applyTyped();
+            window.chosenLabels.push(picker.chosenLabel);
             if (picker.chosenLabel === 'Clear') {
                 window.searched.push('');
                 return;
@@ -152,16 +160,49 @@ test('an emptied field followed by calendar clicks searches the clicked dates', 
     expect(await page.evaluate(() => window.searched)).toEqual(['10-03-2026 : 12-03-2026']);
 });
 
-test('year 0, which the server rejects, is not sent as a date by «Søg»', async ({ page }) => {
+const today = () => {
+    const now = new Date();
+    return [now.getDate(), now.getMonth() + 1].map(n => String(n).padStart(2, '0')).join('-') + '-' + now.getFullYear();
+};
+
+for (const shape of ['ddmmyyyy', 'dd-mm-yyyy', 'ddmmyyyy:ddmmyyyy']) {
+    test(`today's date typed as ${shape} + Søg searches today instead of removing the filter`, async ({ page }) => {
+        const [dd, mm, yyyy] = today().split('-');
+        const typed = { 'ddmmyyyy': dd + mm + yyyy, 'dd-mm-yyyy': `${dd}-${mm}-${yyyy}`, 'ddmmyyyy:ddmmyyyy': `${dd}${mm}${yyyy}:${dd}${mm}${yyyy}` }[shape];
+        const field = await openPicker(page);
+        await field.click();
+        await field.fill('');
+        await field.pressSequentially(typed);
+        await page.locator('.daterangepicker .applyBtn').click();
+        expect(await page.evaluate(() => window.searched)).toEqual([`${dd}-${mm}-${yyyy}`]);
+        expect(await page.evaluate(() => window.chosenLabels)).toEqual(['Brugerdefineret']);
+    });
+}
+
+test('the «I dag» range and the «Clear» range still work as before, also after typing', async ({ page }) => {
     const field = await openPicker(page);
+    // a click in the range list searches at once, without «Søg»
     await field.click();
     await field.fill('');
-    await field.pressSequentially('0000-01-01');
-    await page.locator('.daterangepicker .applyBtn').click();
-    const searched = await page.evaluate(() => window.searched);
-    expect(searched).toHaveLength(1);
-    expect(searched[0]).not.toMatch(/0000/);
+    await field.pressSequentially('01012026');
+    await page.locator('.daterangepicker .ranges li', { hasText: 'I dag' }).click();
+    await field.click();
+    await page.locator('.daterangepicker .ranges li', { hasText: 'Clear' }).click();
+    expect(await page.evaluate(() => window.searched)).toEqual([today(), '']);
 });
+
+// The server leaves out a date it cannot read (1=1) and finds nothing for a range that ends before it starts; «Søg» now does what Enter does.
+for (const typed of ['0000-01-01', '29022025', '0101202', '01012026:1711', '17112026:01012026', 'abc']) {
+    test(`text the picker cannot hold, "${typed}", + Søg is submitted as typed, as Enter does`, async ({ page }) => {
+        const field = await openPicker(page);
+        await field.click();
+        await field.fill('');
+        await field.pressSequentially(typed);
+        await page.locator('.daterangepicker .applyBtn').click();
+        expect(await page.evaluate(() => window.searched)).toEqual(['raw:' + typed]);
+        expect(await field.inputValue()).toBe(typed);
+    });
+}
 
 test('reopening the picker does not put the saved day back over a typed range', async ({ page }) => {
     const field = await openPicker(page);
