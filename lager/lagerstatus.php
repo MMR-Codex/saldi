@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// -----------------lager/lagerstatus.php--- ver 5.1.1 --- 2026-11-13 ----
+// -----------------lager/lagerstatus.php--- ver 5.1.1 --- 2026-12-20 ----
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -79,6 +79,23 @@
 // MB-31 - one <input> per grid search column (see $lsSFields further down); every such box uses this
 // same markup.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261220 CL/MMR SST-1168 Ret skæve lagertal sets the warehouse's stock on one of its lagerstatus rows and the others to 0, as lagerreguler() does; set on every row, two rows of a warehouse were counted twice by the delivery.
+//                 Only stock rows that are locked and read again after the batch balance are written, so a row another user adds meanwhile keeps its stock (Codex, lagerstatusRepairRows()).
+//                 The item card is set from the batches of all the warehouses in one read with the item locked, so a move or a sale committed while the warehouses are repaired is counted once.
+/**
+ * SST-1168: the ids of an item's stock rows in a warehouse, oldest first, locked (FOR UPDATE) until the transaction ends.
+ *
+ * @return list<int>
+ */
+function lagerstatusRepairRows(int $vareId, int $lager): array {
+	$ids = array();
+	$q = db_select("select id from lagerstatus where lager='$lager' and vare_id='$vareId' order by id for update",__FILE__ . " linje " . __LINE__);
+	while ($r = db_fetch_array($q)) {
+		$ids[] = (int) $r['id'];
+	}
+	return $ids;
+}
+
 function lsSearchInput($name, $value) {
 	return "<input class='inputbox' type='text' name='lss_$name' value='" . htmlspecialchars((string)$value, ENT_QUOTES) . "' style='width:95%;box-sizing:border-box;'>";
 }
@@ -750,16 +767,60 @@ if ($vare_id[$x]==454) #cho "BP $batch_pris[$x]<br>";
 				if (count($lager) >= 1) {
 					$ny_beholdning[$x]=0;
 					for ($y=1;$y<count($lager);$y++) {
-						$r2=db_fetch_array(db_select("select sum(antal) as antal from batch_kob where vare_id='$vare_id[$x]' and lager='$lager[$y]'",__FILE__ . " linje " . __LINE__));
-						$lagerbeh[$y]=$r2['antal'];
-						$r2=db_fetch_array(db_select("select sum(antal) as antal from batch_salg where vare_id='$vare_id[$x]' and lager='$lager[$y]'",__FILE__ . " linje " . __LINE__));
-						$lagerbeh[$y]-=$r2['antal'];
-						$ny_beholdning[$x]+=$lagerbeh[$y];
-						if (!$varianter[$x]) { #20180204
-							db_modify("update lagerstatus set beholdning = '$lagerbeh[$y]' where lager='$lager[$y]' and vare_id='$vare_id[$x]'",__FILE__ . " linje " . __LINE__);
+						if ($varianter[$x]) {
+							continue; #20180204 the stock rows of an item with variants are not set here, only its card below
 						}
-						db_modify("update varer set beholdning = '$ny_beholdning[$x]' where id='$vare_id[$x]'",__FILE__ . " linje " . __LINE__);
+						// SST-1168: the oldest row of the warehouse gets the warehouse's stock from the batches and the other rows 0, as
+						// lagerreguler() does (set on every row, two rows counted it twice). Only rows that are locked and that describe
+						// the same moment as the batch balance are written, so a row another user commits meanwhile keeps its stock:
+						// lock the rows (stock rows before batches, as a sale takes them), read the balance in one statement, lock the
+						// rows again; when the second read finds other rows, a writer committed in between: start the warehouse again.
+						$lsVareId = (int) $vare_id[$x];
+						$lsLager = (int) $lager[$y];
+						$lsDone = false;
+						for ($lsTry = 0; $lsTry < 5 && !$lsDone; $lsTry++) {
+							transaktion('begin');
+							$lsIds = lagerstatusRepairRows($lsVareId, $lsLager);
+							$qtxt = "select (select coalesce(sum(antal),0) from batch_kob where vare_id='$lsVareId' and lager='$lsLager')";
+							$qtxt.= " - (select coalesce(sum(antal),0) from batch_salg where vare_id='$lsVareId' and lager='$lsLager') as antal";
+							$r2 = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
+							$lsStock = (float) $r2['antal'];
+							if (lagerstatusRepairRows($lsVareId, $lsLager) !== $lsIds) {
+								transaktion('rollback');
+								continue;
+							}
+							if ($lsIds) {
+								db_modify("update lagerstatus set beholdning = '$lsStock' where id='$lsIds[0]'",__FILE__ . " linje " . __LINE__);
+								if (count($lsIds) > 1) {
+									db_modify("update lagerstatus set beholdning = '0' where id in (" . implode(',', array_slice($lsIds, 1)) . ") and beholdning<>0",__FILE__ . " linje " . __LINE__);
+								}
+							}
+							transaktion('commit');
+							$lsDone = true;
+						}
+						if (!$lsDone) {
+							error_log("lagerstatus.php: the stock rows of item $lsVareId in warehouse $lsLager kept changing; not repaired, try again");
+						}
 					}	
+					// SST-1168: the item card from the batches of all the warehouses in one read, after the rows are written (added up
+					// warehouse by warehouse, a move committed between two reads was counted twice). The item is locked first, as a
+					// sale updates it before its stock rows, so a sale that is being written is counted once it is done.
+					$lsWarehouses = array();
+					for ($y=1;$y<count($lager);$y++) {
+						$lsWarehouses[] = (int) $lager[$y];
+					}
+					if ($lsWarehouses) {
+						$lsVareId = (int) $vare_id[$x];
+						$lsIn = implode(',', $lsWarehouses);
+						transaktion('begin');
+						db_select("select id from varer where id='$lsVareId' for update",__FILE__ . " linje " . __LINE__);
+						$qtxt = "select (select coalesce(sum(antal),0) from batch_kob where vare_id='$lsVareId' and lager in ($lsIn))";
+						$qtxt.= " - (select coalesce(sum(antal),0) from batch_salg where vare_id='$lsVareId' and lager in ($lsIn)) as antal";
+						$r2 = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
+						$ny_beholdning[$x] = (float) $r2['antal'];
+						db_modify("update varer set beholdning = '$ny_beholdning[$x]' where id='$lsVareId'",__FILE__ . " linje " . __LINE__);
+						transaktion('commit');
+					}
 				}  
 /* else { #overflødig ->
 				$r2=db_fetch_array(db_select("select sum(antal) as antal from batch_kob where vare_id='$vare_id[$x]'",__FILE__ . " linje " . __LINE__));
