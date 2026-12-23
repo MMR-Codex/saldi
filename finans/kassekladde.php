@@ -285,6 +285,7 @@
 // 20261207 CL/MMR SST-1022 accountAutocomplete.js?v= bumped: picking an account in the lookup skips Moms and moves to the field Tab would reach.
 // 20261210 CL/LH The print view does not save a sort (kksort/kkdir) its URL carries, and prints a note "0" in its header (Codex on the PR #1243 merge).
 //                The print header escapes the note with htmlspecialchars() (a LATIN9 € no longer prints as ¤); a rejected amount leaves the balance line off the paper.
+// 20261216 CL/MMR SST-1047 accountAutocomplete.js?v= bumped to 4.1.21: "Opret kreditor" stays in the lookup panel when it shows the recent postings.
 // 20261217 CL/MMR SST-1055 The "Balance Diff", "u/m" and "Position" headers get padding and do not wrap, so they no longer run together in a narrow window.
 //                 The drag handle is centred under "Position".
 
@@ -778,7 +779,7 @@ print "<script>
 </script>";
 print "<script LANGUAGE='JavaScript' TYPE='text/javascript' SRC='../javascript/overlib.js'></script>";
 print '<link rel="stylesheet" type="text/css" href="../css/accountAutocomplete.css?v=4.1.7">';
-print '<script src="../javascript/accountAutocomplete.js?v=4.1.20" defer></script>';
+print '<script src="../javascript/accountAutocomplete.js?v=4.1.21" defer></script>';
 // SD-721: "Opret kreditor" in the lookup panel when a kreditor search finds nothing
 include_once("../includes/kreditorFromCvr.php");
 print kreditorCvrClientScript($sprog_id, '1');
