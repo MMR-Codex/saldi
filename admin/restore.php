@@ -103,6 +103,8 @@
 //                 The file name has a random part, and a file that cannot be written is logged as such.
 //                 The audit_log columns are read through an alias (restore_log_columns()), also in restore_audit_done(): MySQL 8 names the column COLUMN_NAME, so no column was found there.
 // 20261220 CL/MMR SST-1113 Review (Saul 19/12): the kept rows go to temp/restore_log/<db>, a folder only the restore writes to, in UTF-8 also from a LATIN9 connection, and under a .tmp name renamed .json when complete (restore_log_keep_file(), includes/restoreLogKept.php).
+// 20261220 CL/MMR SST-1098 Post/Redirect/Get: every POST is handled before anything of the page is sent and answered with 303 (restore_handle_post()). A message goes to the GET of the page once (restore_flash_take()), the confirmation after an upload to its GET with pending=1, which a reload shows again; a clean restore goes straight to the login page (restore_done_url()), and any other restore that ran (its error page, its failure, a popup window's script, the MySQL migration) is kept in the session for 30 minutes, without psql's output hidden in its HTML comment, and shown on restore.php?restore_result=<key> without the ledger's login (restore_show_result()). The reason typed in the admin panel comes back after a refusal from the session, not from the POST.
+//                 The MySQL migration no longer ends the request with die(): without the ledger's own backup it is refused before anything is done (restore_migration_backup(), text restore.migration_no_backup), and any later failure is thrown; restore_handle_migration() writes the database's message to the server log only and says on the page whether the ledger was changed (restore.migration_failed, or restore.migration_failed_replaced once its database was dropped; a refused DROP DATABASE stops with the ledger as it was (restore_pg_command() reads the result status, no @), the texts are looked up before the migration ends the ledger's sessions, and its progress lines are left out after a failure). pending=1 is compared as the string '1'.
 // 20261222 CL/SZ SST-1053 CodeRabbit: the restored version is read with db_throw_errors, so a backup without a grupper table gives the RestoreImportFailure with psql's errors instead of ending the page in db_select().
 @session_start();
 $s_id=session_id();
@@ -128,6 +130,11 @@ include_once(__DIR__ . "/../includes/restoreLogKept.php"); // restore_log_insert
 include_once("../includes/restorePending.php"); // RESTORE_PENDING_TTL (30 minutes) and the clean-up of the work folders, shared with backup.php and logud.php
 include_once(__DIR__ . "/../includes/restoreDumpCheck.php"); // the check of a PostgreSQL backup before restore() replaces the ledger
 
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['restore_result'])) {
+	// the result of a restore that ran, kept in the session before the POST's 303: shown without the ledger's login, which the restore ended
+	restore_show_result($_GET['restore_result']);
+}
+
 include("../includes/online.php");
 
 if ($adminRestore) {
@@ -148,8 +155,21 @@ if ($adminRestore) {
 	$db = $tmpDb;
 	$connection = db_connect($sqhost, $squser, $sqpass, $db, __FILE__ . " linje " . __LINE__);
 }
-ob_end_flush();
 if (!isset($_SESSION['csrf_token'])) $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+if(isset($_COOKIE['languageId'])){
+	$sprog_id = $_COOKIE['languageId'];
+}
+$formAction = $adminRestore ? "restore.php?db=" . rawurlencode($tmpDb) : "restore.php" . (!empty($_GET['popup']) ? "?popup=1" : ""); // a popup window stays without the settings menu
+
+if (!file_exists("../temp/$db")) mkdir("../temp/$db", 0775);
+restore_pending_housekeeping($db);
+$restoreLocked = restore_locked(); // a ledger with bookkeeping cannot be overwritten from its own settings
+$restoreDoneUrl = NULL; // the login page restore() leaves for after a clean restore (restore_done_url())
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+	restore_handle_post($formAction, $restoreLocked); // Post/Redirect/Get: answers with 303 before anything of the page is sent
+}
+$restoreFlash = restore_flash_take($db);
+ob_end_flush();
 
 ?>
 <script LANGUAGE="JavaScript">
@@ -164,17 +184,8 @@ function confirmSubmit(messageProvider) {
 // -->
 </script>
 <?php
-if(isset($_COOKIE['languageId'])){
-	$sprog_id = $_COOKIE['languageId'];
-}
- 
- 
-
 if ($popup) $returside="../includes/luk.php";
 else $returside="../index/menu.php";
-$formAction = $adminRestore ? "restore.php?db=" . rawurlencode($tmpDb) : "restore.php" . (!empty($_GET['popup']) ? "?popup=1" : ""); // a popup window stays without the settings menu
-
-if (!file_exists("../temp/$db")) mkdir("../temp/$db", 0775);
 
 #####################
 $translations = [
@@ -273,30 +284,14 @@ if ($menu=='T') {
 	print "</tbody></table>";
 	print "</td></tr>";
 }
-$restoreMsg = '';
-$restoreMsgOk = false;
-$restoreRan = false;
+$restoreMsg = $restoreFlash['msg'];
+$restoreMsgOk = $restoreFlash['ok'];
+$restoreRan = false; // a restore that ran answered its POST with 303 (restore_handle_post())
 $restoreConfirm = NULL; // the pending upload whose confirmation is shown
-restore_pending_housekeeping($db);
-$restoreLocked = restore_locked(); // a ledger with bookkeeping cannot be overwritten from its own settings
-if ($restoreLocked && $_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['restore_upload']) || isset($_POST['restore_confirm']))) {
-	restore_audit('setting.action_refused', 'ledger_has_bookkeeping', array());
-	restore_pending_forget($db);
-} elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
-	if (!$_POST && !$_FILES && (int) ifset($_SERVER, 'CONTENT_LENGTH', 0) > 0) {
-		$restoreMsg = 'Filen er for stor - Kontroller upload_max_filesize i php.ini';
-	} elseif (!hash_equals((string) $_SESSION['csrf_token'], (string) ifset($_POST, 'csrf_token', ''))) {
-		$restoreMsg = findtekst('6940|Formularen er udløbet. Hent siden igen, og prøv igen.', $sprog_id);
-	} elseif (isset($_POST['migrate'])) {
-		list($restoreRan, $restoreMsg) = restore_handle_migration();
-	} elseif (isset($_POST['restore_upload'])) {
-		list($restoreMsg, $restoreConfirm) = restore_handle_upload();
-	} elseif (isset($_POST['restore_cancel'])) {
-		$restoreMsg = restore_handle_cancel();
-		$restoreMsgOk = true;
-	} elseif (isset($_POST['restore_confirm'])) {
-		list($restoreRan, $restoreMsg, $restoreConfirm) = restore_handle_confirm();
-	}
+if (!$restoreLocked && ifset($_GET, 'pending', '') === '1') {
+	// the GET after an upload (restore_handle_post()): the confirmation, also when the page is reloaded
+	$restoreConfirm = restore_pending_get($db);
+	if ($restoreConfirm) $restoreConfirm['reason_draft'] = $restoreFlash['reason'];
 }
 if ($restoreMsg !== '') {
 	print "<tr><td align='center' style='color:" . ($restoreMsgOk ? 'var(--st-good, #15803d)' : 'red') . "; padding:8px'>$restoreMsg</td></tr>";
@@ -762,6 +757,150 @@ function restore_handle_cancel() {
 }
 
 /**
+ * Post/Redirect/Get (SST-1098): handles a POST of this page before anything of the page is sent and answers it with 303.
+ *
+ * A clean restore outside a popup window goes straight to the login page (restore_done_url()). Any other restore that ran
+ * (its error page, its failure, the popup window's script, the MySQL migration) is kept in the session and shown on
+ * restore.php?restore_result=<key> (restore_show_result()), since the restore ended the ledger's login. Every other outcome
+ * (a message, the confirmation after an upload) goes to the GET of this page, the message once (restore_flash_take()) and
+ * the confirmation with pending=1, so a reload shows it again and sends nothing.
+ *
+ * @param string $formAction this page's address, with its db= or popup=1
+ * @param bool $restoreLocked whether the ledger has bookkeeping and cannot be overwritten from its own settings
+ * @return never
+ */
+function restore_handle_post($formAction, $restoreLocked) {
+	global $db, $sprog_id, $restoreDoneUrl;
+	$flash = array('msg' => '', 'ok' => false, 'reason' => '');
+	$ran = false;
+	$confirm = NULL;
+	ob_start(); // what a restore that runs prints is its result page
+	if ($restoreLocked && (isset($_POST['restore_upload']) || isset($_POST['restore_confirm']))) {
+		restore_audit('setting.action_refused', 'ledger_has_bookkeeping', array());
+		restore_pending_forget($db);
+	} elseif (!$_POST && !$_FILES && (int) ifset($_SERVER, 'CONTENT_LENGTH', 0) > 0) {
+		$flash['msg'] = 'Filen er for stor - Kontroller upload_max_filesize i php.ini';
+	} elseif (!hash_equals((string) $_SESSION['csrf_token'], (string) ifset($_POST, 'csrf_token', ''))) {
+		$flash['msg'] = findtekst('6940|Formularen er udløbet. Hent siden igen, og prøv igen.', $sprog_id);
+	} elseif (isset($_POST['migrate'])) {
+		list($ran, $flash['msg']) = restore_handle_migration();
+	} elseif (isset($_POST['restore_upload'])) {
+		list($flash['msg'], $confirm) = restore_handle_upload();
+	} elseif (isset($_POST['restore_cancel'])) {
+		$flash['msg'] = restore_handle_cancel();
+		$flash['ok'] = true;
+	} elseif (isset($_POST['restore_confirm'])) {
+		list($ran, $flash['msg'], $confirm) = restore_handle_confirm();
+		if ($confirm) $flash['reason'] = mb_substr(trim((string) ifset($_POST, 'restore_reason', '')), 0, 500); // typed again after a refusal
+	}
+	$output = (string) ob_get_clean();
+	if (session_status() !== PHP_SESSION_ACTIVE) {
+		session_start(); // restore_handle_confirm() saved and closed the session before the restore
+	}
+	if (!$ran) {
+		$_SESSION['restore_flash'][$db] = $flash;
+		restore_redirect($confirm ? $formAction . (strpos($formAction, '?') === false ? '?' : '&') . 'pending=1' : $formAction);
+	}
+	if ($restoreDoneUrl !== NULL && empty($_GET['popup'])) {
+		restore_redirect($restoreDoneUrl); // the login page says the ledger was restored and from when
+	}
+	restore_redirect('restore.php?restore_result=' . restore_result_keep($output));
+}
+
+/**
+ * The message the last POST of this ledger's restore page left for its GET, removed as it is read.
+ *
+ * @param string $db the ledger's database
+ * @return array{msg: string, ok: bool, reason: string} the message, whether it is good news, and the reason typed in the admin panel
+ */
+function restore_flash_take($db) {
+	$f = isset($_SESSION['restore_flash'][$db]) && is_array($_SESSION['restore_flash'][$db]) ? $_SESSION['restore_flash'][$db] : array();
+	unset($_SESSION['restore_flash'][$db]);
+	if (isset($_SESSION['restore_flash']) && !$_SESSION['restore_flash']) unset($_SESSION['restore_flash']);
+	return array('msg' => (string) ifset($f, 'msg', ''), 'ok' => !empty($f['ok']), 'reason' => (string) ifset($f, 'reason', ''));
+}
+
+/**
+ * Keeps the page a restore that ran printed in the session for RESTORE_PENDING_TTL (30 minutes), under a random key;
+ * older results of the session are removed.
+ *
+ * @param string $html what the restore printed, rows of the page's table and its closing tags
+ * @return string the key (32 hex), for restore.php?restore_result=
+ */
+function restore_result_keep($html) {
+	global $charset, $title;
+	restore_result_prune();
+	$key = bin2hex(random_bytes(16));
+	$_SESSION['restore_result'][$key] = array('html' => restore_result_strip_hidden($html), 'charset' => (string) $charset, 'title' => (string) $title, 'created' => time());
+	return $key;
+}
+
+/**
+ * Leaves out psql's own output, which restore() prints inside the HTML comment that hides it from the page (a backup of
+ * INSERT statements prints a line per row), so the kept result is only what the page shows.
+ *
+ * @param string $html what the restore printed
+ * @return string the same without the comment, or unchanged when the comment is not closed
+ */
+function restore_result_strip_hidden($html) {
+	$start = strpos($html, '<!-- Saldi-kommentar');
+	$end = $start === false ? false : strpos($html, '-->', $start);
+	return $end === false ? $html : substr($html, 0, $start) . substr($html, $end + 3);
+}
+
+/**
+ * Removes the session's kept restore results older than RESTORE_PENDING_TTL.
+ */
+function restore_result_prune() {
+	if (!isset($_SESSION['restore_result']) || !is_array($_SESSION['restore_result'])) {
+		unset($_SESSION['restore_result']);
+		return;
+	}
+	foreach ($_SESSION['restore_result'] as $key => $r) {
+		if (!is_array($r) || time() - (int) ifset($r, 'created', 0) > RESTORE_PENDING_TTL) unset($_SESSION['restore_result'][$key]);
+	}
+	if (!$_SESSION['restore_result']) unset($_SESSION['restore_result']);
+}
+
+/**
+ * The GET after a restore that ran: the page it printed, kept in the session (restore_result_keep()), without the ledger's
+ * login, which the restore ended. A reload shows it again for 30 minutes; an unknown or expired key goes to this page.
+ *
+ * @param mixed $key the restore_result value of the query
+ * @return never
+ */
+function restore_show_result($key) {
+	restore_result_prune();
+	$r = is_string($key) && preg_match('/^[0-9a-f]{32}$/', $key) && isset($_SESSION['restore_result'][$key]) ? $_SESSION['restore_result'][$key] : NULL;
+	if (!$r) {
+		restore_redirect('restore.php');
+	}
+	session_write_close();
+	$charset = (string) ifset($r, 'charset', '') !== '' ? (string) $r['charset'] : 'UTF-8';
+	while (ob_get_level()) ob_end_clean();
+	header('Content-Type: text/html; charset=' . $charset);
+	header('Cache-Control: no-store');
+	print "<!DOCTYPE html>\n<html><head><meta http-equiv=\"content-type\" content=\"text/html; charset=" . htmlspecialchars($charset, ENT_QUOTES) . "\">";
+	print "<title>" . htmlspecialchars((string) ifset($r, 'title', ''), ENT_QUOTES, $charset) . "</title><link rel=\"stylesheet\" type=\"text/css\" href=\"../css/standard.css\"></head>\n";
+	print "<body><div align=\"center\"><table width=\"100%\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\"><tbody>\n";
+	print (string) ifset($r, 'html', ''); // the rows restore() printed, with the table's closing tags
+	print "\n</div></body></html>";
+	exit;
+}
+
+/**
+ * Answers the request with 303 to $url and ends it; nothing of the page has been sent.
+ *
+ * @param string $url relative to admin/
+ * @return never
+ */
+function restore_redirect($url) {
+	while (ob_get_level()) ob_end_clean();
+	header('Location: ' . $url, true, 303);
+	exit;
+}
+
+/**
  * Who uploaded: the pending upload is only valid for the same user on the same path (ledger or admin panel).
  */
 function restore_pending_user() {
@@ -993,7 +1132,7 @@ function restore_render_confirm($formAction, array $p) {
 	print "<p style='margin:0 0 8px;color:var(--st-text-2, #555)'>" . findtekst('restore.log_kept|Regnskabets aktivitetslog bevares: linjer skrevet efter sikkerhedskopien lægges tilbage efter gendannelsen.', $sprog_id) . "</p>";
 	if ($adminRestore) {
 		print "<p style='margin:0 0 10px'><label for='restore-reason' style='display:block;font-weight:600;margin:0 0 4px'>" . findtekst('restore.reason_label|Begrundelse (skrives i regnskabets aktivitetslog)', $sprog_id) . "</label>";
-		print "<textarea id='restore-reason' name='restore_reason' rows='3' required minlength='10' maxlength='500' style='width:100%;box-sizing:border-box;font:inherit'>" . restore_h((string) ifset($_POST, 'restore_reason', '')) . "</textarea></p>";
+		print "<textarea id='restore-reason' name='restore_reason' rows='3' required minlength='10' maxlength='500' style='width:100%;box-sizing:border-box;font:inherit'>" . restore_h((string) ifset($p, 'reason_draft', '')) . "</textarea></p>";
 	}
 	print "<p style='margin:0 0 12px'><label style='display:flex;align-items:center;gap:6px'><input type='checkbox' name='confirm_restore' value='1' required style='margin:0'> " . findtekst('6930|Jeg forstår, at regnskabet bliver overskrevet med sikkerhedskopien.', $sprog_id) . "</label></p>";
 	$restoreStyle = $adminRestore ? " style='" . restore_h($buttonStyle) . "background-color:#c2410c;color:#fff;padding:4px 12px'" : '';
@@ -1027,14 +1166,63 @@ function restore_handle_migration() {
 	if (!preg_match('/^[A-Za-z0-9_]+$/', $mysqlDb) || $mysqlUser === '') {
 		return array(false, findtekst('6941|Udfyld MySQL-database (kun bogstaver, tal og _) og MySQL-bruger.', $sprog_id));
 	}
+	if (restore_migration_backup($db) === NULL) {
+		return array(false, findtekst('restore.migration_no_backup|Tag først en sikkerhedskopi af regnskabet. Intet er ændret.', $sprog_id));
+	}
 	$up = restore_prepare_upload($db);
 	if ($up['error'] !== '') return array(false, $up['error']);
 	if ($up['kind'] != 'mysql') return array(false, findtekst('6942|Filen er ikke en MySQL-sikkerhedskopi.', $sprog_id));
 	$detail = json_encode(array('mysql_db' => $mysqlDb, 'mysql_user' => $mysqlUser, 'file' => basename((string) $_FILES['uploadedfile']['name'])), JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
 	audit_log('setting.action', $detail, 'indstilling', $audit);
 	error_log("restore.php $audit $db $detail");
-	migrateMySQLToPostgreSQL($sqhost, $squser, $sqpass, $db, $sqhost, $mysqlUser, $mysqlPass, $mysqlDb, $up['file']);
+	// The texts are looked up now: the migration ends every session of the ledger, the page's own database connection too.
+	$failedText = findtekst('restore.migration_failed|Flytningen fra MySQL mislykkedes. Intet er ændret.', $sprog_id);
+	$replacedText = findtekst('restore.migration_failed_replaced|Flytningen fra MySQL mislykkedes, efter at regnskabets database var slettet. Kontakt Saldi.', $sprog_id);
+	$replaced = false; // set by the migration once the ledger's database has been dropped
+	ob_start(); // the migration's progress lines: shown after a migration that succeeded, as before, and left out after a failure
+	try {
+		migrateMySQLToPostgreSQL($sqhost, $squser, $sqpass, $db, $sqhost, $mysqlUser, $mysqlPass, $mysqlDb, $up['file'], $replaced);
+	} catch (Throwable $e) {
+		ob_end_clean();
+		// the database's own message goes to the server log only; the page says whether the ledger was changed (SST-1098)
+		error_log("restore.php $audit $db failed" . ($replaced ? " after the ledger's database was dropped" : ", nothing changed") . ": " . $e->getMessage());
+		if (!$replaced) {
+			return array(false, $failedText);
+		}
+		print "<tr><td align='center' style='color:red; font-weight:bold; padding:8px'>" . restore_h($replacedText) . "</td></tr>";
+		return array(true, '');
+	}
+	ob_end_flush();
 	return array(true, '');
+}
+
+/**
+ * Runs one SQL command whose refusal by the server is an expected outcome, without a PHP warning: the result's status
+ * is read (pg_send_query(), pg_get_result()) and every result is drained before the connection is used again.
+ *
+ * @param \PgSql\Connection $conn
+ * @param string $sql
+ * @return string '' when the command succeeded, otherwise the server's message
+ */
+function restore_pg_command($conn, $sql) {
+	if (!pg_send_query($conn, $sql)) return pg_last_error($conn) ?: 'the command could not be sent';
+	$error = '';
+	while (($res = pg_get_result($conn)) !== false) {
+		if (pg_result_status($res) === PGSQL_FATAL_ERROR && $error === '') $error = (string) pg_result_error($res);
+		pg_free_result($res);
+	}
+	return $error !== '' ? trim($error) : '';
+}
+
+/**
+ * The ledger's own backup the MySQL migration requires before it replaces the ledger (temp/backup/<db>/<db>*.sdat).
+ *
+ * @param string $db the ledger's database
+ * @return string|null the first backup file, or NULL when there is none
+ */
+function restore_migration_backup($db) {
+	$files = glob("../temp/backup/$db/$db" . '*.sdat');
+	return $files ? $files[0] : NULL;
 }
 
 /**
@@ -1049,13 +1237,25 @@ function restore_handle_migration() {
  * @return string the HTML that leaves the page
  */
 function restore_done_redirect($regnskab, $backupdate, $popup) {
-	$restored = preg_replace('/[^0-9-]/', '', substr((string) $backupdate, 0, 20)) ?: '1';
-	$url = '../index/index.php?regnskab=' . rawurlencode((string) $regnskab) . '&restored=' . rawurlencode($restored);
+	$url = restore_done_url($regnskab, $backupdate);
 	if ($popup) {
 		$js = jsString(array($url));
 		return "<script>if (window.opener && !window.opener.closed) {window.opener.location.href = $js; window.close();} else {window.location.href = $js;}</script>";
 	}
 	return "<meta http-equiv=\"refresh\" content=\"0;URL=" . htmlspecialchars($url, ENT_QUOTES) . "\">";
+}
+
+/**
+ * The login page a restore leaves for (index/index.php), with the ledger name and the backup's time (?restored=), which the
+ * login page shows.
+ *
+ * @param string $regnskab the ledger's name, filled in on the login page
+ * @param string $backupdate the backup's date and time from backup.info (YYYYMMDD-HHMM)
+ * @return string the address, relative to admin/
+ */
+function restore_done_url($regnskab, $backupdate) {
+	$restored = preg_replace('/[^0-9-]/', '', substr((string) $backupdate, 0, 20)) ?: '1';
+	return '../index/index.php?regnskab=' . rawurlencode((string) $regnskab) . '&restored=' . rawurlencode($restored);
 }
 
 function restore($filnavn,$backup_encode,$backup_dbtype,$backupdate='',$popupWindow=false){
@@ -1072,6 +1272,7 @@ function restore($filnavn,$backup_encode,$backup_dbtype,$backupdate='',$popupWin
 	global $db_type;
 	global $charset;
 	global $sprog_id;
+	global $restoreDoneUrl;
 	
 	if (!$db_encode) $db_encode="LATIN9";
 	if (!$backup_encode) $backup_encode="UTF8";
@@ -1332,6 +1533,7 @@ function restore($filnavn,$backup_encode,$backup_dbtype,$backupdate='',$popupWin
 		unlink($filnavn);
 		unlink($filnavn2);
 		print "--> \n"; # Indsat da svar fra pg_dump kan resultere i besked genereres
+		$restoreDoneUrl = restore_done_url($regnskab, $backupdate); // outside a popup window restore_handle_post() answers with 303 to it
 		print restore_done_redirect($regnskab, $backupdate, !empty($_GET['popup'])); // the login page says the ledger was restored
 		print "</tbody></table>";
 		return true;
@@ -1435,19 +1637,17 @@ function findDumpInFirstThreeLines($handle) {
 function migrateMySQLToPostgreSQL(
     $pgHost, $pgUser, $pgPass, $pgDb,
     $mysqlHost, $mysqlUser, $mysqlPass, $mysqlDb,
-    $backupfil
+    $backupfil, &$replaced = false
 ) {
+    $replaced = false; // true once the ledger's database is dropped (restore_handle_migration() tells the user)
     /* Check backup file */
-    $backUpDir = "../temp/backup/$pgDb/";
-    foreach (glob($backUpDir . $pgDb . '*.sdat') as $file) break;
-
-    if (!isset($file)) {
-        die("DEBUG: No backup found for database $pgDb");
+    if (restore_migration_backup($pgDb) === NULL) {
+        throw new RuntimeException("No backup found for database $pgDb");
     }
 
     /* Ensure MySQL database exists */
     $conn = mysqli_connect($mysqlHost, $mysqlUser, $mysqlPass);
-    if (!$conn) die("MySQL connect failed: " . mysqli_connect_error());
+    if (!$conn) throw new RuntimeException("MySQL connect failed: " . mysqli_connect_error());
 
     $res = mysqli_query($conn, "SHOW DATABASES LIKE '$mysqlDb'");
     if (mysqli_num_rows($res) == 0) {
@@ -1467,30 +1667,40 @@ function migrateMySQLToPostgreSQL(
         $ret
     );
     putenv("MYSQL_PWD");
-    if ($ret !== 0) die("DEBUG: MySQL import failed");
+    if ($ret !== 0) throw new RuntimeException("MySQL import failed");
 
     /* Recreate PostgreSQL database */
     $pgConn1 = pg_connect("host=$pgHost user=$pgUser password=$pgPass");
-    if (!$pgConn1) die(pg_last_error());
+    if (!$pgConn1) throw new RuntimeException("PostgreSQL connect failed");
 
     pg_query($pgConn1, "
         SELECT pg_terminate_backend(pid)
         FROM pg_stat_activity
         WHERE datname = '$pgDb' AND pid <> pg_backend_pid()
     ");
-    pg_query($pgConn1, "DROP DATABASE IF EXISTS \"$pgDb\"");
-    pg_query($pgConn1, "CREATE DATABASE \"$pgDb\"");
+    // a refused DROP stops here with the ledger as it was; $replaced only once it is really gone (SST-1098)
+    $error = restore_pg_command($pgConn1, "DROP DATABASE IF EXISTS \"$pgDb\"");
+    if ($error !== '') {
+        pg_close($pgConn1);
+        throw new RuntimeException("DROP DATABASE refused: $error");
+    }
+    $replaced = true; // from here on the ledger's data is gone
+    $error = restore_pg_command($pgConn1, "CREATE DATABASE \"$pgDb\"");
+    if ($error !== '') {
+        pg_close($pgConn1);
+        throw new RuntimeException("CREATE DATABASE failed after the drop: $error");
+    }
     pg_close($pgConn1);
 
     /* Connect to PostgreSQL and MySQL */
     $pgConn = pg_connect("host=$pgHost dbname=$pgDb user=$pgUser password=$pgPass");
-    if (!$pgConn) die(pg_last_error());
+    if (!$pgConn) throw new RuntimeException("PostgreSQL connect to $pgDb failed");
 
     $mysqlConn = new mysqli($mysqlHost, $mysqlUser, $mysqlPass, $mysqlDb);
-    if ($mysqlConn->connect_error) die($mysqlConn->connect_error);
+    if ($mysqlConn->connect_error) throw new RuntimeException($mysqlConn->connect_error);
 
     $tablesResult = $mysqlConn->query("SHOW TABLES");
-    if (!$tablesResult) die($mysqlConn->error);
+    if (!$tablesResult) throw new RuntimeException($mysqlConn->error);
 
     pg_query($pgConn, "BEGIN");
 
@@ -1586,8 +1796,7 @@ function migrateMySQLToPostgreSQL(
 						$ct = str_replace('COLLATE=latin1_swedish_ci','',$ct);
 
             if (!pg_query($pgConn, $ct)) {
-                pg_query($pgConn, "ROLLBACK");
-                die("PG ERROR:\n" . pg_last_error($pgConn) . "\n\n$ct");
+                throw new RuntimeException("PG ERROR:\n" . pg_last_error($pgConn) . "\n\n$ct"); // rolled back below
             }
 
             $createdTables[$tableName] = true;
@@ -1606,8 +1815,7 @@ function migrateMySQLToPostgreSQL(
                        implode(',', $ph) . ')';
 
                 if (!pg_query_params($pgConn, $sql, $vals)) {
-                    pg_query($pgConn, "ROLLBACK");
-                    die("INSERT ERROR: " . pg_last_error($pgConn));
+                    throw new RuntimeException("INSERT ERROR: " . pg_last_error($pgConn)); // rolled back below
                 }
             }
         }
@@ -1632,7 +1840,9 @@ function migrateMySQLToPostgreSQL(
 
     } catch (Throwable $e) {
         pg_query($pgConn, "ROLLBACK");
-        die("EXCEPTION: " . $e->getMessage());
+        $mysqlConn->close();
+        pg_close($pgConn);
+        throw $e; // restore_handle_migration() logs it and tells the user (SST-1098)
     }
 
     /* Cleanup */
