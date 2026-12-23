@@ -101,7 +101,8 @@
 //                The new non-2xx log of updateCompany() does too, so no log keeps the webhook key.
 // 20261223 CL/MMR SST-1006 A refused company update (a 2xx answer with hasEndpointPeppol false) is kept in settings easyUBL/updateCompanyRefused and shown on peppol.php (text einvoice.company_update_refused).
 //                 A new log file is only written when EasyUBL's answer changes or the last file could not be written.
-//                 The notice goes when EasyUBL accepts the update.
+//                 An accepted update removes it and sets updatedCompany under the same lock (one row); a later refusal removes updatedCompany, so the update is tried again.
+//                 Every Update-company-error file is created with its own name (easyUblLogNewFile()), so two answers in the same second do not overwrite each other.
     @session_start();
     $s_id=session_id();
     include("../includes/connect.php");
@@ -445,7 +446,7 @@
             $error = ['error' => $errorNumber, 'message' => $errorMessage, 'response' => easyUblLogAnswer($response, $privateValues), 'status code' => $httpCode];
 
             // Save error response in temp folder
-            file_put_contents("../temp/$db/Update-company-error-$timestamp.json", easyubl_webhook_redact(json_encode($error, JSON_UNESCAPED_UNICODE)."\n".json_encode(easyUblLogSafe($data, $privateValues), JSON_UNESCAPED_UNICODE)));
+            easyUblLogNewFile("../temp/$db/Update-company-error-$timestamp", easyubl_webhook_redact(json_encode($error, JSON_UNESCAPED_UNICODE)."\n".json_encode(easyUblLogSafe($data, $privateValues), JSON_UNESCAPED_UNICODE))); // SST-1006: own file name
 
             return ['success' => false, 'message' => 'Error updating company: ' . (is_string($errorMessage) ? $errorMessage : json_encode($errorMessage))];
         } else if ($httpCode >= 200 && $httpCode < 300 && isset($response["hasEndpointPeppol"]) && (false === $response["hasEndpointPeppol"])) {
@@ -472,14 +473,18 @@
             // A 401 or 5xx without error fields in the body is a failure too, so updatedCompany is not set
             // and the update is tried again on the next send.
             $logged = json_encode(['response' => easyUblLogAnswer($response, $privateValues), 'status code' => $httpCode], JSON_UNESCAPED_UNICODE);
-            file_put_contents("../temp/$db/Update-company-error-$timestamp.json", easyubl_webhook_redact($logged . "\n" . json_encode(easyUblLogSafe($data, $privateValues), JSON_UNESCAPED_UNICODE)));
+            easyUblLogNewFile("../temp/$db/Update-company-error-$timestamp", easyubl_webhook_redact($logged . "\n" . json_encode(easyUblLogSafe($data, $privateValues), JSON_UNESCAPED_UNICODE))); // SST-1006: own file name
             return ['success' => false, 'message' => "Error updating company: EasyUBL answered HTTP $httpCode", 'response' => $response, 'status code' => $httpCode];
         }
 
         // Save successful response in temp folder for debugging: like the error logs, only what easyUblLogAnswer()
         // keeps (e.g. id and hasEndpointPeppol), as an echo of the contact and bank details would sit under the web root.
         file_put_contents("../temp/$db/Update-company-success-$timestamp.json", easyubl_webhook_redact(json_encode(easyUblLogAnswer($response, $privateValues), JSON_UNESCAPED_UNICODE)));
-        easyUblRefusalClear(); // SST-1006: accepted now, so the notice goes away
+        // SST-1006: accepted now, so the stored refusal goes and updatedCompany is set, both under the refusal lock.
+        // Without the lock nothing is changed, and the update counts as not done, so the next send tries it again.
+        if (!easyUblRefusalAccepted()) {
+            return ['success' => false, 'message' => 'Error updating company: the accepted update could not be recorded (lock)', 'response' => $response, 'status code' => $httpCode];
+        }
 
         return ['success' => true, 'companyId' => $companyId, 'response' => $response];
     }
@@ -573,8 +578,10 @@
     /**
      * Records that EasyUBL refused the company update now (SST-1006), and writes the log file through $writeLog
      * only when the answer is new: no stored refusal, another fingerprint, or the file for the stored one could
-     * not be written (e.g. temp/<db>/ was missing). Runs under easyUblRefusalLock(); when the lock cannot be
-     * taken, the file is written as before SST-1006 and the stored refusal is left as it is.
+     * not be written (e.g. temp/<db>/ was missing). It also removes updatedCompany: a refusal that arrives after
+     * another send's accepted update is the newer answer, so the next send tries the update again. Runs under
+     * easyUblRefusalLock(); when the lock cannot be taken, the file is written as before SST-1006 and neither
+     * setting is changed (updatedCompany is not set by a refusal either, so the next send tries again).
      *
      * @param string $fingerprint From easyUblRefusalFingerprint().
      * @param callable(): bool $writeLog Writes the log file; returns true when it was written.
@@ -592,6 +599,7 @@
             $write = $changed || !$old['logged'];
             $logged = $write ? (bool)$writeLog() : true;
             easyUblRefusalPut(array('fingerprint' => $fingerprint, 'since' => $changed ? $now : $old['since'], 'last' => $now, 'logged' => $logged));
+            db_modify("DELETE FROM settings WHERE var_name = 'updatedCompany' AND var_grp = 'easyUBL'", __FILE__ . " linje " . __LINE__);
         } finally {
             easyUblRefusalUnlock();
         }
@@ -599,20 +607,24 @@
     }
 
     /**
-     * Removes the stored refusal once EasyUBL accepts the company update (SST-1006), under the same lock as
-     * easyUblRefusalRecord(), so an acceptance and a refusal at the same time end in the state of the later one.
+     * Records that EasyUBL accepted the company update (SST-1006): the stored refusal is removed and updatedCompany
+     * is set to one row, under the same lock as easyUblRefusalRecord(), so an acceptance and a refusal at the same
+     * time end in the state of the later one, and two acceptances leave one updatedCompany row.
      *
-     * @return void
+     * @return bool True when recorded; false when the lock could not be taken (then nothing is changed).
      */
-    function easyUblRefusalClear() {
-        $locked = easyUblRefusalLock();
+    function easyUblRefusalAccepted() {
+        if (!easyUblRefusalLock()) {
+            return false;
+        }
         try {
             db_modify("DELETE FROM settings WHERE var_name = 'updateCompanyRefused' AND var_grp = 'easyUBL'", __FILE__ . " linje " . __LINE__);
+            db_modify("DELETE FROM settings WHERE var_name = 'updatedCompany' AND var_grp = 'easyUBL'", __FILE__ . " linje " . __LINE__);
+            db_modify("INSERT INTO settings (var_name, var_grp, var_value) VALUES ('updatedCompany', 'easyUBL', 'true')", __FILE__ . " linje " . __LINE__);
         } finally {
-            if ($locked) {
-                easyUblRefusalUnlock();
-            }
+            easyUblRefusalUnlock();
         }
+        return true;
     }
 
     /**
@@ -657,7 +669,7 @@
             return '';
         }
         $time = strtotime($refusal['last']);
-        $text = findtekst_utf8('einvoice.company_update_refused|Bemærk: Ved den seneste opdatering af virksomhedens oplysninger (%s) meldte EasyUBL, at virksomheden ikke er registreret som modtager af e-fakturaer i Peppol. Det sker typisk, når CVR-nummeret allerede er registreret som modtager et andet sted. Det forhindrer ikke, at fakturaer sendes. Kontakt Saldi support, hvis virksomheden skal kunne modtage e-fakturaer i Saldi.', $sprogId);
+        $text = findtekst_utf8('einvoice.company_update_refused|Bemærk: Da Saldi opdaterede virksomhedens oplysninger hos EasyUBL (senest %s), bekræftede EasyUBL ikke, at virksomheden er registreret som modtager af e-fakturaer i Peppol gennem Saldi. En mulig årsag er, at CVR-nummeret allerede er registreret som modtager et andet sted. Det forhindrer ikke, at fakturaer sendes. Kontakt Saldi support, hvis virksomheden skal kunne modtage e-fakturaer i Saldi.', $sprogId);
         $text = str_replace('%s', $time === false ? $refusal['last'] : date('d-m-Y H:i', $time), (string)$text);
         return '<div class="alert alert-warning mt-3" role="alert">' . htmlspecialchars($text, ENT_QUOTES, 'UTF-8') . '</div>';
     }
@@ -760,10 +772,9 @@
                 $update_return_object = updateCompany();
                 // Sending an invoice does not need the sender registered as a recipient, so a refused
                 // update does not stop it: the answer is in temp/<db>/, and updatedCompany stays unset,
-                // so the update is tried again on the next send.
-                if($update_return_object['success']) {
-                    $query = db_modify("INSERT INTO settings (var_name, var_grp, var_value) VALUES ('updatedCompany', 'easyUBL', 'true')", __FILE__ . " linje " . __LINE__);
-                }
+                // so the update is tried again on the next send. An accepted update sets updatedCompany
+                // inside updateCompany() (easyUblRefusalAccepted(), SST-1006), under the lock that also
+                // removes a stored refusal.
             }
         }
         $companyID = getCompanyID();

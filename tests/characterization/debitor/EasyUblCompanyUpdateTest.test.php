@@ -30,8 +30,9 @@ use PHPUnit\Framework\TestCase;
 //                 The NemHandel refusal log keeps the HTTP status code (CodeRabbit, PR #1163).
 // 20261203 CL/SZ SST-987 (master merge): the refusal log also has the webhook key replaced (easyubl_webhook_redact(), faked here).
 // 20261207 CL/SZ SST-987 (master merge): the webhook-key fake is defined in setUp(), as SST-1003's tests run the same log lines, which now call easyubl_webhook_redact().
-// 20261223 CL/MMR SST-1006 A 2xx refusal is stored once and logged again only for a new answer or after a failed write; the notice shows
-//                 (readable on a LATIN9 regnskab) and goes when accepted; a non-2xx answer with the flag is no refusal.
+// 20261223 CL/MMR SST-1006 A 2xx refusal is stored once and logged again only for a new answer or after a failed write.
+//                 The notice shows (readable on a LATIN9 regnskab) and goes when accepted, and a non-2xx answer with the flag is no refusal.
+//                 updatedCompany is set by updateCompany() under the refusal lock, and a later refusal removes it; same-second error files keep their own names.
 final class EasyUblCompanyUpdateTest extends TestCase
 {
     private const API = __DIR__ . '/../../../debitor/api.php';
@@ -203,13 +204,13 @@ final class EasyUblCompanyUpdateTest extends TestCase
         self::assertSame(array(), $out['inserts']);
     }
 
-    public function testASuccessfulUpdateIsRecordedAsBefore(): void
+    public function testASuccessfulUpdateIsRecordedByUpdateCompany(): void
     {
         $out = $this->sendWithUpdate(array('success' => true, 'companyId' => 'c-1', 'response' => array('hasEndpointPeppol' => true)));
 
         self::assertTrue($out['sent']);
-        self::assertCount(1, $out['inserts']);
-        self::assertStringContainsString("'updatedCompany', 'easyUBL', 'true'", $out['inserts'][0]);
+        self::assertSame(1, $out['updates']);
+        self::assertSame(array(), $out['inserts'], 'SST-1006: updateCompany() sets updatedCompany itself, under the refusal lock (see testAnAcceptanceSetsOneMarkerAndALaterRefusalRemovesIt)');
     }
 
     /** The hasEndpointPeppol false branch of updateCompany() keeps EasyUBL's answer in temp/<db>/. */
@@ -733,7 +734,7 @@ final class EasyUblCompanyUpdateTest extends TestCase
         self::assertFalse($refused['success']);
         self::assertStringContainsString('alert-warning', $notice);
         $shown = date('d-m-Y H:i', (int)strtotime(sst1006RefusalGet()['last']));
-        self::assertStringContainsString('opdatering af virksomhedens oplysninger (' . $shown . ') meldte EasyUBL', $notice, 'the text with the time filled in');
+        self::assertStringContainsString('oplysninger hos EasyUBL (senest ' . $shown . '), bekræftede EasyUBL ikke', $notice, 'the text with the time filled in');
         self::assertStringNotContainsString('%s', $notice);
         self::assertSame(array('einvoice.company_update_refused'), Sst1006Settings::$textKeys, 'looked up by its key');
 
@@ -751,8 +752,9 @@ final class EasyUblCompanyUpdateTest extends TestCase
         $notice = sst1006RefusalNotice(1);
 
         self::assertTrue(mb_check_encoding($notice, 'UTF-8'));
-        self::assertStringContainsString('Bemærk: Ved den seneste opdatering', $notice, 'not an empty alert');
-        self::assertStringContainsString('når CVR-nummeret', $notice);
+        self::assertStringContainsString('Bemærk: Da Saldi opdaterede', $notice, 'not an empty alert');
+        self::assertStringContainsString('bekræftede EasyUBL ikke', $notice);
+        self::assertStringContainsString('En mulig årsag', $notice);
     }
 
     public function testANon2xxAnswerIsNoRefusal(): void
@@ -793,12 +795,61 @@ final class EasyUblCompanyUpdateTest extends TestCase
 
     public function testWithoutTheLockTheRefusalIsLoggedAsBefore(): void
     {
+        Sst1006Settings::$markers = 1;
         Sst1006Settings::$lockFails = true;
-        $this->runWholeUpdate(200, self::REFUSAL);
+        $first = $this->runWholeUpdate(200, self::REFUSAL);
         $this->runWholeUpdate(200, self::REFUSAL);
 
+        self::assertFalse($first['success']);
         self::assertCount(2, $this->errorFiles(), 'every refusal is logged, as before SST-1006');
         self::assertSame(array(), Sst1006Settings::$rows, 'the stored refusal is left alone');
+        self::assertSame(1, Sst1006Settings::$markers, 'and updatedCompany too');
+        self::assertSame(array(), Sst1006Settings::$unlockedWrites, 'no settings write without the lock');
+    }
+
+    public function testWithoutTheLockAnAcceptanceChangesNothingAndIsTriedAgain(): void
+    {
+        Sst1006Settings::$rows = array('{"fingerprint":"a","since":"2026-12-01 10:00","last":"2026-12-01 10:00","logged":true}');
+        Sst1006Settings::$lockFails = true;
+
+        $out = $this->runWholeUpdate(200, array('hasEndpointPeppol' => true, 'id' => 'c1d2e3f4-0000-4000-8000-000000000001'));
+
+        self::assertFalse($out['success'], 'not counted as done, so updatedCompany stays unset and the next send tries again');
+        self::assertStringContainsString('could not be recorded', $out['message']);
+        self::assertCount(1, Sst1006Settings::$rows, 'the stored refusal is not deleted without the lock');
+        self::assertSame(0, Sst1006Settings::$markers);
+        self::assertSame(array(), Sst1006Settings::$unlockedWrites);
+    }
+
+    public function testAnAcceptanceSetsOneMarkerAndALaterRefusalRemovesIt(): void
+    {
+        $accept = array('hasEndpointPeppol' => true, 'id' => 'c1d2e3f4-0000-4000-8000-000000000001');
+        $this->runWholeUpdate(200, $accept);
+        $this->runWholeUpdate(200, $accept);
+        self::assertSame(1, Sst1006Settings::$markers, 'two acceptances leave one updatedCompany row');
+
+        $this->runWholeUpdate(200, self::REFUSAL); # e.g. a slow reply to a send that started before the acceptance
+        self::assertSame(0, Sst1006Settings::$markers, 'the later refusal removes updatedCompany, so the next send updates again');
+        self::assertNotNull(sst1006RefusalGet());
+
+        $this->runWholeUpdate(200, $accept);
+        self::assertSame(1, Sst1006Settings::$markers);
+        self::assertNull(sst1006RefusalGet(), 'and its acceptance removes the refusal and the notice');
+        self::assertSame('', sst1006RefusalNotice(1));
+    }
+
+    public function testErrorFilesInTheSameSecondKeepTheirOwnNames(): void
+    {
+        $this->runWholeUpdate(200, self::REFUSAL);
+        $this->runWholeUpdate(500, array('title' => 'Server error'));
+        $this->runWholeUpdate(200, array('errorNumber' => 7, 'error' => 'boom'));
+        $this->runWholeUpdate(200, self::REFUSAL);
+
+        $logs = array_map(fn (string $f): string => (string)file_get_contents($f), $this->errorFiles());
+        self::assertCount(3, $logs, 'refusal, HTTP failure and transport error each keep a file; the repeated refusal adds none');
+        $statuses = array_map(fn (string $log): mixed => json_decode(strtok($log, "\n"), true)['status code'] ?? null, $logs);
+        sort($statuses);
+        self::assertSame(array(200, 200, 500), $statuses, 'the refusal file was not overwritten by the later error');
     }
 
     public function testPeppolPhpLooksTheNoticeUpBeforeTheHtml(): void
@@ -816,8 +867,10 @@ final class EasyUblCompanyUpdateTest extends TestCase
 
     public function testTheTextIsSeededByKeyInAllThreeLanguages(): void
     {
-        $rows = array_filter(file(__DIR__ . '/../../../importfiler/tekster_keyed.tsv', FILE_IGNORE_NEW_LINES) ?: array(),
-            fn (string $line): bool => str_starts_with($line, "einvoice.company_update_refused\t"));
+        $rows = array_filter(
+            file(__DIR__ . '/../../../importfiler/tekster_keyed.tsv', FILE_IGNORE_NEW_LINES) ?: array(),
+            fn (string $line): bool => str_starts_with($line, "einvoice.company_update_refused\t")
+        );
 
         self::assertCount(1, $rows);
         $texts = explode("\t", (string)reset($rows));
@@ -829,7 +882,7 @@ final class EasyUblCompanyUpdateTest extends TestCase
 }
 
 /**
- * In-memory settings rows easyUBL/updateCompanyRefused, the advisory lock and findtekst() for the SST-1006 helpers.
+ * In-memory settings rows easyUBL/updateCompanyRefused and updatedCompany, the advisory lock and findtekst() for the SST-1006 helpers.
  * Like the real findtekst(), text() returns the text in the database encoding ($db_encode).
  */
 final class Sst1006Settings
@@ -843,9 +896,12 @@ final class Sst1006Settings
     public static array $unlockedWrites = array();
     /** @var list<string> */
     public static array $textKeys = array();
+    /** Number of updatedCompany rows. */
+    public static int $markers = 0;
 
     public static function reset(): void
     {
+        self::$markers = 0;
         self::$rows = array();
         self::$held = 0;
         self::$locks = 0;
@@ -888,6 +944,10 @@ final class Sst1006Settings
         }
         if ($sql === "DELETE FROM settings WHERE var_name = 'updateCompanyRefused' AND var_grp = 'easyUBL'") {
             self::$rows = array();
+        } elseif ($sql === "DELETE FROM settings WHERE var_name = 'updatedCompany' AND var_grp = 'easyUBL'") {
+            self::$markers = 0;
+        } elseif ($sql === "INSERT INTO settings (var_name, var_grp, var_value) VALUES ('updatedCompany', 'easyUBL', 'true')") {
+            self::$markers++;
         } elseif (preg_match("/^INSERT INTO settings \(var_name, var_grp, var_value\) VALUES \('updateCompanyRefused', 'easyUBL', '(.*)'\)$/s", $sql, $m)) {
             self::$rows[] = str_replace("''", "'", $m[1]);
         } else {
