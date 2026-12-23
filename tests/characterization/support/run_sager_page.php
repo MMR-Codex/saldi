@@ -17,6 +17,7 @@
 //
 // History:
 // 20261218 CL/MMR SST-1179 Created for KontrolskemaWithoutTasksTest, after run_debitor_order_page.php.
+// 20261223 CL/MMR SST-945 Also opens the Dagbog, Kunder, Ansatte, Planlægning and template pages for SagerPageRightsTest.
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_sager_page.php <query string> <session_id> [body] [page]\n");
@@ -26,7 +27,10 @@ $chartestQuery = $argv[1];
 $chartestSessionId = $argv[2];
 $chartestBody = $argv[3] ?? '';
 $chartestPage = $argv[4] ?? 'sager/kontrol_sager.php';
-if (!in_array($chartestPage, ['sager/kontrol_sager.php'], true)) {
+if (!in_array($chartestPage, [
+    'sager/kontrol_sager.php', 'sager/notat.php', 'sager/kunder.php', 'sager/ansatte.php', 'sager/planlaeg_sager.php',
+    'sager/template_list.php', 'sager/template_form.php',
+], true)) {
     fwrite(STDERR, "unknown page $chartestPage\n");
     exit(2);
 }

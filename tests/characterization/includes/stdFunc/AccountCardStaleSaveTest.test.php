@@ -39,10 +39,12 @@
 // 20261114 CL/ASR Merge of master: the debtor card (debitor/debitorkort.php) is left out, as it uses master's MB-82 check (debitorkortIncludes/staleSave.php, DebitorkortStaleSaveTest).
 //                 The Sager customer card and both creditor cards keep this check and its cases.
 // 20261115 CL/ASR Integration: the runner gets the session from CharacterizationEnv::sessionId(), as master's test environment (2bd490c6) has no SESSION_ID constant.
+// 20261223 CL/MMR SST-945 The Sager customer card is opened by a user whose Sager group has the customers right, since the page now refuses a user without it.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
+require_once __DIR__ . '/../../support/SagerRightsFixture.php';
 
 final class AccountCardStaleSaveTest extends CharacterizationTestCase
 {
@@ -56,6 +58,8 @@ final class AccountCardStaleSaveTest extends CharacterizationTestCase
     /** @var list<int> adresser.id of the accounts a test made */
     private array $accounts = [];
     private static bool $warmedUp = false;
+    /** The session user's Sager group, made for the first request to a Sager page and removed in tearDown(). */
+    private ?SagerRightsFixture $sagerUser = null;
 
     /**
      * The cards: page, account kind, query string that draws account %d, the form's name and the Gem button's name.
@@ -85,6 +89,10 @@ final class AccountCardStaleSaveTest extends CharacterizationTestCase
 
     protected function tearDown(): void
     {
+        if ($this->sagerUser !== null) {
+            $this->sagerUser->remove();
+            $this->sagerUser = null;
+        }
         foreach ($this->accounts as $id) {
             self::rows('DELETE FROM kontakt_emails WHERE konto_id = $1', [$id]);
             self::rows('DELETE FROM delivery_addresses WHERE account_id = $1', [$id]);
@@ -121,6 +129,10 @@ final class AccountCardStaleSaveTest extends CharacterizationTestCase
      */
     private function start(string $page, string $query, array $form = []): array
     {
+        if (str_starts_with($page, 'sager/') && $this->sagerUser === null) {
+            // Login and the customers right (Opret/ret kunde), which the Sager customer card asks for.
+            $this->sagerUser = new SagerRightsFixture(self::$tenant, '10001000');
+        }
         $body = implode('&', array_map(static fn(array $field): string => urlencode($field[0]) . '=' . urlencode($field[1]), $form));
         $err = tmpfile();
         $cmd = [PHP_BINARY, '-d', 'max_input_vars=' . self::MAX_INPUT_VARS, __DIR__ . '/../../support/run_account_card_page.php', $page, $query, $body, CharacterizationEnv::sessionId()];

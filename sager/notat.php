@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/notat.php --- ver 5.1.1 -- 2026-12-18 --
+// --- sager/notat.php --- ver 5.1.1 -- 2026-12-23 --
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -41,6 +41,7 @@
 // 20261218 CL/MMR SST-1186 find_person() starts $s_navn/$s_email as empty arrays, so «Find person» opens when the own company has no employee to pick.
 //                 Its Ok (ret_note) reads mailvalg/e_mail with if_array(), so Ok with no one to tick or nothing ticked no longer stops the page; besked_til is escaped.
 // 20261218 CL/MMR SST-955 Load jquery.clearable.js in the head of every Dagbog view, because jquery.notat.js calls .clearable() on all of them.
+// 20261223 CL/MMR SST-945 A user whose group has neither the notes right nor the case right is refused, so a Montør no longer opens the Dagbog by its address.
 
 @session_start();
 $s_id = session_id();
@@ -62,6 +63,9 @@ $modulnr = 0;
 include("../includes/connect.php");
 include("../includes/online.php");
 include("../includes/std_func.php");
+include_once(__DIR__ . '/sagerIncludes/sagerPageAccess.php');
+# SST-945 Dagbog is the notes right's tab, and the case page links its notes here for the case right.
+sager_require_any_right($sag_rettigheder, [SagerPermission::MANAGE_NOTES, SagerPermission::MANAGE_CASES]);
 include_once(__DIR__ . '/sagerIncludes/sagerTxt.php');
 
 $funktion = $_GET['funktion'] ?? null;

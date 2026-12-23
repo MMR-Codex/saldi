@@ -1,4 +1,5 @@
 <?php
+// 20261223 CL/MMR SST-945 Only a user with the case right opens the templates, and a template is deleted by a POST with the session's token, not by a link.
 @session_start();	# Skal angives oeverst i filen??!!
 	$s_id=session_id();
 
@@ -16,12 +17,18 @@
 	include("../includes/connect.php");
 	include("../includes/online.php");
 	include("../includes/std_func.php");
+	include_once(__DIR__ . '/sagerIncludes/sagerPageAccess.php');
+	# SST-945 The templates are reached from the offer, which the case right opens.
+	sager_require_any_right($sag_rettigheder, [SagerPermission::MANAGE_CASES]);
+	if (empty($_SESSION['csrf_token'])) {
+		$_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+	}
 	
 
 
 
 function deleteTemplate($tempid) {
-    $result = db_modify("DELETE FROM sagstekster WHERE id = $tempid",__FILE__ . " linje " . __LINE__);
+    $result = db_modify("DELETE FROM sagstekster WHERE id = " . (int)$tempid,__FILE__ . " linje " . __LINE__);
     return $result;
 }
 
@@ -35,17 +42,15 @@ function selectTemplates() {
 	}
 }
 
-if(isset($_GET['delete']) && is_numeric($_GET['delete']))
-{
-   $result = deleteTemplate($_GET['delete']);
-   if($result)
-   {
-      header('location:template_list.php'); exit();
-   }
-   else 
-   {
-      $error = '<p>'.findtekst('803|Skabelon', $sprog_id).' '.$result.'</p>';
-   }
+if (isset($_POST['delete'])) {
+	perm_require_post_csrf(false);
+	$result = deleteTemplate((int)$_POST['delete']);
+	if ($result) {
+		header('location:template_list.php?sag_id=' . (int)if_isset($_GET['sag_id']));
+		exit();
+	} else {
+		$error = '<p>'.findtekst('803|Skabelon', $sprog_id).' '.$result.'</p>';
+	}
 }
 
 $id=if_isset($_GET['sag_id']);
@@ -117,8 +122,10 @@ echo '</pre>';*/
 														<tr>
 																	<td '.$on_click.'>'.$temp['beskrivelse'].'</td>
 																	<td width="50">
-																					<a href="template_list.php?delete='.$temp['id'].'" class="button red small"
-																									title="'.findtekst('3247|Slet denne skabelon', $sprog_id).'" onclick="return confirm(\''.findtekst('3248|Er du sikker på du vil slette denne', $sprog_id).'?\');">'.findtekst('1099|Slet', $sprog_id).'</a>
+																					<form method="post" action="template_list.php?sag_id='.(int)$id.'" style="margin:0" onsubmit="return confirm('.htmlspecialchars(jsString([findtekst('3248|Er du sikker på du vil slette denne', $sprog_id), '?']), ENT_QUOTES, 'UTF-8').');">
+																									<input type="hidden" name="csrf_token" value="'.htmlspecialchars($_SESSION['csrf_token'], ENT_QUOTES).'">
+																									<button type="submit" name="delete" value="'.(int)$temp['id'].'" class="button red small" title="'.findtekst('3247|Slet denne skabelon', $sprog_id).'">'.findtekst('1099|Slet', $sprog_id).'</button>
+																					</form>
 																	</td>
 																	<td '.$on_click.' width="50">
 																					<a href="template_form.php?edit='.$temp['id'].'&amp;sag_id='.$id.'" class="button green small" title="'.findtekst('3249|Ret denne skabelon', $sprog_id).'">'.findtekst('2399|Ret', $sprog_id).'</a>

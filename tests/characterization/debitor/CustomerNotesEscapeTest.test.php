@@ -1,5 +1,5 @@
 <?php
-// tests/characterization/debitor/CustomerNotesEscapeTest.test.php --- 2026-12-14
+// tests/characterization/debitor/CustomerNotesEscapeTest.test.php --- 2026-12-23
 //
 // The customer card's Bemærkning (adresser.notes) is shown as text, not as part of the page, everywhere an order
 // page or the Sager customer card draws it (SST-1100):
@@ -19,9 +19,11 @@
 //                 Codex round 1: € and Š in the note (LATIN9 only), and the Sager card's Gem round trip.
 //                 Codex round 2: Gem posts line breaks as CRLF, as a browser does, and a CRLF note survives a second Gem.
 //                 Codex round 4: finans/ordre.php finds the note of an account number whose LATIN9 bytes are valid UTF-8.
+// 20261223 CL/MMR SST-945 The Sager customer card is opened by a user whose Sager group has the customers right, since the page now refuses a user without it.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
+require_once __DIR__ . '/../support/SagerRightsFixture.php';
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -33,6 +35,8 @@ final class CustomerNotesEscapeTest extends CharacterizationTestCase
     /** @var array{id:int, kontonr:string} */
     private array $debtor;
     private int $orderId;
+    /** The session user's Sager group, made for the Sager customer card and removed in tearDown(). */
+    private ?SagerRightsFixture $sagerUser = null;
 
     protected function setUp(): void
     {
@@ -43,6 +47,10 @@ final class CustomerNotesEscapeTest extends CharacterizationTestCase
 
     protected function tearDown(): void
     {
+        if ($this->sagerUser !== null) {
+            $this->sagerUser->remove();
+            $this->sagerUser = null;
+        }
         self::rows('DELETE FROM ordrelinjer WHERE ordre_id = $1', [$this->orderId]);
         self::rows('DELETE FROM ordrer WHERE id = $1', [$this->orderId]);
         self::rows('DELETE FROM adresser WHERE id = $1', [$this->debtor['id']]);
@@ -156,6 +164,10 @@ final class CustomerNotesEscapeTest extends CharacterizationTestCase
     /** The Sager customer card through run_account_card_page.php (HTML as UTF-8); a GET when $body is ''. */
     private function sagerCard(string $body, string $encode): array
     {
+        if ($this->sagerUser === null) {
+            // Login and the customers right (Opret/ret kunde), which the Sager customer card asks for.
+            $this->sagerUser = new SagerRightsFixture(self::$tenant, '10001000');
+        }
         $res = $this->runChildJson('run_account_card_page.php', ['sager/kunder.php', "funktion=ret_kunde&konto_id={$this->debtor['id']}", $body, CharacterizationEnv::sessionId(), $encode]);
         $this->assertStringNotContainsString('Fatal error', $res['html'], 'sager/kunder.php crashed');
         return $res;

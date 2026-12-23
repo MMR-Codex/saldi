@@ -14,13 +14,16 @@
 //
 // History:
 // 20261218 CL/MMR SST-1186 Created.
+// 20261223 CL/MMR SST-945 The session user is a Dagbog user (a Sager group with the notes right), since the page now refuses a user without it.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
+require_once __DIR__ . '/../support/SagerRightsFixture.php';
 
 final class DagbogFindPersonTest extends CharacterizationTestCase
 {
+    private static ?SagerRightsFixture $rights = null;
     /** ids of the rows this test made, per table, removed in tearDown() */
     private array $made = [];
     /** ansatte rows of the own company that were open, closed for the test and reopened in tearDown() */
@@ -30,6 +33,17 @@ final class DagbogFindPersonTest extends CharacterizationTestCase
     {
         parent::setUpBeforeClass();
         CharacterizationEnv::resyncSequences(self::$tenant);
+        // Login and the notes right (Opret/ret notat), the group a Dagbog user has.
+        self::$rights = new SagerRightsFixture(self::$tenant, '10000100');
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        if (self::$rights !== null && isset(self::$tenant) && self::$tenant) {
+            self::$rights->remove();
+        }
+        self::$rights = null;
+        parent::tearDownAfterClass();
     }
 
     protected function tearDown(): void

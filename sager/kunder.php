@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/kunder.php --- ver 5.1.1 --- 2026-11-05---
+// --- sager/kunder.php --- ver 5.1.1 --- 2026-12-23---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -36,6 +36,7 @@
 // 20261105 CL/LH Slet kunde keeps a customer that open posts or orders point at and says why, instead of deleting it and leaving them without an owner (account_has_entries()).
 // 20261105 CL/LH The customer card's form carries the version of the row its fields are drawn from, so debitor/debkort_save.php refuses a Gem drawn before a colleague saved the card (account_card_begin_save()).
 // 20261105 CL/MMR SD-807 The CVR lookup's overwrite question and its two buttons follow the user's language.
+// 20261223 CL/MMR SST-945 A user whose group has neither the customers right nor the case right is refused, so a Montør no longer opens the customer list by its address.
 
 	@session_start();	# Skal angives oeverst i filen??!!
 	$s_id = session_id();
@@ -59,6 +60,9 @@
 	include("../includes/connect.php");
 	include("../includes/online.php");
 	include("../includes/std_func.php");
+	include_once(__DIR__ . '/sagerIncludes/sagerPageAccess.php');
+	# SST-945 Kunder is the customers right's tab, and the case page opens its customer's card here for the case right.
+	sager_require_any_right($sag_rettigheder, [SagerPermission::MANAGE_CUSTOMERS, SagerPermission::MANAGE_CASES]);
 	include_once(__DIR__ . '/sagerIncludes/sagerTxt.php');
 	include_once(__DIR__ . '/../includes/stdFunc/accountHasEntries.php');
 	include_once(__DIR__ . '/../includes/stdFunc/accountCardVersion.php');
