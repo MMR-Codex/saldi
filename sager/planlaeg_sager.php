@@ -1,6 +1,12 @@
 <?php
 // 20261110 CDX/NTR Use one Gantt save callback for valid identifiers and visible failed-save recovery.
 // 20261223 CL/MMR SST-945 A user without the case right is refused, as the top bar already hides Planlægning from them.
+
+/**
+ * Injected by ../includes/online.php, included below:
+ * @var string|null $sag_rettigheder
+ */
+
 	@session_start();	# Skal angives oeverst i filen??!!
 	$s_id=session_id();
 	
@@ -17,9 +23,9 @@
 	$menu_medarbejdermappe=NULL;
 
 	$modulnr=0;
-	include("../includes/connect.php");
-	include("../includes/online.php");
-	include("../includes/std_func.php");
+	include(__DIR__ . "/../includes/connect.php");
+	include(__DIR__ . "/../includes/online.php");
+	include(__DIR__ . "/../includes/std_func.php");
 	include_once(__DIR__ . '/sagerIncludes/sagerPageAccess.php');
 	# SST-945 Planlægning is the case right's tab.
 	sager_require_any_right($sag_rettigheder, [SagerPermission::MANAGE_CASES]);

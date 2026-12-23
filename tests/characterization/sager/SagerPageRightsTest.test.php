@@ -14,6 +14,7 @@
 //
 // History:
 // 20261223 CL/MMR SST-945 Created.
+//                 Codex round 1: a delete posted without a case id returns to the list without a warning, and the template pages raise no warning at all.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/SagerRightsFixture.php';
@@ -92,8 +93,9 @@ final class SagerPageRightsTest extends CharacterizationTestCase
 	{
 		$query = str_replace('{template}', (string)self::$template, $query);
 		$result = $this->runChildJson('run_sager_page.php', array($query, CharacterizationEnv::sessionId(), $body, $page));
-		$own = array_filter($result['warnings'], static fn(string $w): bool => str_contains($w, 'sagerPageAccess.php'));
-		$this->assertSame(array(), array_values($own), 'no warning from the rights check');
+		$own = array_filter($result['warnings'], static fn(string $w): bool => str_contains($w, 'sagerPageAccess.php')
+			|| str_contains($w, 'sager/template_list.php') || str_contains($w, 'sager/template_form.php'));
+		$this->assertSame(array(), array_values($own), 'no warning from the rights check or the template pages');
 		return $result;
 	}
 
@@ -216,6 +218,15 @@ final class SagerPageRightsTest extends CharacterizationTestCase
 
 		$this->open('sager/template_list.php', 'sag_id=0', http_build_query(array('delete' => $id, 'csrf_token' => $token)));
 		$this->assertFalse(self::templateExists($id), 'a POST with the token deletes the template');
+	}
+
+	public function testADeletePostedWithoutACaseIdDeletesAndRaisesNoWarning(): void
+	{
+		$id = self::newTemplate();
+		$token = $this->token();
+		$this->open('sager/template_list.php', '', http_build_query(array('delete' => $id, 'csrf_token' => $token)));
+		$this->assertFalse(self::templateExists($id), 'the template is deleted');
+		$this->assertTrue(self::templateExists(self::$template), 'and only that one');
 	}
 
 	public function testAMontorCannotDeleteEvenWithTheToken(): void
