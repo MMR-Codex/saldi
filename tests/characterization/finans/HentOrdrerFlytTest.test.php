@@ -76,6 +76,7 @@
 // 20261207 CL/LH An invoice whose stock lines the move deleted (stock sales in a fiscal year before 2015) is not put back for Hent ordrer when its journal lines are deleted; one from 2015 on still is.
 //                Also when its batch rows were deleted since (Codex on PR #1199).
 // 20261208 CL/LH Bogfør prints the refusal through json_encode() in a script block: a Fakturanr with an HTML entity or a script tag on a refused moved invoice reaches the page escaped (review on PR #1199).
+// 20261223 CL/MMR SST-1208 A supplier invoice with a posnr < 0 line that has an amount but no account is not moved and keeps its lines; one with an amount of 0 is moved as before (review on PR #1565).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -1998,6 +1999,47 @@ final class HentOrdrerFlytTest extends CharacterizationTestCase
             $this->ledger($invoice['id']),
             'posted, the invoice is booked once: revenue 250.00, not 500.00'
         );
+    }
+
+    /** Adds posnr -1 lines (stock lines) to an order: [bogf_konto or null, pris] each, on the order's own project. */
+    private function addStockLines(int $orderId, array $lines): void
+    {
+        foreach ($lines as [$account, $price]) {
+            self::rows("INSERT INTO ordrelinjer (ordre_id, antal, pris, rabat, bogf_konto, posnr, projekt, saet) VALUES ($1, 1, $2, 0, $3, -1, '', 0)", [$orderId, $price, $account]);
+        }
+    }
+
+    public function test_a_supplier_invoice_whose_stock_line_has_no_account_is_not_moved_and_keeps_its_lines(): void
+    {
+        // SST-1208: a balanced pair of stock lines without an account. Flyt til kladde skipped both and then deleted them
+        // with the other posnr < 0 lines, so they never reached the journal and the voucher still balanced.
+        $purchase = $this->deferredPurchase(self::$fx->creditor(), 1, 'KO');
+        $this->addStockLines($purchase['id'], [[null, 25.0], [null, -25.0]]);
+        $kladdeId = self::$fx->kladde([]);
+        $html = $this->hentordrerPage("kladde_id=$kladdeId&ordre_id={$purchase['id']}");
+        $this->assertStringContainsString('Fakturaen er ikke flyttet til kladden: en lagerlinje p&aring; ordren mangler en bogf&oslash;ringskonto', $html, 'the page says why');
+        $this->assertSame([], $this->journalLines($kladdeId, $purchase['id']), 'no journal line is written');
+        $this->assertSame('3', (string)self::one('SELECT status FROM ordrer WHERE id = $1', [$purchase['id']])['status'], 'the invoice stays at status 3: Hent ordrer still lists it');
+        $this->assertSame('2', (string)self::one('SELECT count(*) AS n FROM ordrelinjer WHERE ordre_id = $1 AND posnr < 0', [$purchase['id']])['n'], 'the stock lines are kept');
+
+        // a stock line without an account and with an amount of 0 writes nothing either way: the invoice is moved as before
+        $creditor = self::$fx->creditor();
+        $zero = $this->deferredPurchase($creditor, 1, 'KO');
+        $this->addStockLines($zero['id'], [[null, 0.0]]);
+        $this->moveToJournal($zero['id'], $kladdeId);
+        $this->assertSame(
+            [['kredit', 'K', (int)$creditor['kontonr'], 50.0], ['debet', 'F', $zero['purchase'], 50.0]],
+            array_values(array_filter($this->journalLines($kladdeId, $zero['id']), static fn(array $l): bool => $l[3] != 0.0)),
+            'the supplier and the purchase line (the group\'s VAT line is 0.00, as before)'
+        );
+        $this->assertSame('4', (string)self::one('SELECT status FROM ordrer WHERE id = $1', [$zero['id']])['status'], 'and it is moved');
+        $this->assertSame('0', (string)self::one('SELECT count(*) AS n FROM ordrelinjer WHERE ordre_id = $1 AND posnr < 0', [$zero['id']])['n'], 'its stock line is deleted as before');
+
+        // the first one is moved once its stock lines have an account
+        [$stock, $offset] = self::$fx->plainAccounts(2);
+        self::rows('UPDATE ordrelinjer SET bogf_konto = CASE WHEN pris > 0 THEN $1::int ELSE $2::int END WHERE ordre_id = $3 AND posnr < 0', [$stock, $offset, $purchase['id']]);
+        $this->moveToJournal($purchase['id'], $kladdeId);
+        $this->assertSame('4', (string)self::one('SELECT status FROM ordrer WHERE id = $1', [$purchase['id']])['status'], 'then it is moved');
     }
 
     /** Kassekladde > Gem with "-" in the Bilag field of the given lines, which deletes them (kontroller() in kassekladde.php). */

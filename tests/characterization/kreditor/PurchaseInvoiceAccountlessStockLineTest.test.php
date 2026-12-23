@@ -1,5 +1,6 @@
 <?php
 // 20261220 CL/MMR SST-1208 A supplier invoice whose posnr < 0 lines lack an account stops instead of deleting them unposted.
+// 20261223 CL/MMR SST-1208 The stop is asserted to roll the transaction back itself, not leave it to the closing connection.
 
 use PHPUnit\Framework\TestCase;
 
@@ -93,6 +94,7 @@ final class PurchaseInvoiceAccountlessStockLineTest extends TestCase
         self::assertSame(0, $result['exit'], $result['stdout'] . $result['stderr']);
         self::assertStringContainsString('alert(', $result['stdout'], 'the user gets a message');
         self::assertStringContainsString("ordre.php?id=$orderId", $result['stdout']);
+        self::assertStringContainsString('CHARTEST_EARLY_EXIT transaction=' . PGSQL_TRANSACTION_IDLE, $result['stdout'], 'the stop rolls the transaction back before it exits');
 
         $header = CharacterizationEnv::one(self::$tenant, 'SELECT status FROM ordrer WHERE id=$1', [$orderId]);
         self::assertSame('3', $header['status'], 'the invoice is not marked as posted');

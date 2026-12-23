@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// -------------------finans/hentordrer.php-------ver 5.1.1----2026-12-06-----------
+// -------------------finans/hentordrer.php-------ver 5.1.1----2026-12-23-----------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -47,6 +47,7 @@
 //                 flytordre() locks the order row and moves the order only at status 3, so a second move of the same order at the same time shows a message and writes nothing.
 //                 The list and flytordre() read the creditor, customer and VAT groups (KG, DG, EM, YM, KM, SM) of the fiscal year the invoice is posted in ($regnaar), as immediate posting and the journal's posting read them, so a group set up for several years no longer takes another year's rate or accounts (YM 1 at 25 % in another year and 20 % in this one wrote 25.00 instead of 20.00 VAT on a 100.00 purchase).
 // 20261206 GEM/LH Removed unused broken POS VAT helper function (DEADCODE-15).
+// 20261223 CL/MMR SST-1208 Flyt til kladde of a supplier invoice with a posnr < 0 line that has an amount but no account stops with a message instead of deleting the line unmoved.
 
 @session_start();
 $s_id=session_id();
@@ -525,6 +526,16 @@ function flytordre($kladde_id, $ordre_id) {
 			}
 			$projektantal=$p;
 			if (substr($art,0,1)=='K') {
+				# 20261223 A posnr < 0 line without an account is skipped below and then deleted with the others, so it would
+				# never reach the journal. Stop with a message instead, as kreditor/bogfor.php does (SST-1208)
+				$q = db_select("select pris,antal,rabat from ordrelinjer where ordre_id=" . (int)$id . " and posnr<0 and (bogf_konto is null or bogf_konto=0)",__FILE__ . " linje " . __LINE__);
+				while ($r = db_fetch_array($q)) {
+					if (afrund($r['pris']*$r['antal']-$r['pris']*$r['antal']*$r['rabat']/100,2)) {
+						transaktion("rollback");
+						print "<BODY onLoad=\"javascript:alert('Fakturaen er ikke flyttet til kladden: en lagerlinje p&aring; ordren mangler en bogf&oslash;ringskonto. Tjek lagerkontiene p&aring; varegruppen, eller kontakt DANOSOFT p&aring; telefon 4690 2208')\">";
+						return;
+					}
+				}
 				if (substr($art,1,1)=='K') $beskrivelse ="Lev. Kreditnota - ".$fakturanr;
 				else $beskrivelse ="Lev.Faktura - ".$fakturanr;
 				$beskrivelse=addslashes($beskrivelse);
