@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/loenIncludes/retLoen.php --- ver 5.1.1 --- 2026-11-13 ---
+// --- sager/loenIncludes/retLoen.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -50,6 +50,10 @@
 //                Before, the select showed the first type and Gem overwrote loen.art with it.
 // 20261113 CL/LH The wage slip type options escape their value, so a stored loen.art cannot add markup to the page.
 //                The kept type's label is escaped in the page charset, so a LATIN9 type is not shown blank.
+// 20261223 CL/MMR SST-974 Gem of an akkordafregning shows the message about an open akkordseddel on the same case and task again.
+//                 The check read its result into the wrong variable, so the message was never shown.
+//                 A new slip, or a slip moved to that case and task, keeps what it had stored (a new slip: no case and task), and an Overfør in progress is saved as with Gem.
+//                 A slip already stored on that case and task keeps it and only gets the message.
 
 function ret_loen() {
 	global $brugernavn;
@@ -197,16 +201,25 @@ function ret_loen() {
 			$opg_nr=(int)$r['nr'];
 		}
 
-		if (($loen_art=='akk_afr' || $loen_art=='akkord') && $sag_nr) {
-				$qtxt =  "select id,nummer from loen where (art='akk_afr' or art='akkord') ";
-				$qtxt.=  "and sag_nr = '$sag_nr' and opg_nr = '$opg_nr' and afsluttet = '' and afvist = '' and id != '$id'";
-				if ($r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__)) && $r['id']) {
-								$fejltxt = findtekst('3038|Der eksisterer allerede en uafsluttet akkordseddel', $sprog_id)." (".lcfirst(findtekst('2248|Nr.', $sprog_id))." $r[nummer]) ";
-								$fejltxt.= findtekst('3039|for den', $sprog_id)." ".$loendate." ".findtekst('3040|på sag nr.', $sprog_id)." $sag_nr, ".findtekst('3041|opgave nr.', $sprog_id)." $opg_nr!";
-								$sag_nr='0';
-#				$sag_id=0;
-								$opg_nr=0;
+		if (($loen_art=='akk_afr' || $loen_art=='akkord') && $sag_nr) { # 20261223 SST-974
+			$aaben = akkAabenSeddelTjek($id, $sag_nr, $opg_nr, $opg_id);
+			if ($aaben['nummer'] !== null) {
+				$fejltxt = findtekst('3038|Der eksisterer allerede en uafsluttet akkordseddel', $sprog_id)." (".lcfirst(findtekst('2248|Nr.', $sprog_id))." $aaben[nummer]) ";
+				$fejltxt.= findtekst('3039|for den', $sprog_id)." ".$loendate." ".findtekst('3040|på sag nr.', $sprog_id)." ".(int)$sag_nr.", ".findtekst('3041|opgave nr.', $sprog_id)." ".(int)$opg_nr."!";
+				if ($aaben['flyttet']) {
+					// A new slip, or a slip moved here, does not take the case and task; it keeps what it had stored (a new slip: none).
+					$sag_nr = $aaben['sag_nr'];
+					$opg_nr = $aaben['opg_nr'];
+					$opg_id = $aaben['opg_id'];
+					if ($afs) {
+						// An Overfør in progress stops here, so the slip is not transferred without its case; it is saved as with Gem.
+						$afslut = NULL;
+						$afs    = NULL;
+						if (!$gem) $gem = 1;
+						$gemt   = 1; // this pass counts as the first Gem pass, so one more follows and shows the message
+					}
 				}
+			}
 		}
 		if ($loen_art=='akktimer' && $sag_nr) {
 #cho "select id from loen where (art='akktimer' or art='akkord') and loendate='".usdate($loendato)."' and sag_nr = '$sag_nr' and opg_nr = '$opg_nr' and afsluttet = '' and (master_id='$id' or master_id='0' or master_id=NULL) and id != '$id'<br>";
@@ -1946,6 +1959,48 @@ function akkDyrtidUdenDatoTekst($slips, $sprog_id) {
 	$tekst.= lcfirst(findtekst('2248|Nr.', $sprog_id)) . " " . implode(', ', $links) . ". ";
 	$tekst.= findtekst('8462|Akkordafregningen kan ikke overføres, før sedlerne har en dato. En overført seddel skal først afvises af en godkender.', $sprog_id) . "</p>\n";
 	return $tekst;
+}
+
+/**
+ * SST-974: looks for another open akkordafregning (akk_afr or akkord) on the case and task of the slip being saved,
+ * and works out which case and task the slip keeps.
+ * A new slip, or a stored slip moved to that case and task, does not take them: it keeps what it had stored
+ * (a new slip: no case and task). A slip already stored on that case and task keeps it, so an existing pair of
+ * open slips does not lose its case on the next Gem.
+ *
+ * @param int $id     The slip being saved (loen.id); 0 = a new slip.
+ * @param int $sag_nr The case number asked for (sager.sagsnr).
+ * @param int $opg_nr The task number asked for (opgaver.nr).
+ * @param int $opg_id The task asked for (opgaver.id).
+ * @return array{nummer: string|null, flyttet: bool, sag_nr: int, opg_nr: int, opg_id: int}
+ *         nummer: the open slip's number, or null when there is none;
+ *         flyttet: true when the slip would be put on that case and task now (new, or moved there);
+ *         sag_nr, opg_nr, opg_id: the case and task the slip keeps.
+ */
+function akkAabenSeddelTjek($id, $sag_nr, $opg_nr, $opg_id) {
+	$id     = (int)$id;
+	$sag_nr = (int)$sag_nr;
+	$opg_nr = (int)$opg_nr;
+	$svar   = array('nummer' => null, 'flyttet' => false, 'sag_nr' => $sag_nr, 'opg_nr' => $opg_nr, 'opg_id' => (int)$opg_id);
+	$qtxt   = "select id,nummer from loen where (art='akk_afr' or art='akkord') ";
+	$qtxt  .= "and sag_nr = '$sag_nr' and opg_nr = '$opg_nr' and afsluttet = '' and afvist = '' and id != '$id' order by id";
+	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+	if (!$r || !$r['id']) return $svar;
+	$svar['nummer'] = (string)$r['nummer'];
+	$gemt = array('sag_nr' => 0, 'opg_nr' => 0, 'opg_id' => 0);
+	if ($id) {
+		$r = db_fetch_array(db_select("select sag_nr,opg_nr,opg_id from loen where id='$id'", __FILE__ . " linje " . __LINE__));
+		if ($r) {
+			$gemt = array('sag_nr' => (int)$r['sag_nr'], 'opg_nr' => (int)$r['opg_nr'], 'opg_id' => (int)$r['opg_id']);
+		}
+	}
+	if ($gemt['sag_nr'] !== $sag_nr || $gemt['opg_nr'] !== $opg_nr) {
+		$svar['flyttet'] = true;
+		$svar['sag_nr']  = $gemt['sag_nr'];
+		$svar['opg_nr']  = $gemt['opg_nr'];
+		$svar['opg_id']  = $gemt['opg_id'];
+	}
+	return $svar;
 }
 
 ?>
