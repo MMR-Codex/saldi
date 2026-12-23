@@ -4,6 +4,7 @@ account.delete.refused_other_year	Konto %s hører til et andet regnskabsår og k
 account.delete.refused_postings	Konto %s har posteringer i regnskabsåret og kan ikke slettes	Account %s has postings in the fiscal year and cannot be deleted	Konto %s har posteringer i regnskapsåret og kan ikke slettes
 account.delete.refused_year_setup	Regnskabsåret er ikke sat korrekt op, så konto %s kan ikke slettes	The fiscal year is not set up correctly, so account %s cannot be deleted	Regnskapsåret er ikke satt opp riktig, så konto %s kan ikke slettes
 account.delete_has_entries	Kontoen har åbne poster eller ordrer og kan ikke slettes.	The account has open items or orders and cannot be deleted.	Kontoen har åpne poster eller ordrer og kan ikke slettes.
+attachment.ftp_fetch_failed	Bilaget kunne ikke hentes fra FTP-serveren. Tjek, at mappen findes, og at FTP-brugeren har adgang til den.	The voucher could not be fetched from the FTP server. Check that the folder exists and that the FTP user has access to it.	Bilaget kunne ikke hentes fra FTP-serveren. Sjekk at mappen finnes, og at FTP-brukeren har tilgang til den.
 audit.data.bulk	Mange ændringer på én gang	Many changes at once	Mange endringer på én gang
 audit.data.created	Oprettet	Created	Opprettet
 audit.data.credited	Krediteret	Credited	Kreditert
