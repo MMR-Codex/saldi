@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/opdat_func/fixVatReportRange.php --- ver 5.1.1 --- 2026-11-13 ---
+// --- includes/opdat_func/fixVatReportRange.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -25,6 +25,8 @@
 // 20261113 CL/ASR One-time repair of the VAT report range in grupper art 'MR' (box1..box2), called from betweenUpdates.php.
 //                 The seeded 6780..7740, a digit swap of 7680, becomes 7680..7830 per fiscal year on the standard chart of accounts.
 //                 A year without accounts of its own is judged by the nearest earlier year that has them, and rows a guard keeps are logged.
+// 20261223 CL/MMR SST-1109: the end only becomes 7830 when the duty accounts 7760..7830 that exist are balance accounts ('S').
+//                 A ledger the first repair already flagged is checked once more, and a 7680..7830 row it may have extended over a duty number that is not a balance account goes back to 7680..7740.
 if (!function_exists('vatReportRangeTarget')) {
 	/**
 	 * Decides the new VAT report range for one seeded grupper 'MR' row (6780..7740 or 7680..7740) from its fiscal year.
@@ -32,9 +34,10 @@ if (!function_exists('vatReportRangeTarget')) {
 	 * The row is only changed on the standard chart, recognised by 7680 Salgsmoms being a balance account ('S').
 	 * The start 6780 becomes 7680 unless a VAT code of the year books to an account in 6780..7679: that account
 	 * would drop out of the report, so the row is then left as it is. The end 7740 becomes 7830 only when every
-	 * account of the year in 7741..7830 is one of the duty accounts 7760, 7780, 7800, 7810, 7820 and 7830; any
-	 * other account there (any type) would be added to the VAT return. 7840 Skyldig moms, the settlement of the
-	 * period, stays outside the range: the last duty account, 7830, is the end.
+	 * account of the year in 7741..7830 is one of the duty accounts 7760, 7780, 7800, 7810, 7820 and 7830 and a
+	 * balance account ('S'), as on the standard chart; any other account there (any number, any type, such as a
+	 * ledger's own operating account 7800) would be added to the VAT return. 7840 Skyldig moms, the settlement of
+	 * the period, stays outside the range: the last duty account, 7830, is the end.
 	 *
 	 * @param string $box1 The row's box1, trimmed: '6780' or '7680'.
 	 * @param array<int, string> $accounts kontotype ('S', 'D', 'H', 'Z', ...) by kontonr for the year's accounts 7680..7830.
@@ -52,15 +55,55 @@ if (!function_exists('vatReportRangeTarget')) {
 				}
 			}
 		}
+		$target = array('7680', vatReportRangeDutiesFit($accounts, true) ? '7830' : '7740');
+		return $target === array($box1, '7740') ? null : $target;
+	}
+}
+
+if (!function_exists('vatReportRangeDutiesFit')) {
+	/**
+	 * Tells whether the accounts of a year in 7741..7830 are only the duty accounts 7760, 7780, 7800, 7810, 7820 and
+	 * 7830, so a VAT report range ending at 7830 takes in nothing but the VAT return's duty fields.
+	 *
+	 * @param array<int, string> $accounts kontotype by kontonr for the year's accounts 7680..7830.
+	 * @param bool $balanceOnly true: a duty number must also be a balance account ('S'); false: the number alone counts,
+	 *                          as the first repair judged it.
+	 * @return bool true when every account in 7741..7830 fits.
+	 */
+	function vatReportRangeDutiesFit($accounts, $balanceOnly) {
 		$duties = array(7760, 7780, 7800, 7810, 7820, 7830);
-		$extend = true;
 		foreach ($accounts as $kontonr => $kontotype) {
-			if ($kontonr >= 7741 && $kontonr <= 7830 && !in_array($kontonr, $duties, true)) {
-				$extend = false;
+			if ($kontonr < 7741 || $kontonr > 7830) {
+				continue;
+			}
+			if (!in_array($kontonr, $duties, true) || ($balanceOnly && $kontotype !== 'S')) {
+				return false;
 			}
 		}
-		$target = array('7680', $extend ? '7830' : '7740');
-		return $target === array($box1, '7740') ? null : $target;
+		return true;
+	}
+}
+
+if (!function_exists('vatReportRangeDutyRecheck')) {
+	/**
+	 * Decides whether a 7680..7830 row of a ledger the first repair already flagged goes back to 7680..7740. Until
+	 * SST-1109 the repair extended the end over the duty numbers 7760..7830 whatever their type, so a ledger that uses
+	 * one of them for something else, such as an operating account ('D'), got that account in Momsangivelse. The row
+	 * goes back only when the first repair would have extended it (standard chart, only duty numbers in 7741..7830)
+	 * and the repair now would not (a duty number that is not a balance account). A range the owner set with any other
+	 * account in 7741..7830 was not the repair's doing and is left alone.
+	 *
+	 * @param array<int, string> $accounts kontotype by kontonr for the year's accounts 7680..7830.
+	 * @return array{0: string, 1: string}|null array('7680', '7740'), or null to leave the row as it is.
+	 */
+	function vatReportRangeDutyRecheck($accounts) {
+		if (!isset($accounts[7680]) || $accounts[7680] !== 'S') {
+			return null; // not the standard chart: the first repair left it alone
+		}
+		if (!vatReportRangeDutiesFit($accounts, false) || vatReportRangeDutiesFit($accounts, true)) {
+			return null;
+		}
+		return array('7680', '7740');
 	}
 }
 
@@ -81,13 +124,19 @@ if (!function_exists('fixVatReportRange')) {
 	 * system/vat_report_range_7680 is written in the same transaction as the rows, under a lock, and read again once the
 	 * lock is held. Rows a guard keeps are logged as well, so a range that still needs a hand can be found.
 	 *
+	 * Until SST-1109 the end became 7830 over the duty numbers whatever their type. A ledger that already has the flag
+	 * system/vat_report_range_7680 but not system/vat_report_range_duties_s is therefore checked once more: when that
+	 * first run changed rows (its logged count), every 7680..7830 row is judged by vatReportRangeDutyRecheck() against
+	 * its year's chart the same way. A ledger repaired from SST-1109 on gets both flags at once.
+	 *
 	 * @param string $dbType $db_type from includes/connect.php ('postgresql', 'mysql' or 'mysqli').
 	 * @return string 'done' when the repair is complete (now or earlier), 'busy' when the MySQL lock was not granted,
 	 *                'failed' when the transaction did not keep the flag (the next login tries again).
 	 */
 	function fixVatReportRange($dbType) {
-		$flagQuery = "SELECT id FROM settings WHERE var_grp = 'system' AND var_name = 'vat_report_range_7680'";
-		if (db_fetch_array(db_select($flagQuery, __FILE__ . " linje " . __LINE__))) {
+		$flagQuery = "SELECT id, var_description FROM settings WHERE var_grp = 'system' AND var_name = 'vat_report_range_7680'";
+		$dutyFlagQuery = "SELECT id FROM settings WHERE var_grp = 'system' AND var_name = 'vat_report_range_duties_s'";
+		if (db_fetch_array(db_select($dutyFlagQuery, __FILE__ . " linje " . __LINE__))) {
 			return 'done';
 		}
 		$db = isset($GLOBALS['db']) ? (string) $GLOBALS['db'] : '';
@@ -105,14 +154,22 @@ if (!function_exists('fixVatReportRange')) {
 		}
 		try {
 			// Another login may have finished it while this one waited for the lock.
-			if (db_fetch_array(db_select($flagQuery, __FILE__ . " linje " . __LINE__))) {
+			if (db_fetch_array(db_select($dutyFlagQuery, __FILE__ . " linje " . __LINE__))) {
 				return 'done';
+			}
+			$firstRun = db_fetch_array(db_select($flagQuery, __FILE__ . " linje " . __LINE__));
+			$recheck = (bool) $firstRun; // flagged before SST-1109: only its 7680..7830 rows are judged again
+			$recheckRows = true;
+			if ($recheck && preg_match('/: (\d+) changed,/', (string) ($firstRun['var_description'] ?? ''), $m) && (int) $m[1] === 0) {
+				$recheckRows = false; // the first run extended no row
 			}
 			transaktion('begin');
 			$rows = array();
-			$q = db_select("SELECT id, box1, box2, fiscal_year FROM grupper WHERE art = 'MR' ORDER BY id", __FILE__ . " linje " . __LINE__);
-			while ($r = db_fetch_array($q)) {
-				$rows[] = $r;
+			if ($recheckRows) {
+				$q = db_select("SELECT id, box1, box2, fiscal_year FROM grupper WHERE art = 'MR' ORDER BY id", __FILE__ . " linje " . __LINE__);
+				while ($r = db_fetch_array($q)) {
+					$rows[] = $r;
+				}
 			}
 			$years = array();
 			$chartYears = null; // the fiscal years that have accounts, read once a row needs them
@@ -121,7 +178,11 @@ if (!function_exists('fixVatReportRange')) {
 			foreach ($rows as $r) {
 				$box1 = trim((string) $r['box1']);
 				$box2 = trim((string) $r['box2']);
-				if ($box2 !== '7740' || !in_array($box1, array('6780', '7680'), true)) {
+				if ($recheck) {
+					if ($box1 !== '7680' || $box2 !== '7830') {
+						continue; // not a range the first run can have extended
+					}
+				} elseif ($box2 !== '7740' || !in_array($box1, array('6780', '7680'), true)) {
 					continue; // set by hand, or already right
 				}
 				$year = (int) $r['fiscal_year'];
@@ -154,12 +215,17 @@ if (!function_exists('fixVatReportRange')) {
 					while ($k = db_fetch_array($q)) {
 						$kontonr = (int) $k['kontonr'];
 						$kontotype = strtoupper(trim((string) $k['kontotype']));
-						if (!isset($accounts[$kontonr]) || $kontotype === 'S') {
+						// A number found twice: 7680 counts as the standard chart's when either row is 'S', a duty number
+						// counts as a balance account only when no row is anything else.
+						if (!isset($accounts[$kontonr]) || ($kontonr === 7680) === ($kontotype === 'S')) {
 							$accounts[$kontonr] = $kontotype;
 						}
 					}
 					$vatAccounts = array();
 					$vatYears = $chartYear === $year ? array($year) : array($year, $chartYear); // the year's own codes first
+					if ($recheck) {
+						$vatYears = array(); // the recheck judges the chart only
+					}
 					foreach ($vatYears as $vatYear) {
 						$qtxt = "SELECT art, box1, box3 FROM grupper WHERE fiscal_year = $vatYear AND art IN ('SM', 'KM', 'EM', 'YM')";
 						$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
@@ -180,7 +246,14 @@ if (!function_exists('fixVatReportRange')) {
 					}
 					$years[$year] = array($accounts, $vatAccounts);
 				}
-				$target = vatReportRangeTarget($box1, $years[$year][0], $years[$year][1]);
+				if ($recheck) {
+					$target = vatReportRangeDutyRecheck($years[$year][0]);
+					if ($target === null) {
+						continue; // the range fits the chart
+					}
+				} else {
+					$target = vatReportRangeTarget($box1, $years[$year][0], $years[$year][1]);
+				}
 				if ($target === null) {
 					$kept++;
 					$log[] = "year $year $box1..$box2 kept";
@@ -194,13 +267,21 @@ if (!function_exists('fixVatReportRange')) {
 				$changed++;
 				$log[] = "year $year $box1..$box2 -> $target[0]..$target[1]";
 			}
-			$summary = "VAT report range (grupper MR) from 6780..7740 or 7680..7740 to 7680..7830: $changed changed, $kept kept by a guard";
+			if ($recheck) {
+				$summary = "VAT report range (grupper MR) 7680..7830 back to 7680..7740 where a duty account 7760..7830 is not a balance account: $changed changed";
+			} else {
+				$summary = "VAT report range (grupper MR) from 6780..7740 or 7680..7740 to 7680..7830: $changed changed, $kept kept by a guard";
+				$qtxt = "INSERT INTO settings (var_name, var_grp, var_value, var_description, user_id) ";
+				$qtxt.= "VALUES ('vat_report_range_7680', 'system', '" . date('Ymd') . "', '" . db_escape_string($summary) . "', 0)";
+				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+			}
+			$dutySummary = $recheck ? $summary : 'Duty accounts 7760..7830 judged as balance accounts by the repair itself (vat_report_range_7680)';
 			$qtxt = "INSERT INTO settings (var_name, var_grp, var_value, var_description, user_id) ";
-			$qtxt.= "VALUES ('vat_report_range_7680', 'system', '" . date('Ymd') . "', '" . db_escape_string($summary) . "', 0)";
+			$qtxt.= "VALUES ('vat_report_range_duties_s', 'system', '" . date('Ymd') . "', '" . db_escape_string($dutySummary) . "', 0)";
 			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 			transaktion('commit');
-			// A failed statement rolls the whole transaction back on Postgres, the flag with it.
-			if (!db_fetch_array(db_select($flagQuery, __FILE__ . " linje " . __LINE__))) {
+			// A failed statement rolls the whole transaction back on Postgres, the flags with it.
+			if (!db_fetch_array(db_select($dutyFlagQuery, __FILE__ . " linje " . __LINE__))) {
 				error_log("Saldi $db: VAT report range repair (grupper MR) was rolled back; the next login tries again");
 				return 'failed';
 			}

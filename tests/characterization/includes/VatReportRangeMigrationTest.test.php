@@ -3,6 +3,8 @@
 //                 Pins the seeded ranges per fiscal year, the guards that leave a row alone, the flag and both locks.
 //                 A year without accounts is judged by the nearest earlier year with accounts, kept rows are logged, and a rolled-back run is retried.
 // 20261113 CL/ASR The repair no longer has to be the last statement of betweenUpdates.php, only to come after the till account copy: the item group account repair is appended after it.
+// 20261223 CL/MMR SST-1109: a duty number that is not a balance account keeps the end at 7740, also for an S/D mix and a number found twice.
+//                 A ledger flagged before SST-1109 is checked once more under the second flag vat_report_range_duties_s.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\PreserveGlobalState;
@@ -73,7 +75,7 @@ final class VatReportRangeMigrationTest extends TestCase
         if (str_contains($sql, 'RELEASE_LOCK(') || str_contains($sql, 'pg_advisory_')) {
             return new ArrayIterator([['lock' => '1']]);
         }
-        if (preg_match("/^SELECT id FROM settings WHERE var_grp = '([^']+)' AND var_name = '([^']+)'$/", $sql, $m)) {
+        if (preg_match("/^SELECT id(?:, var_description)? FROM settings WHERE var_grp = '([^']+)' AND var_name = '([^']+)'$/", $sql, $m)) {
             return new ArrayIterator(array_values(array_filter($state->settings,
                 static fn (array $row): bool => $row['var_grp'] === $m[1] && $row['var_name'] === $m[2])));
         }
@@ -171,10 +173,29 @@ final class VatReportRangeMigrationTest extends TestCase
 
     private function assertFlagWritten(): void
     {
-        $flags = array_filter($this->state->settings, static fn (array $row): bool =>
-            $row['var_grp'] === 'system' && $row['var_name'] === 'vat_report_range_7680');
-        self::assertCount(1, $flags);
+        foreach (['vat_report_range_7680', 'vat_report_range_duties_s'] as $name) {
+            $flags = array_filter($this->state->settings, static fn (array $row): bool =>
+                $row['var_grp'] === 'system' && $row['var_name'] === $name);
+            self::assertCount(1, $flags, $name);
+        }
         self::assertSame(['begin', 'commit'], $this->state->transactions);
+    }
+
+    /** Marks the ledger as repaired by the first run, before SST-1109, with the summary that run wrote. */
+    private function flaggedBeforeDutyCheck(string $description = 'VAT report range (grupper MR) from 6780..7740 or 7680..7740 to 7680..7830: 1 changed, 0 kept by a guard'): void
+    {
+        $this->state->settings[] = ['id' => (string) (count($this->state->settings) + 1), 'var_grp' => 'system',
+            'var_name' => 'vat_report_range_7680', 'var_value' => '20261113', 'var_description' => $description];
+    }
+
+    /** @return array<string, string> var_description by var_name of the system flags. */
+    private function flags(): array
+    {
+        $flags = [];
+        foreach ($this->state->settings as $row) {
+            $flags[$row['var_name']] = $row['var_description'] ?? '';
+        }
+        return $flags;
     }
 
     /** @return string[] The UPDATE statements the repair sent. */
@@ -371,7 +392,7 @@ final class VatReportRangeMigrationTest extends TestCase
         self::assertStringContainsString('pg_advisory_unlock', end($this->state->queries));
         $this->state->rollback = false;
         self::assertSame('done', fixVatReportRange('postgresql'));
-        self::assertCount(1, $this->state->settings);
+        self::assertCount(2, $this->state->settings);
         self::assertSame(['begin', 'commit', 'begin', 'commit'], $this->state->transactions);
     }
 
@@ -388,6 +409,7 @@ final class VatReportRangeMigrationTest extends TestCase
         $this->standardYear(1);
         $id = $this->reportRange(1, '6780', '7740');
         $this->state->settings[] = ['id' => '1', 'var_grp' => 'system', 'var_name' => 'vat_report_range_7680', 'var_value' => '20261113'];
+        $this->state->settings[] = ['id' => '2', 'var_grp' => 'system', 'var_name' => 'vat_report_range_duties_s', 'var_value' => '20261223'];
         self::assertSame('done', fixVatReportRange('postgresql'));
         self::assertSame(['6780', '7740'], $this->range($id));
         self::assertCount(1, $this->state->queries);
@@ -443,6 +465,120 @@ final class VatReportRangeMigrationTest extends TestCase
         self::assertContains("SELECT GET_LOCK('$lock', 30) AS acquired", $this->state->queries);
         self::assertSame("SELECT RELEASE_LOCK('$lock')", end($this->state->queries));
         $this->assertFlagWritten();
+    }
+
+    /** @return array<string, array{0: array<int, string>}> */
+    public static function dutyNumbersThatAreNotBalanceAccounts(): array
+    {
+        return ['own operating account 7800' => [[7800 => 'D']], 'heading on 7760' => [[7760 => 'H']],
+            'sum account on 7830' => [[7830 => 'Z']], 'S/D mix' => [[7760 => 'S', 7780 => 'D', 7820 => 'S']],
+            '7800 found twice, S and D' => [[]]];
+    }
+
+    /** @param array<int, string> $duties */
+    #[DataProvider('dutyNumbersThatAreNotBalanceAccounts')]
+    public function testADutyNumberThatIsNotABalanceAccountKeepsTheEndAt7740(array $duties): void
+    {
+        $this->standardYear(1, $duties);
+        if ($duties === []) {
+            $this->state->kontoplan[] = ['kontonr' => '7800', 'kontotype' => 'D', 'regnskabsaar' => '1'];
+        }
+        $typo = $this->reportRange(1, '6780', '7740');
+        $repaired = $this->reportRange(1, '7680', '7740');
+        fixVatReportRange('postgresql');
+        self::assertSame(['7680', '7740'], $this->range($typo));
+        self::assertSame(['7680', '7740'], $this->range($repaired));
+        self::assertCount(1, $this->updates());
+        $this->assertFlagWritten();
+        self::assertStringContainsString('year 1 7680..7740 kept', $this->logged());
+    }
+
+    public function testTheReviewCaseOnlyExtendsWhenEveryDutyIsABalanceAccount(): void
+    {
+        self::assertNull(vatReportRangeTarget('7680', [7680 => 'S', 7800 => 'D'], [7680]));
+        self::assertSame(['7680', '7740'], vatReportRangeTarget('6780', [7680 => 'S', 7800 => 'D'], [7680]));
+        self::assertSame(['7680', '7830'], vatReportRangeTarget('7680', [7680 => 'S', 7800 => 'S'], [7680]));
+        self::assertSame(['7680', '7830'], vatReportRangeTarget('7680', [7680 => 'S'], [7680]), 'no duty accounts at all');
+    }
+
+    public function testAFlaggedLedgerGetsADutyRangeOverAnOperatingAccountBack(): void
+    {
+        $this->standardYear(1, [7800 => 'D']);
+        $this->standardYear(2);
+        $this->flaggedBeforeDutyCheck();
+        $wrong = $this->reportRange(1, '7680', '7830');
+        $right = $this->reportRange(2, '7680', '7830');
+        $noChart = $this->reportRange(3, '7680', '7830'); // judged by year 2, the nearest earlier year with accounts
+        self::assertSame('done', fixVatReportRange('postgresql'));
+        self::assertSame(['7680', '7740'], $this->range($wrong));
+        self::assertSame(['7680', '7830'], $this->range($right));
+        self::assertSame(['7680', '7830'], $this->range($noChart));
+        self::assertCount(1, $this->updates());
+        self::assertSame(['begin', 'commit'], $this->state->transactions);
+        $flags = $this->flags();
+        self::assertSame(['vat_report_range_7680', 'vat_report_range_duties_s'], array_keys($flags));
+        self::assertStringContainsString('1 changed', $flags['vat_report_range_duties_s']);
+        self::assertStringContainsString('year 1 7680..7830 -> 7680..7740', $this->logged());
+        self::assertSame([], array_filter($this->state->queries, static fn (string $sql): bool => str_contains($sql, "art IN ('SM'")),
+            'the recheck judges the chart only');
+        $queries = count($this->state->queries);
+        self::assertSame('done', fixVatReportRange('postgresql'));
+        self::assertSame($queries + 1, count($this->state->queries), 'checked once: the next login only reads the flag');
+    }
+
+    /** @return array<string, array{0: array<int, string>, 1: string, 2: string}> */
+    public static function flaggedRangesLeftAlone(): array
+    {
+        return ['standard chart' => [[], '7680', '7830'], 'own account between the duties' => [[7790 => 'S', 7800 => 'D'], '7680', '7830'],
+            'another chart' => [[7680 => 'D', 7800 => 'D'], '7680', '7830'], 'a range the first run kept' => [[7800 => 'D'], '6780', '7740'],
+            'end 7740' => [[7800 => 'D'], '7680', '7740']];
+    }
+
+    /** @param array<int, string> $accounts */
+    #[DataProvider('flaggedRangesLeftAlone')]
+    public function testAFlaggedLedgerKeepsARangeTheFirstRunCannotHaveExtendedWrongly(array $accounts, string $box1, string $box2): void
+    {
+        $this->standardYear(1, $accounts);
+        $this->flaggedBeforeDutyCheck();
+        $id = $this->reportRange(1, $box1, $box2);
+        self::assertSame('done', fixVatReportRange('postgresql'));
+        self::assertSame([$box1, $box2], $this->range($id));
+        self::assertSame([], $this->updates());
+        self::assertArrayHasKey('vat_report_range_duties_s', $this->flags());
+        self::assertSame('', $this->logged());
+    }
+
+    public function testAFlaggedLedgerWhoseFirstRunChangedNothingOnlyGetsTheSecondFlag(): void
+    {
+        $this->standardYear(1, [7800 => 'D']);
+        $this->flaggedBeforeDutyCheck('VAT report range (grupper MR) from 6780..7740 or 7680..7740 to 7680..7830: 0 changed, 1 kept by a guard');
+        $id = $this->reportRange(1, '7680', '7830'); // set by hand: the first run changed no row
+        self::assertSame('done', fixVatReportRange('postgresql'));
+        self::assertSame(['7680', '7830'], $this->range($id));
+        self::assertSame([], array_filter($this->state->queries, static fn (string $sql): bool => str_contains($sql, 'FROM grupper')));
+        self::assertArrayHasKey('vat_report_range_duties_s', $this->flags());
+    }
+
+    public function testAFlaggedLedgerWithoutACountIsChecked(): void
+    {
+        $this->standardYear(1, [7800 => 'D']);
+        $this->flaggedBeforeDutyCheck('');
+        $id = $this->reportRange(1, '7680', '7830');
+        self::assertSame('done', fixVatReportRange('mysqli'));
+        self::assertSame(['7680', '7740'], $this->range($id));
+        self::assertArrayHasKey('vat_report_range_duties_s', $this->flags());
+    }
+
+    public function testARolledBackRecheckIsRetried(): void
+    {
+        $this->standardYear(1, [7800 => 'D']);
+        $this->flaggedBeforeDutyCheck();
+        $this->reportRange(1, '7680', '7830');
+        $this->state->rollback = true;
+        self::assertSame('failed', fixVatReportRange('postgresql'));
+        $this->state->rollback = false;
+        self::assertSame('done', fixVatReportRange('postgresql'));
+        self::assertCount(2, $this->state->settings);
     }
 
     public function testBetweenUpdatesRunsTheRepairAfterTheTillAccountCopy(): void
