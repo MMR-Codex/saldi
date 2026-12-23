@@ -26,6 +26,7 @@ if (!function_exists('crm_legacy_keep_history')) {
      * @param string       $requestUri  this request's URI
      * @param bool         $popupWindow true when the request is a pop-up window
      * @param bool         $fromCard    true for a visit from the customer card (crm_legacy_from_card())
+     * @return void
      */
     function crm_legacy_keep_history(array $before, string $requestUri, bool $popupWindow, bool $fromCard): void
     {
@@ -43,11 +44,13 @@ if (!function_exists('crm_legacy_keep_history')) {
 
     /**
      * SST-1151 review: true when the request comes from the customer card's Historik link. The card sends
-     * returside=debitorkort.php?id=…; a card that was itself opened with returside=historikkort.php sends no returside,
-     * and then the card is the last page in the history. Tilbage on a document or bilag page sends neither.
+     * returside=debitorkort.php?id=…. A direct request without a returside (an old link or bookmark to
+     * historikkort.php?id=…) also counts when the card is the last page in the history. Tilbage on a document or bilag
+     * page sends neither and comes after another page, so it stays a return to the CRM.
      *
      * @param list<string> $before    the history read before online.php recorded this request
      * @param mixed        $returside the request's returside value
+     * @return bool true when the returside's script is debitorkort.php, or the last history entry is debitor/debitorkort.php
      */
     function crm_legacy_from_card(array $before, $returside): bool
     {
@@ -58,7 +61,13 @@ if (!function_exists('crm_legacy_keep_history')) {
         return $before !== array() && crm_legacy_page_is((string) end($before), '/debitor/debitorkort.php');
     }
 
-    /** True when the history entry's path (without query) ends in $page, e.g. '/debitor/crm.php'. */
+    /**
+     * Compares a navigation history entry's path, without its query, with a page.
+     *
+     * @param mixed  $url  a navigation history entry (request URI), cast to string
+     * @param string $page the path the entry should end in, e.g. '/debitor/crm.php'
+     * @return bool true when the entry's path ends in $page
+     */
     function crm_legacy_page_is($url, string $page): bool
     {
         return substr(_nav_page((string) $url), -strlen($page)) === $page;

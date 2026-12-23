@@ -57,8 +57,8 @@ final class CrmLegacyRouteBackChipTest extends CharacterizationTestCase
 
     public function test_historik_on_a_card_without_returside_also_leads_back_to_the_card(): void
     {
-        // A card opened with returside=historikkort.php links to historikkort.php?id=… without a returside: the card is
-        // then the last page in the history.
+        // A direct request without a returside (an old link or bookmark to historikkort.php?id=…) right after the card:
+        // the card is the last page in the history, so it counts as a visit from the card.
         $history = ['/saldi/debitor/crm.php?tab=follow', '/saldi/debitor/debitor.php', '/saldi/debitor/debitorkort.php?id=7'];
         $res = $this->route('debitor/historikkort.php', 'id=7', $history, 'debitor/crm.php?tab=cust&drawer=7');
 
