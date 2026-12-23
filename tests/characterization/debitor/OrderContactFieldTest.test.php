@@ -14,7 +14,7 @@ final class OrderContactFieldTest extends TestCase
 	{
 		$xpath = $this->render('', array('Peter', 'Hans'), array('11111111', '22222222'), '');
 		$options = $xpath->query('//select[@id="kontakt_select"]/option');
-		self::assertSame(array('Peter', 'Hans', '__custom__'), $this->values($options));
+		self::assertSame(array('Peter', 'Hans', ''), $this->values($options));
 		self::assertSame('Peter', $xpath->query('//select[@id="kontakt_select"]/option[@selected]')->item(0)->getAttribute('value'));
 		self::assertSame('Peter', $this->hiddenValue($xpath));
 		self::assertSame(0, $xpath->query('//datalist')->length, 'Att. must not be a text field with suggestions');
@@ -38,8 +38,8 @@ final class OrderContactFieldTest extends TestCase
 		self::assertSame('Anne Andersen', $custom->getAttribute('value'));
 		self::assertStringNotContainsString('display:none', $custom->getAttribute('style'));
 		self::assertStringContainsString('display:none', $xpath->query('//select[@id="kontakt_select"]')->item(0)->getAttribute('style'));
-		self::assertSame('__custom__', $xpath->query('//select[@id="kontakt_select"]/option[@selected]')->item(0)->getAttribute('value'));
-		self::assertSame(array('Peter', 'Hans', '__custom__'), $this->values($xpath->query('//select[@id="kontakt_select"]/option')));
+		self::assertTrue($xpath->query('//select[@id="kontakt_select"]/option[@selected]')->item(0)->hasAttribute('data-kontakt-custom'));
+		self::assertSame(array('Peter', 'Hans', ''), $this->values($xpath->query('//select[@id="kontakt_select"]/option')));
 	}
 
 	public function testNamesWithQuotesAndMarkupRoundTripAndTheirPhoneIsMapped(): void
@@ -53,6 +53,18 @@ final class OrderContactFieldTest extends TestCase
 		self::assertSame(2, $xpath->query('//script')->length, 'a name must not add a script element');
 		$map = $this->phoneMap($html);
 		self::assertSame(array('Peter' => '11111111', $name => "33 '33"), $map);
+	}
+
+	public function testAContactMayHaveTheNameOfTheFreeTextChoice(): void
+	{
+		$xpath = $this->render('__custom__', array('Peter', '__custom__'), array('1', '44444444'), '');
+		$options = $xpath->query('//select[@id="kontakt_select"]/option');
+		self::assertSame(array('Peter', '__custom__', ''), $this->values($options));
+		self::assertSame(1, $xpath->query('//select[@id="kontakt_select"]/option[@data-kontakt-custom]')->length);
+		self::assertTrue($options->item(2)->hasAttribute('data-kontakt-custom'));
+		self::assertFalse($options->item(1)->hasAttribute('data-kontakt-custom'));
+		self::assertSame('__custom__', $xpath->query('//select[@id="kontakt_select"]/option[@selected]')->item(0)->getAttribute('value'));
+		self::assertStringContainsString('display:none', $xpath->query('//input[@id="kontakt_custom"]')->item(0)->getAttribute('style'));
 	}
 
 	public function testDisabledOrderLocksTheFields(): void
@@ -69,6 +81,7 @@ final class OrderContactFieldTest extends TestCase
 		self::assertFalse(str_contains($source, "list='kontakt_options'"), 'Att. is still a text field with suggestions (datalist)');
 		self::assertStringContainsString('print renderOrderContactField($kontakt, $a_kontakt_raw, $a_mobil, $kontakt_tlf', $source);
 		self::assertStringContainsString("\$a_kontakt_raw[\$x] = (string) \$r['navn'];", $source);
+		self::assertStringContainsString('$a_email = $a_kontakt = $a_kontakt_raw = $a_mobil = array();', $source);
 	}
 
 	private function render($contact, array $contacts, array $mobiles, $phone, $disabled = false): \DOMXPath

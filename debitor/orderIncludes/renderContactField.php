@@ -7,7 +7,7 @@
 /**
  * Render the order's Att. and Att. tlf. rows for a customer with contacts.
  *
- * Att. is a dropdown with every contact plus «-- Skriv selv --». Picking «Skriv selv» shows a text field for
+ * Att. is a dropdown with every contact plus «-- Skriv selv --» (an option marked data-kontakt-custom, so a contact may have any name). Picking «Skriv selv» shows a text field for
  * another name, and «Liste» goes back to the dropdown. A saved name that is not one of the contacts opens in the
  * text field, so it is kept. The submitted value is the hidden field «kontakt». Picking a contact fills
  * Att. tlf. with the contact's mobile number (kontaktTlfMap).
@@ -60,7 +60,8 @@ function renderOrderContactField($contact, $contacts, $mobiles, $contactPhone, $
 		}
 		$html .= '<option value="' . $esc($name) . "\"$selected>" . $esc($name) . "</option>\n";
 	}
-	$html .= '<option value="__custom__"' . ($custom ? ' selected' : '') . '>' . $esc($labels['custom']) . "</option>\n";
+	# «Skriv selv» is told apart by its attribute, not its value, so no contact name can be mistaken for it
+	$html .= '<option value="" data-kontakt-custom="1"' . ($custom ? ' selected' : '') . '>' . $esc($labels['custom']) . "</option>\n";
 	$html .= "</select>\n";
 	$html .= '<input class="inputbox" type="text" id="kontakt_custom" style="width:170px;' . $customStyle . '" value="'
 		. ($custom ? $esc($contact) : '') . '" placeholder="' . $esc($labels['placeholder']) . "\"$disabledAttr>";
@@ -70,8 +71,9 @@ function renderOrderContactField($contact, $contacts, $mobiles, $contactPhone, $
 		. ' onfocus="document.forms[0].fokus.value=this.name;" value="' . $esc($contactPhone) . '" onchange="javascript:docChange = true;"' . "$disabledAttr></td></tr>\n";
 	$html .= "<script type=\"text/javascript\">
 	$('#kontakt_select').on('change', function () {
-		var val = $(this).val();
-		if (val == '__custom__') {
+		var picked = this.options[this.selectedIndex];
+		var val = picked ? picked.value : '';
+		if (picked && picked.getAttribute('data-kontakt-custom')) {
 			$(this).hide();
 			$('#kontakt_custom').show().focus();
 			$('#kontakt_back_link').show();
@@ -93,7 +95,9 @@ function renderOrderContactField($contact, $contacts, $mobiles, $contactPhone, $
 		e.preventDefault();
 		$('#kontakt_custom').hide().val('');
 		$(this).hide();
-		$('#kontakt_select').show().val($('#kontakt_select option:first').val()).trigger('change');
+		var sel = document.getElementById('kontakt_select');
+		sel.selectedIndex = 0;
+		$(sel).show().trigger('change');
 	});
 </script>\n";
 	return $html;
