@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-22 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -216,6 +216,10 @@
 // 20261222 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped (live twin of #1568).
 //                The surcharge is given to opret_ordrelinje() at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
+// 20261223 CL/MMR SST-1121 slet_ordre(): an order with any delivery (batch_salg row) is refused, not only when the first row's id is above 2.
+//                 The checks and the deletion run in one transaction with the order row locked, and a delivery seen after the deletion rolls it back.
+//                 The stock reversal is gone: it only ran for an order with a delivery, which is now always refused (it failed on an undefined variant_id).
+//                 The order id must be a whole positive number (digits only) and is used as an integer in SQL.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -6284,60 +6288,47 @@ function log_stock_warning($ordre_id, $vare_id, $note, $linje_id = null)
 
 function slet_ordre($ordre_id)
 {
-	global $regnaar;
+	// Only a whole positive order id (int or digits only) is accepted; «219x» must not become 219.
+	if (!preg_match('/^[1-9][0-9]{0,9}\z/', (string) $ordre_id) || (int) $ordre_id > 2147483647) {
+		return ('');
+	}
+	$ordre_id = (int) $ordre_id;
+	transaktion('begin');
 	#20171031 ->
-	$qtxt = "select status,ordrenr from ordrer where id='$ordre_id'";
+	$qtxt = "select status,ordrenr from ordrer where id = $ordre_id for update";
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+	if (!$r) {
+		transaktion('rollback');
+		return ('');
+	}
+	$ordrenr = $r['ordrenr'];
 	if ($r['status'] > 2) {
-		$txt = "Ordre $r[ordrenr] er faktureret og kan ikke slettes";
+		transaktion('rollback');
+		$txt = "Ordre $ordrenr er faktureret og kan ikke slettes";
 		print tekstboks($txt);
 		return ($txt);
-		exit;
-	} else
-		$ordrenr = $r['ordrenr'];
-
-	$qtxt = "select id from batch_salg where ordre_id='$ordre_id' limit 1";
+	}
+	// Any delivery (batch_salg row) stops the deletion, whatever its id.
+	$txt = "Der er leveret varer på ordre $ordrenr - den kan ikke slettes";
+	$qtxt = "select id from batch_salg where ordre_id = $ordre_id limit 1";
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-	if ($r['id'] > 2) {
-		$txt = "Der er leveret varer på ordre $ordrenr - den kan ikke slettes";
+	if (!empty($r['id'])) {
+		transaktion('rollback');
 		print tekstboks($txt);
 		return ($txt);
-		exit;
 	}
 	# <- 20171031
-	$x = 0;
-	$q = db_select("select kodenr from grupper where art = 'VG' and box8='on' and fiscal_year = '$regnaar' order by kodenr", __FILE__ . " linje " . __LINE__);
-	while ($r = db_fetch_array($q)) {
-		$gruppe[$x] = $r['kodenr'];
-		$x++;
-	}
-	transaktion('begin');
 
-	db_modify("delete from ordrelinjer where ordre_id=$ordre_id", __FILE__ . " linje " . __LINE__);
-	db_modify("delete from ordrer where id=$ordre_id", __FILE__ . " linje " . __LINE__);
-	db_modify("delete from shop_ordrer where saldi_id='$ordre_id'", __FILE__ . " linje " . __LINE__);
+	db_modify("delete from ordrelinjer where ordre_id = $ordre_id", __FILE__ . " linje " . __LINE__);
+	db_modify("delete from ordrer where id = $ordre_id", __FILE__ . " linje " . __LINE__);
+	db_modify("delete from shop_ordrer where saldi_id = $ordre_id", __FILE__ . " linje " . __LINE__);
 
-	$q = db_select("select id,batch_kob_id,antal,vare_id,lager from batch_salg where ordre_id = $ordre_id", __FILE__ . " linje " . __LINE__);
-	while ($r = db_fetch_array($q)) {
-		$batch_salg_id = $r['id'];
-		$batch_kob_id = $r['batch_kob_id'];
-		$antal = $r['antal'];
-		$vare_id = $r['vare_id'];
-		$lager = $r['lager'] * 1;
-
-		$r = db_fetch_array(db_select("select gruppe from varer where id = $vare_id", __FILE__ . " linje " . __LINE__));
-		if (in_array($r['gruppe'], $gruppe)) {
-			if ($batch_kob_id) {
-				$qtxt = "update batch_kob set rest=rest+$antal where id ='$batch_kob_id'";
-				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-			}
-			$qtxt = "update varer set beholdning=beholdning+$antal where id ='$vare_id'";
-			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-			$qtxt = "update lagerstatus set beholdning=beholdning+$antal where vare_id ='$vare_id' and variant_id ='$variant_id' and lager='$lager'";
-			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-		}
-		$qtxt = "delete from batch_salg where id ='$batch_salg_id'";
-		db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+	// A delivery that became visible while the order was being deleted also stops the deletion.
+	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+	if (!empty($r['id'])) {
+		transaktion('rollback');
+		print tekstboks($txt);
+		return ($txt);
 	}
 	transaktion('commit');
 } #endfunc slet_ordre
