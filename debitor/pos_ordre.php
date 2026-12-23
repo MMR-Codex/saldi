@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.19 ---
+// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -161,6 +161,8 @@
 //                 posCloseCarries() gets the same lower bound, so an old unposted sale no longer makes the close wait for the carry's lock.
 // 20261219 CL/MMR SST-1175 The typed item number is kept as typed and escaped only in this file's own queries.
 //                 varescan(), opret_ordrelinje() and find_pris() get it once, so an item number with an apostrophe (ABC'1) can be sold.
+// 20261223 CL/MMR SST-1175 Review (momocoder14, CodeRabbit on #1538): the notice «Obs, vare X sælges til kr 0,00» is a JavaScript string from jsString(), so an item number with an apostrophe or </script> stays text in the alert.
+//                 On a LATIN9 ledger its literal is converted to the ledger's encoding first.
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -177,7 +179,7 @@ $fokus = "varenr_ny";
 $id = $initId = $indbetaling = NULL;
 $modtaget = $modtaget2 = NULL;
 $next_varenr = $ny_bruger = NULL;
-$obstxt = NULL;
+$obsJs = NULL; # the zero-price notice as a JavaScript string (jsString())
 #$printserver="localhost";
 $pre_bordnr = $pris_ny = NULL;
 $rabat_ny = $ref = NULL;
@@ -1654,7 +1656,12 @@ if ($vare_id) {
 				}
 				if (!$blockOnStockWarning) {
 					if (usdecimal($pris_ny, 2) == 0.00) {
-						$obstxt = "Obs, vare " . addslashes($varenr_ny) . " sælges til kr 0,00"; # alert() puts the text in a JavaScript string
+						# jsString() reads each part in the ledger's encoding, so this file's UTF-8 literal is converted to it on a LATIN9 ledger.
+						$obsRest = " sælges til kr 0,00";
+						if ($db_encode != "UTF8") {
+							$obsRest = mb_convert_encoding($obsRest, "ISO-8859-15", "UTF-8");
+						}
+						$obsJs = jsString(array("Obs, vare ", $varenr_ny, $obsRest));
 					}
 					if ($svar && !is_numeric($svar)) {
 						print "<BODY onLoad=\"javascript:alert('$svar')\">\n";
@@ -3973,8 +3980,9 @@ function posvaluta($modtaget) {
 if (!$varenr_ny && $fokus != 'modtaget' && $fokus != 'modtaget2' && $fokus != 'indbetaling' && $fokus != 'delflyt')
 	$fokus = "varenr_ny";
 #cho $fokus;
-if ($obstxt)
-	alert($obstxt);
+if ($obsJs) {
+	print "<script>alert($obsJs);</script>\n";
+}
 
 ?>
 

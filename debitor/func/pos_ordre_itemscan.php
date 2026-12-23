@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// -------- debitor/func/pos_ordre_itemscan.php ---- ver 5.1.1 -- 2026.12.19 --
+// -------- debitor/func/pos_ordre_itemscan.php ---- ver 5.1.1 -- 2026.12.23 --
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -72,6 +72,8 @@
 // 20261130 CL/MMR MB-179 Opening a posted sale no longer stores the missing sale time for a user with read-only POS rights.
 //                 The time is still shown; a user with write rights stores it on the order as before.
 // 20261219 CL/MMR SST-1175 varescan() escapes the item number once for its lookups and returns it as typed, so an item number with an apostrophe (ABC'1) is found and can be sold.
+// 20261223 CL/MMR SST-1175 Review (CodeRabbit on #1538): the letter-prefix barcode rule (a12345... -> 1012345...) reads the number as typed, not escaped, so an 11-character item number with an apostrophe is not rewritten.
+//                 The 26 branches a-z are one rule (10 + the letter's place in the alphabet).
 
 function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$rabat_ny,$lager_ny) {
 	print "\n<!-- Function varescan (start)-->\n";
@@ -220,58 +222,13 @@ function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$r
 				$varenr_ny = 'LOT'.substr($varenr_ny,0,6);
 			}
 		}
-		if (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='a' &&  ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '10'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='b' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '11'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='c' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '12'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='d' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '13'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='e' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '14'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='f' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '15'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='g' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '16'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='h' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '17'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='i' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '18'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='j' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '19'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='k' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '20'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='l' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '21'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='m' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '22'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='n' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '23'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='o' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '24'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='p' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '25'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='q' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '26'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='r' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '27'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='s' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '28'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='t' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '29'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='u' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '30'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='v' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '31'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='w' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '32'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='x' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '33'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='y' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '34'.substr($varenr_ny,1);
-		} elseif (strlen($varenr_ny) == 12 && substr($varenr_ny,0,1)=='z' && ctype_digit(substr($varenr_ny,1,5))) {
-			$varenr_ny = '35'.substr($varenr_ny,1);
+		# A letter and five digits at length 12 is read as a barcode: a12345... becomes 1012345..., b 11, ... z 35.
+		# SST-1175 The rule looks at the number as typed, so an apostrophe's escape cannot make an 11-character item number 12 long
+		# (CodeRabbit on #1538); the new number is escaped again for the lookups, and it is what the till keeps.
+		if ($varenr_ny === $varenrEscaped && strlen($varenrTyped) == 12 && preg_match('/^[a-z][0-9]{5}/', $varenrTyped)) {
+			$varenrTyped = (ord($varenrTyped[0]) - 87) . substr($varenrTyped, 1);
+			$varenr_ny = db_escape_string($varenrTyped);
+			$varenrEscaped = $varenr_ny;
 		}
 		if ((strlen($varenr_ny) == 13 && ctype_xdigit(substr($varenr_ny,-6)) && ctype_digit(substr($varenr_ny,0,7)))
 			|| (strlen($varenr_ny) == 12 && ctype_xdigit(substr($varenr_ny,-6)) && ctype_digit(substr($varenr_ny,0,6)))) {
