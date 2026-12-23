@@ -83,6 +83,7 @@ final class PosSalespersonApostropheTest extends TestCase
             self::markTestSkipped('pdo_sqlite is required for the isolated POS fixtures.');
         }
         require_once __DIR__ . '/support/pos_call_sites_database.php';
+        require_once __DIR__ . '/../../TestCredentials.php';
 
         foreach (['afd', 'brugernavn', 'brugernavn_raw', 'bruger_id', 'db', 'menu', 'regnaar', 's_id', 'sprog_id'] as $name) {
             $this->savedGlobals[$name] = [array_key_exists($name, $GLOBALS), $GLOBALS[$name] ?? null];
@@ -110,7 +111,7 @@ final class PosSalespersonApostropheTest extends TestCase
         $this->db->exec("INSERT INTO ordrer (id, art, ref, afd) VALUES (" . self::ORDER . ", 'PO', '', 0)");
         // Made-up staff: an employee whose name has an apostrophe, and logins with and without a link to an employee.
         $this->db->exec("INSERT INTO ansatte (id, navn, initialer, afd) VALUES (1, 'O''Neil', 'ON', 4), (2, 'Søren Ærø', 'SÆ', 5), (3, 'Kasse Ånd', 'KÅ', 6)");
-        $this->db->exec("INSERT INTO brugere (id, brugernavn, ansat_id, kode) VALUES (1, 'O''Neil', 3, ''), (2, 'Bø''s kasse', 2, '" . md5('fixture-pw') . "'), (3, 'D''Arcy', NULL, '')");
+        $this->db->exec("INSERT INTO brugere (id, brugernavn, ansat_id, kode) VALUES (1, 'O''Neil', 3, ''), (2, 'Bø''s kasse', 2, '" . md5(\TestCredentials::password('pos_salesperson')) . "'), (3, 'D''Arcy', NULL, '')");
         $this->db->exec("INSERT INTO online (session_id, db, brugernavn) VALUES ('fixture-session', 'fixture_1', 'O''Neil')");
 
         self::liftFunctions();
@@ -214,7 +215,7 @@ final class PosSalespersonApostropheTest extends TestCase
         self::logIn('O\'Neil');
         ob_start();
         try {
-            skift_bruger('Bø\'s kasse', 'fixture-pw', 1);
+            skift_bruger('Bø\'s kasse', \TestCredentials::password('pos_salesperson'), 1);
         } finally {
             ob_end_clean();
         }
