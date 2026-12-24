@@ -269,6 +269,7 @@
 //                 A B2B customer's tier price (tier_price) comes before offers, as on Gem, and is shown as entered on an order incl. VAT.
 //                 Review: the product note (note_on_orderline) comes from the item Gem saves, the picked one when a variant was picked, so a barcode shared by two items no longer gives the picked item the other item's note.
 //                 CodeRabbit: Gem gives opret_ordrelinje() a typed 0 on the new line as "0.000", so it stays 0 for a B2B customer with a tier price on an order incl. VAT too (the VAT exclusion had made it a float 0, read as no price).
+//                 Codex r13: only a valid zero (0, 0,00) counts; price text that is no number (e.g. 100,00 kr.) still falls back to the tier price, as before, instead of a free line.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -2903,8 +2904,10 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 					$pickedVariantId = orderPickedVariantId((int)ifset($_POST, 'pick_item0', 0), (int)ifset($_POST, 'pick_variant0', 0), (string)ifset($_POST, 'pick_vsc0', ''), (string)$varenr0Raw);
 					// the item the line is saved for: the picked one, else the one the number matched (its note goes on the line)
 					$lineItemId = $pickedVariantId ? (int)ifset($_POST, 'pick_item0', 0) : (int)$exact_match_check['id'];
-					// SST-1176 a typed 0 is a price: the VAT exclusion made it a float 0, which opret_ordrelinje() reads as none (a B2B tier price)
-					$pris0Saved = (strlen(trim((string)ifset($_POST, 'pris0', ''))) && (float)$pris[0] == 0) ? '0.000' : $pris[0];
+					// SST-1176 a typed 0 (0, 0,00, also before a cost in parentheses) is a price: the VAT exclusion made it a float 0,
+					// which opret_ordrelinje() reads as none (a B2B tier price). Text that is no number keeps that fallback, as before.
+					$pris0Typed = trim(explode('(', (string)ifset($_POST, 'pris0', ''))[0]);
+					$pris0Saved = (preg_match('/^[-+]?0+(?:[.,]0*)?$/', $pris0Typed) && (float)$pris[0] == 0) ? '0.000' : $pris[0];
 					$svar = opret_ordrelinje($id, "", $varenr0Raw, $antal[0], $beskrivelse[0], $pris0Saved, $rabat[0], $procent[0], $art, $momsfri[0], $posnr_ny[0], 0, $incl_moms, "", "", 0, "", "", "", $lager[0], __LINE__, $pickedVariantId);
 
 					// If the order is created with an error display
