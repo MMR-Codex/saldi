@@ -18,6 +18,7 @@
 // 20261224 CL/MMR SST-1193 Created: credit and return of two variants of one item, copy, back order, a line without variant, and the source line lookup (another order, another item, no variant).
 // 20261224 CL/MMR SST-1193 Codex round 1: a batch-tracked variant (receipt without variant_id in batch_kob), a second credit after a full return, and a credit after a partial return.
 //                 The diagnostics check also covers the two inserts, whose form values are now cast or escaped.
+// 20261224 CL/MMR SST-1193 Codex round 2: the back order line's position, for an ordinary position and for a «+» command in Pos.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -85,7 +86,7 @@ final class CreditorOrderCopyCreditVariantTest extends CharacterizationTestCase
         $helper = realpath($root . '/kreditor/orderIncludes/sourceLineVariant.php');
         $result = [$ordre => [], $helper => []];
         foreach (explode("\n", (string)file_get_contents($ordre)) as $i => $text) {
-            if (preg_match('/\$(variantId|variantColumn|variantValue|sourceOrderId|sourceLineId|lineItemId|lineQuantity|lineUnit|lineSerial|lineVatFree|lineProject|lineVatRate|lineWarehouse)\b/', $text)) {
+            if (preg_match('/\$(variantId|variantColumn|variantValue|sourceOrderId|sourceLineId|lineItemId|lineQuantity|lineUnit|lineSerial|lineVatFree|lineProject|lineVatRate|lineWarehouse|linePosition)\b/', $text)) {
                 $result[$ordre][$i + 1] = true;
             }
         }
@@ -308,31 +309,64 @@ final class CreditorOrderCopyCreditVariantTest extends CharacterizationTestCase
 
     /**
      * The back order: an approved order saved with «Godkend» after a partial receipt splits the missing quantity off
-     * to a new order (kreditor/ordre.php, `$godkend == 'on' && $status == 2`). The new line keeps the variant.
-     * The second line is received in full, which is what leaves the status at 2 for the split.
+     * to a new order (kreditor/ordre.php, `$godkend == 'on' && $status == 2`). The new line keeps the variant and
+     * the position of its source line. The second line is received in full, which is what leaves the status at 2
+     * for the split.
+     *
+     * @param string|null $position what the user types in Pos. of the red line, or null to keep what the form shows
+     * @return array{source: array, rest: array} the red source line and the back order line (posnr, antal, variant_id)
      */
-    public function test_the_back_order_keeps_the_variant(): void
+    private function backOrder(string $tag, ?string $position): array
     {
-        $v = self::itemWithVariants('C');
+        $v = self::itemWithVariants($tag);
         $order = self::approvedOrder([
-            ['item' => $v['item'], 'variant' => $v['red'], 'antal' => 5, 'text' => 'Kuffert C, Farve:Rød'],
-            ['item' => $v['item'], 'variant' => $v['blue'], 'antal' => 2, 'text' => 'Kuffert C, Farve:Blå'],
+            ['item' => $v['item'], 'variant' => $v['red'], 'antal' => 5, 'text' => "Kuffert $tag, Farve:Rød"],
+            ['item' => $v['item'], 'variant' => $v['blue'], 'antal' => 2, 'text' => "Kuffert $tag, Farve:Blå"],
         ]);
+        self::rows('UPDATE ordrelinjer SET posnr = posnr * 100 WHERE ordre_id = $1', [$order['id']]);
         self::receive($order['id'], [3, 2]);
 
         $fields = PageForm::fields(self::page(['id' => (string)$order['id']]), 'ordre');
         $post = self::formPost($fields);
+        if ($position !== null) {
+            $post['posn1'] = $position;
+        }
         $post['godkend'] = 'on';
         $post['save'] = 'x';
         self::page([], $post);
 
         $rest = self::one("SELECT id FROM ordrer WHERE art = 'KO' AND id > $1 AND ordrenr = (SELECT ordrenr FROM ordrer WHERE id = $1) ORDER BY id DESC LIMIT 1", [$order['id']]);
         $this->assertNotNull($rest, 'no back order was made');
-        $lines = self::lines((int)$rest['id']);
-        $this->assertCount(1, $lines, 'only the red line has a missing quantity');
-        $this->assertSame((string)$v['red'], $lines[0]['variant_id'], 'the back order line lost its variant');
-        $this->assertSame(2.0, $lines[0]['antal']);
-        $this->assertSame(3.0, self::lines($order['id'])[0]['antal'], 'the source line keeps what was received');
+        $restLines = self::rows('SELECT posnr, antal, variant_id FROM ordrelinjer WHERE ordre_id = $1 AND vare_id > 0', [$rest['id']]);
+        $this->assertCount(1, $restLines, 'only the red line has a missing quantity');
+        $source = self::one('SELECT posnr, antal, variant_id FROM ordrelinjer WHERE id = $1', [$order['lines'][0]]);
+        $this->assertSame((string)$v['red'], $restLines[0]['variant_id'], 'the back order line lost its variant');
+        $this->assertSame(2.0, (float)$restLines[0]['antal']);
+        $this->assertSame(3.0, (float)$source['antal'], 'the source line keeps what was received');
+        return ['source' => $source, 'rest' => $restLines[0]];
+    }
+
+    public function test_the_back_order_keeps_the_variant(): void
+    {
+        $r = $this->backOrder('C', null);
+        $this->assertSame('100', $r['source']['posnr']);
+        $this->assertSame('100', $r['rest']['posnr'], 'the back order line takes the source line position');
+    }
+
+    /** An ordinary position typed with the save (2 → posnr 200) goes to both lines. */
+    public function test_the_back_order_takes_a_typed_position(): void
+    {
+        $r = $this->backOrder('H', '2');
+        $this->assertSame('200', $r['source']['posnr']);
+        $this->assertSame('200', $r['rest']['posnr']);
+    }
+
+    /** A «+» command in Pos. is no position: both lines keep the stored position (the insert used to get the text). */
+    public function test_the_back_order_ignores_a_plus_command_in_the_position(): void
+    {
+        $r = $this->backOrder('I', "1+1'");
+        $this->assertSame('100', $r['source']['posnr']);
+        $this->assertSame('100', $r['rest']['posnr']);
     }
 
     /** Puts the item in a copy of its item group with batch control (box9 on), as ReceiptDeliveredQuantityTest does. */
