@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- remoteBooking/api.php --- ver 5.1.1 --- 2026-12-08 ---
+// --- remoteBooking/api.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -53,6 +53,7 @@
 // 20261208 CL/LH Merge of master into #1199: updateBooking approves, invoices and deletes through master's update_booking_payment() (SST-841).
 //                Only a booking of this session is asked about (403 otherwise), and an invoiced order is not rejected (409).
 //                A rejection that deletes the order also deletes its lines; an approval of a booking that is gone answers 409, a failed invoice 500.
+// 20261224 CL/MMR SST-1232 getAllDates answers an empty JSON list, without a database error, for a product without rental items: the reservation lookup is skipped when there are no stands.
 //
 
 
@@ -156,24 +157,27 @@ if(isset($_GET["getAllDates"])){
         $results[] = $row;
     }
 
-    $query = db_select("SELECT item_id, rr_from, rr_to FROM rentalreserved WHERE item_id = ANY(ARRAY[" . implode(",", array_map("intval", $itemIds)) . "])", __FILE__ . " linje " . __LINE__);
+    // SST-1232: a product without rental items (or an id no product has) has no stands to look up; ANY(ARRAY[]) is an error in PostgreSQL
+    if ($itemIds) {
+        $query = db_select("SELECT item_id, rr_from, rr_to FROM rentalreserved WHERE item_id = ANY(ARRAY[" . implode(",", array_map("intval", $itemIds)) . "])", __FILE__ . " linje " . __LINE__);
 
-    while($row = db_fetch_array($query)){
-        // Filter out numeric keys
-        $filtered_row = array();
-        foreach ($row as $key => $value) {
-            if (!is_numeric($key)) {
-                $filtered_row[$key] = $value;
+        while($row = db_fetch_array($query)){
+            // Filter out numeric keys
+            $filtered_row = array();
+            foreach ($row as $key => $value) {
+                if (!is_numeric($key)) {
+                    $filtered_row[$key] = $value;
+                }
             }
+            $row = $filtered_row;
+            $row['rt_from'] = $row['rr_from'];
+            $row["rt_to"] = $row["rr_to"];
+            $row["id"] = $row["item_id"];
+            unset($row["rr_to"]);
+            unset($row['rr_from']);
+            unset($row["item_id"]);
+            $results[] = $row;
         }
-        $row = $filtered_row;
-        $row['rt_from'] = $row['rr_from'];
-        $row["rt_to"] = $row["rr_to"];
-        $row["id"] = $row["item_id"];
-        unset($row["rr_to"]);
-        unset($row['rr_from']);
-        unset($row["item_id"]);
-        $results[] = $row;
     }
     
     echo json_encode($results);
