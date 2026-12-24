@@ -169,6 +169,7 @@
 //                 After the right password a finished sale (a receipt on screen) is not reopened; the till starts the next sale.
 // 20261224 CL/MMR SST-1195: The user-switch dialog leaves out closed users (Brugere & roller), and a switch to a closed user is refused after its password, as at login (posUserClosed()).
 //                 The active user is unchanged and the till goes back as after a wrong password.
+//                 The session and ledger are escaped in the switch's update of online (Codex r1).
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -2209,7 +2210,7 @@ function skift_bruger($ny_bruger, $kode, $pwtjek, $forvalgtBruger = '', $retur =
 		}
 		if ($kodeOk) {
 			include(__DIR__ . '/../includes/connect.php');
-			db_modify("update online set brugernavn='$nyBrugerSql' where session_id='$s_id' and db = '$db'", __FILE__ . " linje " . __LINE__);
+			db_modify("update online set brugernavn='$nyBrugerSql' where session_id='" . db_escape_string($s_id) . "' and db = '" . db_escape_string($db) . "'", __FILE__ . " linje " . __LINE__);
 			$brugernavn = $ny_bruger;
 			print "<input type=\"hidden\" name=\"brugernavn\" value=\"$brugernavn\">\n";
 			include(__DIR__ . '/../includes/online.php');

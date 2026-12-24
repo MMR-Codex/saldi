@@ -10,6 +10,7 @@
 // 20261220 CL/MMR SST-1128 Review (Saul 19/12): the switch links carry the side and bottom menu; an order moved to another table while the dialog was open comes back on its new table; a finished sale is not reopened after the right password.
 // 20261224 CL/MMR SST-1195 A closed user (brugere.status false, 'f', 0 or '0') is not offered in the dialog, and a posted switch to it is refused after the right password; the active user stays.
 //                 NULL, '', true and a ledger without the status column keep the user open.
+//                 Codex r1: the PHPDoc covers status rows and the optional html; a raw case must report its html.
 
 declare(strict_types=1);
 
@@ -20,7 +21,7 @@ final class PosUserSwitchDialogTest extends TestCase
     /**
      * Shows the dialog for one case.
      *
-     * @param list<string> $users
+     * @param list<string|array{name: string, status: mixed}> $users User names, or rows with brugere.status (SST-1195)
      * @return list<array{name: string, selected: bool}>
      */
     private static function dialog(array $users, string $active, string $preselect): array
@@ -33,7 +34,8 @@ final class PosUserSwitchDialogTest extends TestCase
      *
      * @param array<string, mixed> $case
      * @return array{options: list<array{name: string, selected: bool}>, hidden: array<string, string>, refresh: ?string,
-     *     alert: bool, user: string, included: list<string>, writes: list<string>}
+     *     alert: bool, user: string, included: list<string>, writes: list<string>, html?: string}
+     *     html only for a case with "raw" (SST-1195)
      */
     private static function runCase(array $case): array
     {
@@ -340,7 +342,9 @@ final class PosUserSwitchDialogTest extends TestCase
         $login = (string)file_get_contents(__DIR__ . '/../../../index/login.php');
         self::assertStringContainsString('Din bruger er lukket. Kontakt din administrator. / Your user is closed. Contact your administrator.', $login);
         self::assertStringContainsString('Din bruger er lukket. Kontakt din administrator. / Your user is closed. Contact your administrator.', $source);
-        $html = self::runCase(['active' => 'kasse', 'post' => $post, 'passwordOk' => true, 'targetStatus' => 'f', 'raw' => true])['html'] ?? '';
+        $result = self::runCase(['active' => 'kasse', 'post' => $post, 'passwordOk' => true, 'targetStatus' => 'f', 'raw' => true]);
+        self::assertArrayHasKey('html', $result, 'a "raw" case reports the page output');
+        $html = (string)$result['html'];
         self::assertStringContainsString('onLoad="javascript:alert(&quot;Din bruger er lukket.', $html);
     }
 
