@@ -4,7 +4,7 @@
 // Child-process runner for the debtor and creditor cards, drawn and saved the
 // way a browser does: debitor/debitorkort.php, sager/kunder.php (its customer
 // card saves through debitor/debkort_save.php), kreditor/kreditorkort.php and
-// includes/kreditorkort.php.
+// includes/kreditorkort.php, and the JSON endpoint kreditor/kreditorFromCvr.php.
 //
 // Each page starts a session and includes connect/online at top level, and a
 // save may end in exit(), so it runs as a child process with a fabricated
@@ -32,8 +32,9 @@
 // History:
 // 20261105 CL/LH Created for AccountCardStaleSaveTest, after run_account_delete_page.php and run_kreditor_order_page.php.
 //                Reports the fields PHP kept of the post, for the forms longer than max_input_vars.
+// 20261224 CL/MMR SST-1233 Also kreditor/kreditorFromCvr.php (the document's "Opret kreditor"), for KreditorFromCvrForeignIbanTest.
 
-$chartestPages = ['debitor/debitorkort.php', 'sager/kunder.php', 'kreditor/kreditorkort.php', 'includes/kreditorkort.php'];
+$chartestPages = ['debitor/debitorkort.php', 'sager/kunder.php', 'kreditor/kreditorkort.php', 'includes/kreditorkort.php', 'kreditor/kreditorFromCvr.php'];
 if ($argc < 5 || !in_array($argv[1], $chartestPages, true)) {
     fwrite(STDERR, "usage: php run_account_card_page.php <" . implode('|', $chartestPages) . "> <query string> <body or \"\"> <session_id>\n");
     exit(2);

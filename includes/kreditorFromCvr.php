@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/kreditorFromCvr.php --- ver 5.0.0 --- 2026-10-23 ---
+// --- includes/kreditorFromCvr.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -37,6 +37,9 @@
 // 20261020 CL/SZ SD-721 (CodeRabbit) kreditorCvrNameCount(): betalinger.php confirms bank details by name only when one kreditor has the name.
 // 20261023 CL/SZ MB-92 kreditorCvrReferenced() also counts linked items (vare_lev) and contact persons (ansatte), as the kreditor card does.
 //                "Fortryd" no longer deletes a kreditor and leaves those rows pointing at an id that doesn't exist.
+// 20261224 CL/MMR SST-1233 kreditorCvrBankFields() leaves Reg. nr. and Konto empty when they are longer than their columns (kreditorCvrBankWidths()).
+//                 A foreign IBAN of more than 15 characters stopped the creation with "value too long" in a ledger created with includes/opretfunc.php, where bank_konto is varchar(15).
+//                 The IBAN is still saved in iban (varchar(40)).
 
 require_once __DIR__ . '/cvrLookup.php';
 require_once __DIR__ . '/kreditorCreate.php';
@@ -207,31 +210,60 @@ if (!function_exists('kreditorCvrPoolFile')) {
 	}
 }
 
+if (!function_exists('kreditorCvrBankWidths')) {
+	/**
+	 * The widths of adresser's bank_reg and bank_konto, as this ledger's database has them.
+	 * A ledger created with includes/opretfunc.php has varchar(15); a column without a width (an updated ledger's varchar) is not in the list.
+	 *
+	 * @return array<string, int> Width in characters by column name.
+	 */
+	function kreditorCvrBankWidths() {
+		$widths = array();
+		$qtxt = "select column_name as col, character_maximum_length as len from information_schema.columns where table_name = 'adresser'";
+		$qtxt .= " and column_name in ('bank_reg', 'bank_konto') and character_maximum_length is not null" . saldi_schema_filter();
+		$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+		while ($r = db_fetch_array($q)) {
+			$widths[strtolower((string)$r['col'])] = (int)$r['len'];
+		}
+		return $widths;
+	}
+}
+
 if (!function_exists('kreditorCvrBankFields')) {
 	/**
 	 * Bank details as pool_files.vendor_iban stores them, in adresser's columns. A Danish IBAN also gives reg.nr. and kontonr.; a foreign IBAN is also Konto.
+	 * Reg. nr. and Konto that don't fit their columns are both left empty; an IBAN is still returned for adresser.iban.
 	 *
 	 * @param string|null $stored An IBAN, or "REG-KONTO".
-	 * @return array{iban: string, bank_reg: string, bank_konto: string}|null
+	 * @param array<string, int> $widths kreditorCvrBankWidths(); a column not in it takes any length.
+	 * @return array{iban: string, bank_reg: string, bank_konto: string}|null Null when there is nothing to store.
 	 */
-	function kreditorCvrBankFields($stored) {
+	function kreditorCvrBankFields($stored, array $widths = array()) {
 		$parts = poolVendorRowFromIban($stored);
 		if ($parts['iban'] !== null) {
 			$iban = normalizePoolVendorIban($parts['iban']);
 			if ($iban === null) return null;
 			// A Danish IBAN gives reg.nr. and kontonr.; a foreign one goes in Konto, as the kreditor card asks for it
-			$reg = '';
-			$konto = $iban;
+			$fields = array('iban' => $iban, 'bank_reg' => '', 'bank_konto' => $iban);
 			if (substr($iban, 0, 2) === 'DK' && strlen($iban) === 18) {
-				$reg = substr($iban, 4, 4);
-				$konto = substr($iban, 8, 10);
+				$fields['bank_reg'] = substr($iban, 4, 4);
+				$fields['bank_konto'] = substr($iban, 8, 10);
 			}
-			return array('iban' => $iban, 'bank_reg' => $reg, 'bank_konto' => $konto);
+		} elseif ($parts['bank_reg'] !== null) {
+			$fields = array('iban' => '', 'bank_reg' => $parts['bank_reg'], 'bank_konto' => $parts['bank_konto']);
+		} else {
+			return null;
 		}
-		if ($parts['bank_reg'] !== null) {
-			return array('iban' => '', 'bank_reg' => $parts['bank_reg'], 'bank_konto' => $parts['bank_konto']);
+		// The insert stops with "value too long" on a value longer than its column (varchar(15) in a ledger created with includes/opretfunc.php).
+		// Reg. nr. and Konto belong together, so neither is kept when one doesn't fit.
+		foreach (array('bank_reg', 'bank_konto') as $column) {
+			if (isset($widths[$column]) && strlen($fields[$column]) > $widths[$column]) {
+				$fields['bank_reg'] = '';
+				$fields['bank_konto'] = '';
+			}
 		}
-		return null;
+		if ($fields['iban'] === '' && $fields['bank_reg'] === '' && $fields['bank_konto'] === '') return null;
+		return $fields;
 	}
 }
 
@@ -285,7 +317,7 @@ if (!function_exists('kreditorCvrCreate')) {
 		$fields['betalingsdage'] = in_array($fields['betalingsbet'], array('Kontant', 'Forud', 'Efterkrav'), true) ? 0 : (int)$options['betalingsdage'];
 		$fields['kreditmax'] = 0;
 		$fields['lukket'] = '';
-		$bank = kreditorCvrBankFields($options['bank'] ?? null);
+		$bank = kreditorCvrBankFields($options['bank'] ?? null, kreditorCvrBankWidths());
 		if ($bank) {
 			$fields['bank_reg'] = db_escape_string($bank['bank_reg']);
 			$fields['bank_konto'] = db_escape_string($bank['bank_konto']);
