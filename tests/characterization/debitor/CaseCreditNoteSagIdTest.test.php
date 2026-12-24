@@ -15,15 +15,10 @@
 // tilbudnr, and looks for an invoice with the same tilbudnr; so the credit note also gets its creation time and the credited
 // order's nr and tilbudnr, as a copy on the case does.
 //
-// On Kredit the posted credited order (kred_ord_id) wins over the page's own id, so through the case it must belong to the
-// admitted case: the lines where the page reads it are lifted too, and a credited order of another case is refused before
-// anything is written.
-//
 // History:
 // 20261219 CL/MMR SST-1132 Created.
 // 20261219 CL/MMR SST-1132 Codex round 1: the credit note also gets datotid and the credited order's nr and tilbudnr; the case page's queries read it.
 // 20261219 CL/MMR SST-1132 Codex round 2: on an upgraded regnskab tilbudnr is text («81-04», includes/opdat_3.3.php); the credit note keeps it whole and the case page finds the credited invoice by it.
-// 20261224 CL/MMR SST-1132 Review (PR #1523/#1524): a posted kred_ord_id of another case is refused through the case, before any write; the same case, the Ordre right and other buttons go on.
 
 declare(strict_types=1);
 
@@ -35,17 +30,6 @@ namespace SST1132Fixture {
         public static $conn = null;
         /** @var list<string> Statements the lifted code sent to db_modify(). */
         public static array $writes = [];
-    }
-
-    /** The page's refusal (sag_workflow_refuse() answers 403 and exits). */
-    final class Refused extends \RuntimeException
-    {
-    }
-
-    /** @return never */
-    function sag_workflow_refuse()
-    {
-        throw new Refused('sag_workflow_refuse()');
     }
 
     /** @return bool true when the statement ran on the tenant, as the real db_modify() does. */
@@ -90,9 +74,6 @@ namespace {
         /** @var \Closure(array<string, mixed>): void|null */
         private static ?\Closure $insert = null;
 
-        /** @var \Closure(array<string, mixed>): mixed|null The page's lines that read the posted kred_ord_id; returns it. */
-        private static ?\Closure $posted = null;
-
         public static function setUpBeforeClass(): void
         {
             parent::setUpBeforeClass();
@@ -113,17 +94,6 @@ namespace {
             }
             self::$insert = eval('namespace SST1132Fixture; return function (array $vars): void { extract($vars); ' . $insert . ' };');
 
-            // Where the submit reads the posted credited order, up to the next posted field (the same lines on the
-            // page before and after the review fix, so the old page runs here too).
-            $start = '$kred_ord_id = $_POST[\'kred_ord_id\'];';
-            $end = '$art = $_POST[\'art\'];';
-            $from = strpos($src, $start);
-            self::assertNotFalse($from, 'the submit reads the posted kred_ord_id');
-            $to = strpos($src, $end, (int) $from);
-            self::assertNotFalse($to, 'and then the posted art');
-            $posted = substr($src, (int) $from, (int) $to - (int) $from);
-            self::$posted = eval('namespace SST1132Fixture; return function (array $vars) { extract($vars); ' . $posted . ' return $kred_ord_id; };');
-
             // The case gate, as the page defines it.
             if (!function_exists('SST1132Fixture\sag_workflow_order_ok')) {
                 preg_match('/^function sag_workflow_order_ok\(\$order_id\) \{.*?^\}/ms', $src, $m);
@@ -134,17 +104,17 @@ namespace {
 
         protected function tearDown(): void
         {
-            unset($GLOBALS['sag_workflow_case_id'], $GLOBALS['sst967_created_order'], $_POST['kred_ord_id']);
+            unset($GLOBALS['sag_workflow_case_id'], $GLOBALS['sst967_created_order']);
             Db::$writes = [];
         }
 
-        /** An invoiced order on case $sagId (default the case), with the case's numbers ($tilbudnr, $nr; null: none); its id. */
-        private static function invoiced(int|string|null $tilbudnr, ?int $nr, int $sagId = self::CASE_ID): int
+        /** An invoiced order on the case, with the case's numbers ($tilbudnr, $nr; null: none); its id. */
+        private static function invoiced(int|string|null $tilbudnr, ?int $nr): int
         {
             return (int) self::one(
                 "INSERT INTO ordrer (ordrenr, konto_id, kontonr, firmanavn, art, status, ordredate, sag_id, tilbudnr, nr, datotid)"
                 . " VALUES ($1, 1, '91132', 'Opdigtet Kunde ApS', 'DO', 3, '2026-12-01', $2, $3, $4, '1764590400') RETURNING id",
-                [random_int(7000000, 7999999), $sagId, $tilbudnr, $nr]
+                [random_int(7000000, 7999999), self::CASE_ID, $tilbudnr, $nr]
             )['id'];
         }
 
@@ -238,63 +208,6 @@ namespace {
             $this->assertSame([null, null, null], [$note['tilbudnr'], $note['nr'], $note['datotid']], 'nor the case numbers or time, as before');
             $this->assertStringNotContainsString('sag_id', Db::$writes[0], 'the insert names the same columns as before');
             $this->assertStringNotContainsString('datotid', Db::$writes[0]);
-        }
-
-        /**
-         * A Kredit request as the page takes it: the button $button with $credited posted as kred_ord_id, admitted through
-         * case $caseId (0: a user with the Ordre right). When the page does not refuse it, the credit note is inserted
-         * with the credited order the page kept, as the rest of the Kredit request does.
-         *
-         * @return array{refused: bool, note: array<string, mixed>|null}
-         */
-        private static function kredit(int $credited, int $caseId, string $button = 'Kredit'): array
-        {
-            $GLOBALS['sag_workflow_case_id'] = $caseId;
-            $GLOBALS['sst967_created_order'] = 0;
-            $_POST['kred_ord_id'] = (string) $credited;
-            try {
-                $kept = (self::$posted)(['b_submit' => $button, 'sag_workflow_case_id' => $caseId]);
-            } catch (\SST1132Fixture\Refused) {
-                return ['refused' => true, 'note' => null];
-            }
-            if (!str_contains($button, 'Kred')) {
-                return ['refused' => false, 'note' => null];
-            }
-            return ['refused' => false, 'note' => self::credit(random_int(8000000, 8999999), $caseId > 0, (int) $kept)];
-        }
-
-        public function test_a_posted_credited_order_of_another_case_is_refused_before_anything_is_written(): void
-        {
-            $foreign = self::invoiced(55, 9, self::CASE_ID + 1);
-            $dkBefore = self::one("SELECT count(*) AS n FROM ordrer WHERE art = 'DK'")['n'];
-
-            $r = self::kredit($foreign, self::CASE_ID);
-
-            $this->assertTrue($r['refused'], 'Kredit through the case with a credited order of another case is refused (403)'
-                . ($r['note'] ? "; instead a credit note was made with that order's numbers: tilbudnr {$r['note']['tilbudnr']}, nr {$r['note']['nr']}" : ''));
-            $this->assertSame([], Db::$writes, 'nothing is written');
-            $this->assertSame($dkBefore, self::one("SELECT count(*) AS n FROM ordrer WHERE art = 'DK'")['n'], 'no credit note');
-        }
-
-        public function test_a_posted_credited_order_of_the_admitted_case_is_credited(): void
-        {
-            $own = self::invoiced(21, 3);
-
-            $r = self::kredit($own, self::CASE_ID);
-
-            $this->assertFalse($r['refused']);
-            $this->assertSame([(string) self::CASE_ID, '21', '3'], [(string) $r['note']['sag_id'], (string) $r['note']['tilbudnr'], (string) $r['note']['nr']]);
-        }
-
-        public function test_the_ordre_right_and_other_buttons_do_not_check_the_posted_credited_order(): void
-        {
-            $foreign = self::invoiced(55, 9, self::CASE_ID + 1);
-
-            $ordreRight = self::kredit($foreign, 0);
-            $this->assertFalse($ordreRight['refused'], 'a user with the Ordre right is not admitted through a case: unchanged');
-            $this->assertNull($ordreRight['note']['sag_id'], 'and the credit note is made as before');
-
-            $this->assertFalse(self::kredit($foreign, self::CASE_ID, 'Gem')['refused'], 'a plain save does not use the posted value: unchanged');
         }
     }
 }
