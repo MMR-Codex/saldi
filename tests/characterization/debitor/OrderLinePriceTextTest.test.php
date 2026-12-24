@@ -27,6 +27,8 @@ final class OrderLinePriceTextTest extends CharacterizationTestCase
     private array $items = [];
     /** @var list<int> adresser.id of the customers a test made */
     private array $debtors = [];
+    /** @var array<int, string> varer.id => varenr of the installer's items soleItem() took the number from */
+    private array $hiddenItems = [];
     /** @var list<int> settings.id of the settings a test made */
     private array $settings = [];
     /** ordrer.id before the test: everything above it is the test's own */
@@ -54,7 +56,10 @@ final class OrderLinePriceTextTest extends CharacterizationTestCase
         if ($this->settings) {
             self::rows('DELETE FROM settings WHERE id = ANY($1::int[])', ['{' . implode(',', $this->settings) . '}']);
         }
-        $this->items = $this->debtors = $this->settings = [];
+        foreach ($this->hiddenItems as $itemId => $varenr) {
+            self::rows('UPDATE varer SET varenr = $1 WHERE id = $2', [$varenr, $itemId]);
+        }
+        $this->items = $this->debtors = $this->settings = $this->hiddenItems = [];
     }
 
     /** @return array<string, array{bool}> orders excl. VAT (the default) and incl. VAT (vatPrivateCustomers) */
@@ -130,11 +135,12 @@ final class OrderLinePriceTextTest extends CharacterizationTestCase
     /**
      * An order with one line of the item, at $net excl. VAT, as Gem saved it.
      *
+     * @param array{id:int, varenr:string}|null $item the item (null: a new one)
      * @return array{0:int, 1:array<string,string>} the order id and its form as the page then drew it
      */
-    private function orderWithLine(float $net, bool $inclVat): array
+    private function orderWithLine(float $net, bool $inclVat, ?array $item = null): array
     {
-        $item = $this->item();
+        $item = $item ?? $this->item();
         $orderId = $this->emptyOrder();
         $form = PageForm::fields($this->page($orderId), 'ordre');
         $form['vare0'] = $item['varenr'];
@@ -184,6 +190,130 @@ final class OrderLinePriceTextTest extends CharacterizationTestCase
         $this->assertSame(0, (int)$lines[0]['vare_id'], 'as a text line, without an item');
         $this->assertSame(0.0, (float)$lines[0]['pris'], 'without a price, as with any price typed on a text line');
         $this->assertSame([], self::alerts($html), 'a text line has no price to keep, so there is nothing to tell');
+    }
+
+    /**
+     * Leaves exactly one item with a number in the tenant, the one the test made: the page then takes it for a line
+     * without a number. The installer's own items lose their number until tearDown() gives it back.
+     *
+     * @return array{id:int, varenr:string}
+     */
+    private function soleItem(): array
+    {
+        $item = $this->item();
+        foreach (self::rows("SELECT id, varenr FROM varer WHERE id <> $1 AND COALESCE(varenr, '') <> ''", [$item['id']]) as $other) {
+            $this->hiddenItems[(int)$other['id']] = (string)$other['varenr'];
+            self::rows("UPDATE varer SET varenr = '' WHERE id = $1", [(int)$other['id']]);
+        }
+        $this->assertSame(1, (int)self::one("SELECT count(*) AS n FROM varer WHERE COALESCE(varenr, '') <> ''")['n'], 'the tenant has one item with a number');
+        return $item;
+    }
+
+    /** @return list<array{vare_id:int, beskrivelse:string, pris:float}> the order's lines */
+    private static function lines(int $orderId): array
+    {
+        return array_map(static fn(array $r): array => ['vare_id' => (int)$r['vare_id'], 'beskrivelse' => (string)$r['beskrivelse'], 'pris' => round((float)$r['pris'], 3)],
+            self::rows('SELECT vare_id, beskrivelse, pris FROM ordrelinjer WHERE ordre_id = $1 AND posnr > 0 ORDER BY id', [$orderId]));
+    }
+
+    /**
+     * A description without an item number on an order whose tenant has one item: the page takes that item when a
+     * price is typed. Price text that is no number did so too (and saved 0,00); now it gets the item's price and the alert.
+     */
+    public function test_price_text_on_a_line_without_a_number_takes_the_only_item_with_its_price(): void
+    {
+        $item = $this->soleItem();
+        $orderId = $this->emptyOrder();
+        $form = PageForm::fields($this->page($orderId), 'ordre');
+
+        $form['beskrivelse0'] = 'SST1243 beskrivelse';
+        $form['dkan0'] = '1';
+        $form['pris0'] = '100,00 kr.';
+        $form['save'] = 'Gem';
+        $html = $this->page($orderId, $form);
+
+        $lines = self::lines($orderId);
+        $this->assertCount(1, $lines, 'one line is added');
+        $this->assertSame($item['id'], $lines[0]['vare_id'], 'the only item is taken, as before');
+        $this->assertSame(self::ITEM_PRICE, $lines[0]['pris'], 'at the item\'s price, not 0,00');
+        $this->assertSame(['Prisen på den nye linje er ikke et tal og er ikke gemt. Linjen får varens pris, som når feltet er tomt. Skriv kun tallet, fx 100,00. Du skrev: 100,00 kr.'],
+            self::alerts($html), 'the user is told once');
+    }
+
+    public function test_fakturer_with_price_text_on_a_line_without_a_number_only_saves(): void
+    {
+        $item = $this->soleItem();
+        [$orderId, $form] = $this->orderWithLine(50.0, false, $item); // a first line of the only item
+        unset($form['save']);
+
+        $form['beskrivelse0'] = 'SST1243 beskrivelse';
+        $form['dkan0'] = '1';
+        $form['pris0'] = '100,00 kr.';
+        $form['doInvoice'] = 'Fakturér';
+        $html = $this->page($orderId, $form);
+
+        $this->assertSame([50.0, self::ITEM_PRICE], self::prices($orderId), 'the new line takes the only item at its price');
+        $this->assertSame(0, self::invoiceStep($html), 'Fakturér does not go on to the invoice step');
+        $this->assertCount(1, self::alerts($html), 'the user is told why');
+    }
+
+    /** @return array<string, array{string, ?float}> on a tenant with one item, a line without a number: typed price and the item line's price (null: a text line) */
+    public static function soleItemControls(): array
+    {
+        return [
+            'empty price: a text line, as before' => ['', null],
+            'typed 0: the only item at 0, as before' => ['0', 0.0],
+            'typed 100: the only item at 100, as before' => ['100', 100.0],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('soleItemControls')]
+    public function test_a_valid_price_on_a_line_without_a_number_works_as_before(string $typed, ?float $price): void
+    {
+        $item = $this->soleItem();
+        $orderId = $this->emptyOrder();
+        $form = PageForm::fields($this->page($orderId), 'ordre');
+
+        $form['beskrivelse0'] = 'SST1243 beskrivelse';
+        $form['dkan0'] = '1';
+        $form['pris0'] = $typed;
+        $form['save'] = 'Gem';
+        $html = $this->page($orderId, $form);
+
+        $lines = self::lines($orderId);
+        $this->assertCount(1, $lines, 'one line is added');
+        $this->assertSame($price === null ? 0 : $item['id'], $lines[0]['vare_id'], $price === null ? 'a text line' : 'the only item');
+        if ($price !== null) {
+            $this->assertSame($price, $lines[0]['pris'], 'at the typed price');
+        }
+        $this->assertSame([], self::alerts($html), 'no alert');
+    }
+
+    /** The English text names an example the order page reads as that number: 100 (100.00 would be read as 10000). */
+    public function test_the_english_alert_names_an_example_the_page_reads_as_typed(): void
+    {
+        [$orderId, $form] = $this->orderWithLine(50.0, false);
+        $master = CharacterizationEnv::connect(CharacterizationEnv::masterDb());
+        $old = CharacterizationEnv::one($master, 'SELECT language_id FROM online WHERE session_id = $1', [CharacterizationEnv::sessionId()]);
+        CharacterizationEnv::rows($master, 'UPDATE online SET language_id = 2 WHERE session_id = $1', [CharacterizationEnv::sessionId()]);
+        try {
+            $form['pris1'] = '90,00 kr.';
+            $form['save'] = 'Gem';
+            $html = $this->page($orderId, $form);
+            $this->assertSame([50.0], self::prices($orderId), 'the line keeps its price');
+            $this->assertSame(['The price is not a number and has not been saved. The line keeps its price. Type only the number, e.g. 100. You typed: 90,00 kr.'],
+                self::alerts($html), 'the English alert');
+
+            $form = PageForm::fields($html, 'ordre');
+            $form['pris1'] = '100';
+            $form['save'] = 'Gem';
+            $html = $this->page($orderId, $form);
+            $this->assertSame([100.0], self::prices($orderId), 'the example as typed is saved as 100');
+            $this->assertSame([], self::alerts($html), 'without an alert');
+        } finally {
+            CharacterizationEnv::rows($master, 'UPDATE online SET language_id = $1 WHERE session_id = $2', [$old['language_id'] ?? null, CharacterizationEnv::sessionId()]);
+            pg_close($master);
+        }
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('vatModes')]
