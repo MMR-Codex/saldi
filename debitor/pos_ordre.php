@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.20 ---
+// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -167,6 +167,8 @@
 //                 Without an order or table (the timeout switch) the till chooses the order as before, and a wrong password opens the dialog again.
 // 20261220 CL/MMR SST-1128 Review (Saul 19/12): the side and bottom menu come along from the switch links (includes/posmenufunc.php); an order moved to another table while the dialog was open comes back on that table (posUserSwitchOrder()).
 //                 After the right password a finished sale (a receipt on screen) is not reopened; the till starts the next sale.
+// 20261224 CL/MMR SST-1195: The user-switch dialog leaves out closed users (Brugere & roller), and a switch to a closed user is refused after its password, as at login (posUserClosed()).
+//                 The active user is unchanged and the till goes back as after a wrong password.
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -2146,8 +2148,17 @@ function skift_bruger($ny_bruger, $kode, $pwtjek, $forvalgtBruger = '', $retur =
 
 	if (!$ny_bruger && !$kode) {
 		$x = 0;
-		$q = db_select("select brugernavn from brugere order by brugernavn", __FILE__ . " linje " . __LINE__);
+		$loginnavn = array();
+		$aktivLukket = false;
+		// SST-1195: closed users are not offered (select *: older ledgers may lack the status column)
+		$q = db_select("select * from brugere order by brugernavn", __FILE__ . " linje " . __LINE__);
 		while ($r = db_fetch_array($q)) {
+			if (posUserClosed($r)) {
+				if ((string) $r['brugernavn'] === (string) $brugernavn) {
+					$aktivLukket = true;
+				}
+				continue;
+			}
 			$loginnavn[$x] = $r['brugernavn'];
 			$x++;
 		}
@@ -2160,7 +2171,9 @@ function skift_bruger($ny_bruger, $kode, $pwtjek, $forvalgtBruger = '', $retur =
 		print "<tr><td><big>" . findtekst('2252|Ekspedient', $sprog_id) . ": </big><select class=\"inputbox\" style=\"width:100px;font-size:$ifs;\" NAME=\"ny_bruger\">\n";
 		// MB-162: the user name from the Ekspedient button is only preselected; the password is still required
 		$forvalgt = strtolower($forvalgtBruger);
-		print "<option>$brugernavn</option>\n";
+		if (!$aktivLukket) {
+			print "<option>$brugernavn</option>\n";
+		}
 		for ($x = 0; $x < count($loginnavn); $x++) {
 			if ((string) $loginnavn[$x] !== (string) $brugernavn) {
 				// strict: a loose == would treat the user names 01 and 1 as the same user
@@ -2182,10 +2195,19 @@ function skift_bruger($ny_bruger, $kode, $pwtjek, $forvalgtBruger = '', $retur =
 		print "</tbody></table>\n";
 	} else {
 		$nyBrugerSql = db_escape_string($ny_bruger);
-		$r = db_fetch_array(db_select("select id from brugere where brugernavn ='$nyBrugerSql'", __FILE__ . " linje " . __LINE__));
+		$r = db_fetch_array(db_select("select * from brugere where brugernavn ='$nyBrugerSql'", __FILE__ . " linje " . __LINE__));
 		$pw1 = md5($kode);
 		$pw2 = saldikrypt($r['id'], $kode);
-		if (db_fetch_array(db_select("select id from brugere where brugernavn ='$nyBrugerSql' and (kode = '$pw1' or kode ='$pw2')", __FILE__ . " linje " . __LINE__))) {
+		$kodeOk = (bool) db_fetch_array(db_select("select id from brugere where brugernavn ='$nyBrugerSql' and (kode = '$pw1' or kode ='$pw2')", __FILE__ . " linje " . __LINE__));
+		if ($kodeOk && posUserClosed($r)) {
+			// SST-1195: a closed user cannot log in, so the till does not switch to it either; the message is the login's
+			print "<BODY onLoad=\"javascript:alert(" . posUserClosedAlert() . ")\">\n";
+			$returQuery = http_build_query($retur);
+			$target = ($returQuery !== '') ? $returQuery : 'skift_bruger=1';
+			print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}{$target}\">\n";
+			exit;
+		}
+		if ($kodeOk) {
 			include(__DIR__ . '/../includes/connect.php');
 			db_modify("update online set brugernavn='$nyBrugerSql' where session_id='$s_id' and db = '$db'", __FILE__ . " linje " . __LINE__);
 			$brugernavn = $ny_bruger;
@@ -2201,6 +2223,33 @@ function skift_bruger($ny_bruger, $kode, $pwtjek, $forvalgtBruger = '', $retur =
 			exit;
 		}
 	}
+}
+
+/**
+ * SST-1195: whether a row from brugere is a closed user (Brugere & roller), by the rule the login uses (index/login.php):
+ * user_status_closed() from includes/userStatus.php when it is loaded, otherwise false, 'f', 0 and '0' are closed.
+ * NULL, '' and a ledger without the status column are open.
+ *
+ * @param array<string, mixed>|false|null $row The user's row from brugere
+ * @return bool
+ */
+function posUserClosed($row): bool {
+	if (!is_array($row) || !array_key_exists('status', $row)) {
+		return false;
+	}
+	if (function_exists('user_status_closed')) {
+		return user_status_closed($row['status']);
+	}
+	return in_array($row['status'], array('f', false, '0', 0), true);
+}
+
+/**
+ * SST-1195: the login's message for a closed user, as a JavaScript string quoted for an HTML attribute (onLoad).
+ *
+ * @return string
+ */
+function posUserClosedAlert(): string {
+	return htmlspecialchars(json_encode("Din bruger er lukket. Kontakt din administrator. / Your user is closed. Contact your administrator."), ENT_QUOTES);
 }
 
 /**

@@ -8,6 +8,8 @@
 // 20261217 CL/MMR SST-1128 The dialog keeps the order, table and menu it was opened from, and the posted switch (the page's real POST block) goes back to them after a right and after a wrong password.
 //                 The timeout switch (id=0) keeps the usual choice of order.
 // 20261220 CL/MMR SST-1128 Review (Saul 19/12): the switch links carry the side and bottom menu; an order moved to another table while the dialog was open comes back on its new table; a finished sale is not reopened after the right password.
+// 20261224 CL/MMR SST-1195 A closed user (brugere.status false, 'f', 0 or '0') is not offered in the dialog, and a posted switch to it is refused after the right password; the active user stays.
+//                 NULL, '', true and a ledger without the status column keep the user open.
 
 declare(strict_types=1);
 
@@ -272,5 +274,89 @@ final class PosUserSwitchDialogTest extends TestCase
 
         $result = self::runCase(['active' => 'kasse', 'post' => $post, 'passwordOk' => false, 'order' => ['nr' => '2', 'status' => '3']]);
         self::assertSame('pos_ordre.php?id=12&bordnr=2', $result['refresh']);
+    }
+
+    /**
+     * SST-1195: closed users are left out of the dialog, also the active user; users with status NULL, '' or true stay.
+     */
+    public function testClosedUsersAreNotOffered(): void
+    {
+        $users = [
+            ['name' => 'anna', 'status' => 't'],
+            ['name' => 'bo', 'status' => 'f'],
+            ['name' => 'carl', 'status' => null],
+            ['name' => 'dora', 'status' => '0'],
+            ['name' => 'emil', 'status' => ''],
+            ['name' => 'finn', 'status' => false],
+            ['name' => 'gry', 'status' => 0],
+            ['name' => 'kasse', 'status' => true],
+        ];
+        $names = fn(array $options) => array_map(fn($o) => $o['name'], $options);
+        self::assertSame(['kasse', 'anna', 'carl', 'emil'], $names(self::dialog($users, 'kasse', '')));
+        // the Ekspedient button asking for a closed user preselects nothing
+        self::assertSame([], self::selected(self::dialog($users, 'kasse', 'bo')));
+        // the active user closed while the till was open is not offered either
+        self::assertSame(['anna', 'carl', 'emil', 'kasse'], $names(self::dialog($users, 'bo', '')));
+        // a ledger without the status column: everybody as before
+        self::assertSame(['kasse', 'anna', 'bo'], $names(self::dialog(['anna', 'bo', 'kasse'], 'kasse', '')));
+    }
+
+    /**
+     * SST-1195: a switch posted to a closed user (also with its user name sent directly) is refused after the right
+     * password: nothing is written, the active user stays, an alert is shown and the till goes back to the order.
+     * A wrong password still gives the wrong-password message.
+     */
+    public function testASwitchToAClosedUserIsRefused(): void
+    {
+        $post = ['ny_bruger' => 'boss', 'kode' => 'x', 'retur_id' => '12', 'retur_bordnr' => '3'];
+        foreach (['f', '0', false, 0] as $status) {
+            $result = self::runCase(['active' => 'kasse', 'post' => $post, 'passwordOk' => true, 'targetStatus' => $status]);
+            $label = var_export($status, true);
+            self::assertSame('kasse', $result['user'], $label);
+            self::assertSame([], $result['writes'], $label);
+            self::assertSame([], $result['included'], $label);
+            self::assertTrue($result['alert'], $label);
+            self::assertSame('pos_ordre.php?id=12&bordnr=3', $result['refresh'], $label);
+        }
+
+        // the timeout switch (no order): the dialog opens again
+        $result = self::runCase(['active' => 'kasse', 'post' => ['ny_bruger' => 'boss', 'kode' => 'x'], 'passwordOk' => true, 'targetStatus' => 'f']);
+        self::assertSame('kasse', $result['user']);
+        self::assertSame('pos_ordre.php?skift_bruger=1', $result['refresh']);
+
+        // wrong password to a closed user: refused as before
+        $result = self::runCase(['active' => 'kasse', 'post' => $post, 'passwordOk' => false, 'targetStatus' => 'f']);
+        self::assertSame('kasse', $result['user']);
+        self::assertSame([], $result['writes']);
+    }
+
+    /**
+     * SST-1195: the message for a closed user is the login's, and it is quoted for the onLoad attribute.
+     */
+    public function testTheClosedMessageIsTheLoginsAndSafelyQuoted(): void
+    {
+        $post = ['ny_bruger' => 'boss', 'kode' => 'x', 'retur_id' => '12'];
+        $source = (string)file_get_contents(__DIR__ . '/../../../debitor/pos_ordre.php');
+        $login = (string)file_get_contents(__DIR__ . '/../../../index/login.php');
+        self::assertStringContainsString('Din bruger er lukket. Kontakt din administrator. / Your user is closed. Contact your administrator.', $login);
+        self::assertStringContainsString('Din bruger er lukket. Kontakt din administrator. / Your user is closed. Contact your administrator.', $source);
+        $html = self::runCase(['active' => 'kasse', 'post' => $post, 'passwordOk' => true, 'targetStatus' => 'f', 'raw' => true])['html'] ?? '';
+        self::assertStringContainsString('onLoad="javascript:alert(&quot;Din bruger er lukket.', $html);
+    }
+
+    /**
+     * SST-1195: open users (status true, 't', '1', NULL or '') and a ledger without the status column switch as before.
+     */
+    public function testOpenUsersStillSwitch(): void
+    {
+        $post = ['ny_bruger' => 'boss', 'kode' => 'x', 'retur_id' => '12'];
+        foreach (['t', '1', true, 1, null, ''] as $status) {
+            $result = self::runCase(['active' => 'kasse', 'post' => $post, 'passwordOk' => true, 'targetStatus' => $status]);
+            $label = var_export($status, true);
+            self::assertSame('boss', $result['user'], $label);
+            self::assertFalse($result['alert'], $label);
+            self::assertCount(1, $result['writes'], $label);
+            self::assertSame('pos_ordre.php?id=12', $result['refresh'], $label);
+        }
     }
 }

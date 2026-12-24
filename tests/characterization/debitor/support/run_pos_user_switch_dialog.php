@@ -12,6 +12,8 @@
 //
 // argv: 1 = JSON case {"users": [...], "active": "...", "preselect": "..."}, {"users": [...], "active": "...", "get": {...}}
 //       or {"active": "...", "post": {...}, "passwordOk": true|false}.
+//       A user is a name, or {"name": "...", "status": ...} for a user with brugere.status; "targetStatus" in a "post" case
+//       is the status of the posted user (left out: a ledger without the status column). With "raw": true the report also has the page's output ("html").
 // Prints one JSON line: the dialog's options in order, each with its name and whether it is selected, its hidden
 // fields, the target of the page's refresh, whether an alert was shown, the active user afterwards and the list of writes.
 //
@@ -23,6 +25,7 @@
 //                 The helpers from includes/std_func.php are loaded once, before the case is read.
 // 20261220 CL/MMR SST-1128 Review: a "post" case may give the order as it is now ("order": {"nr": .., "status": ..} or null), read by posUserSwitchOrder().
 //                 A "menuQuery" case runs posUserSwitchMenuQuery() from includes/posmenufunc.php with the menus shown; its optional keys are read with ifset() (Codex).
+// 20261224 CL/MMR SST-1195: users may carry brugere.status, and a "post" case may give the posted user's status ("targetStatus"); posUserClosed() and posUserClosedAlert() are loaded with skift_bruger().
 
 $case = json_decode($argv[1], true, 512, JSON_THROW_ON_ERROR);
 error_reporting(E_ALL);
@@ -38,7 +41,8 @@ $stdFunc = __DIR__ . '/../../../../includes/std_func.php';
 foreach (['function ifset(', 'function ifset_resolve_default(', 'function if_array('] as $helper) {
 	eval(extractBlock($stdFunc, $helper));
 }
-$rows = array_map(fn($name) => ['brugernavn' => $name], if_array($case, 'users'));
+$rows = array_map(fn($user) => is_array($user) ? ['brugernavn' => $user['name'], 'status' => $user['status']] : ['brugernavn' => $user],
+	if_array($case, 'users'));
 $passwordOk = (bool)ifset($case, 'passwordOk', false);
 $posNavigationQuery = '';
 $writes = [];
@@ -54,8 +58,11 @@ function db_select($qtxt, $spor) { return $qtxt; }
 function db_fetch_array($query)
 {
 	global $rows, $passwordOk;
-	if (strpos($query, 'select brugernavn from brugere') === 0) {
+	if (strpos($query, 'select brugernavn from brugere') === 0 || strpos($query, 'select * from brugere order by') === 0) {
 		return $rows ? array_shift($rows) : false;
+	}
+	if (strpos($query, 'select * from brugere where brugernavn') === 0 && array_key_exists('targetStatus', $GLOBALS['case'])) {
+		return ['id' => '7', 'status' => $GLOBALS['case']['targetStatus']];
 	}
 	if (strpos($query, ' and (kode = ') !== false) {
 		return $passwordOk ? ['id' => '7'] : false;
@@ -129,8 +136,13 @@ function report(string $html): void
 	}
 	$refresh = preg_match('/URL=([^"]*)"/', $html, $m) ? $m[1] : null;
 	$alert = strpos($html, 'alert(') !== false;
-	echo json_encode(['options' => $options, 'hidden' => $hidden, 'refresh' => $refresh, 'alert' => $alert,
-		'user' => $brugernavn, 'included' => $included, 'writes' => $writes]) . "\n";
+	$result = ['options' => $options, 'hidden' => $hidden, 'refresh' => $refresh, 'alert' => $alert,
+		'user' => $brugernavn, 'included' => $included, 'writes' => $writes];
+	if (ifset($GLOBALS['case'], 'raw', false)) {
+		// SST-1195: the page's output itself, to check how the alert is quoted
+		$result['html'] = $html;
+	}
+	echo json_encode($result) . "\n";
 }
 
 if (isset($case['menuQuery'])) {
@@ -149,6 +161,12 @@ eval(str_replace(
 	["include(__DIR__ . '/../includes/connect.php');", "include(__DIR__ . '/../includes/online.php');"],
 	["\$GLOBALS['included'][] = 'connect.php';", "\$GLOBALS['included'][] = 'online.php';"],
 	extractBlock($page, 'function skift_bruger(')));
+// loaded when the page has it, so the test also runs against the page before SST-1195 (skift_bruger() calls it, so a page
+// that calls it without having it still fails)
+if (strpos((string)file_get_contents($page), 'function posUserClosed(') !== false) {
+	eval(extractBlock($page, 'function posUserClosed('));
+	eval(extractBlock($page, 'function posUserClosedAlert('));
+}
 if (isset($case['get']) || isset($case['post'])) {
 	eval(extractBlock($page, 'function posUserSwitchReturn('));
 	eval(extractBlock($page, 'function posUserSwitchOrder('));
