@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -317,6 +317,8 @@
 // 20261218 CL/MMR Merged master into MB-178.
 // 20261223 CL/MMR SST-1063 Review: the alert for a line that could not be added converts its text from ISO-8859-15 only when it is not valid UTF-8.
 //                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
+// 20261224 CL/MMR SST-1246 Gem no longer writes debug lines (posted discount, final discount and the whole update ordrelinjer statement) to the fixed file temp/debug_rabat.txt.
+//                 The file was shared by all ledgers on the installation and grew without limit.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -2204,7 +2206,6 @@ if ($b_submit) {
 		$y = "raba" . $x;
 		$rabat[$x] = usdecimal(if_isset($_POST[$y]), 5);
 		if (($x > 0) && (!$rabat[$x])) $rabat[$x] = 0;
-		if ($x > 0) { file_put_contents('../temp/debug_rabat.txt', date('H:i:s')." Loop1: x=$x rabat_post=".(isset($_POST[$y])?$_POST[$y]:'n/a')." rabat_val=".$rabat[$x]."\n", FILE_APPEND); }
 		$y = "proc" . $x;
 		$procent[$x] = usdecimal(if_isset($_POST[$y]), 2);
 		if (($x > 0) && (!$procent[$x])) $procent[$x] = 100;
@@ -2755,7 +2756,6 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 					} else {
 						$rabat[$x] = (float)$rabat[$x];
 					}
-					file_put_contents('../temp/debug_rabat.txt', date('H:i:s')." SAVE loop: x=$x linje_id=".$linje_id[$x]." final_rabat=".$rabat[$x]."\n", FILE_APPEND);
 					if (!isset($leveres[$x]) || $leveres[$x] === '') {
 						$leveres[$x] = 0;
 					} else {
@@ -2825,7 +2825,6 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 					}
 
 					if ($antal[$x] < 100000000000) {
-						file_put_contents('../temp/debug_rabat.txt', date('H:i:s')." SQL update: ".$qtxt."\n", FILE_APPEND);
 						$result = db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 
 						// Mark this linje_id as updated to avoid duplicate updates
