@@ -12,6 +12,7 @@
 // History:
 // 20261224 CL/MMR SST-1239 Created.
 // 20261224 CL/MMR SST-1239 A credit note of a serial item without a credited line is refused; it took another item's unsold serial number (Codex round 2).
+// 20261224 CL/MMR SST-1239 The same for a return line on an ordinary order; it took the serial number marked for another return (Codex round 3).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -80,6 +81,38 @@ final class RestApiSerialNumberInvoiceTest extends CharacterizationTestCase
         foreach (['batch_salg', 'batch_kob', 'openpost', 'transaktioner'] as $table) {
             $column = $table === 'openpost' ? 'refnr' : 'ordre_id';
             self::assertSame([], self::rows("SELECT 1 FROM $table WHERE $column = $1", [$orderId]), "$table has rows for the refused credit note");
+        }
+    }
+
+    /** A return line on an ordinary order without a credited line took the serial number another return had marked. */
+    public function testAnOrderReturnWithoutACreditedLineIsRefused(): void
+    {
+        $item = self::$fx->item(['salgspris' => 100]);
+        self::rows("UPDATE varer SET serienr = 'on' WHERE id = $1", [$item['id']]);
+        // Marked for return from sold line 3 by another credit note (debitor/serienummer.php marks it -3).
+        self::rows(
+            "INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, -3, 0, 0, 'OTHER-RETURN')",
+            [$item['id']]
+        );
+        $order = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => -1]], ['art' => 'DO', 'status' => 0]);
+        $orderId = $order['id'];
+        self::rows("UPDATE ordrer SET email = '', udskriv_til = '', levdate = NULL, fakturadate = NULL WHERE id = $1", [$orderId]);
+        self::rows("UPDATE ordrelinjer SET serienr = 'on', kred_linje_id = NULL WHERE ordre_id = $1", [$orderId]);
+
+        $res = $this->rest(['action' => 'fakturer_ordre', 'saldi_ordre_id' => (string)$orderId, 'udskriv_til' => '']);
+
+        self::assertSame('Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 1)', json_decode(trim($res['stdout']), true), $res['stdout']);
+        $row = self::one('SELECT art, status, fakturanr, fakturadate, levdate FROM ordrer WHERE id = $1', [$orderId]);
+        self::assertSame('DO', $row['art'], 'the refused return became a credit note');
+        self::assertSame(0, (int)$row['status']);
+        self::assertSame('', (string)$row['fakturanr']);
+        self::assertNull($row['fakturadate']);
+        self::assertNull($row['levdate']);
+        self::assertEquals(100, (float)self::one('SELECT beholdning FROM varer WHERE id = $1', [$item['id']])['beholdning']);
+        self::assertSame([['salgslinje_id' => '-3', 'serienr' => 'OTHER-RETURN']], self::rows('SELECT salgslinje_id, serienr FROM serienr WHERE vare_id = $1', [$item['id']]));
+        foreach (['batch_salg', 'batch_kob', 'openpost', 'transaktioner'] as $table) {
+            $column = $table === 'openpost' ? 'refnr' : 'ordre_id';
+            self::assertSame([], self::rows("SELECT 1 FROM $table WHERE $column = $1", [$orderId]), "$table has rows for the refused return");
         }
     }
 

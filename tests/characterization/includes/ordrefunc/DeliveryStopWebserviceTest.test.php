@@ -12,7 +12,7 @@
 // History:
 // 20261224 CL/MMR SST-1239 Created.
 // 20261224 CL/MMR SST-1239 The order's ref and a returned serial number with an apostrophe reach SQL escaped (Codex).
-// 20261224 CL/MMR SST-1239 A credit note line without a credited line takes back no serial number, not unsold stock of any item (Codex round 2).
+// 20261224 CL/MMR SST-1239 A return line (credit note or ordinary order) takes back only the serial number marked from its credited line, of its item (Codex rounds 2-3).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -115,13 +115,13 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
         self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
     }
 
-    /** A return takes the item's returned serial number back; its text went into the insert as stored. */
+    /** A return takes back the serial number marked from its credited line; its text went into the insert as stored. */
     public function testAReturnedSerialNumberWithAnApostropheIsTakenBack(): void
     {
         [$orderId, , $items] = $this->orderFor('serial-return');
-        self::rows('UPDATE ordrelinjer SET kred_linje_id = 77 WHERE ordre_id = $1', [$orderId]); // as a return of a sold line has it
+        self::rows('UPDATE ordrelinjer SET kred_linje_id = 77 WHERE ordre_id = $1', [$orderId]); // as a return of sold line 77 has it
         self::rows(
-            "INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, -1, 0, 0, $2)",
+            "INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, -77, 0, 0, $2)",
             [$items[0], "SN'1239"]
         );
 
@@ -132,26 +132,35 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
     }
 
     /**
-     * Credit note (DK) lines of a serial item, credited line id NULL, 0 or 77, with unsold serial numbers of the item and
-     * of another item in stock (salgslinje_id 0), and the serial number sold on line 77 (salgslinje_id -77).
+     * Return lines (-1 of a serial item) on a credit note (DK) and on an ordinary order (DO, alone or after a sold line),
+     * with credited line NULL, 0, 77 or 79. In stock: unsold serial numbers of the item and of another item
+     * (salgslinje_id 0), the item's serial numbers marked for return from lines 77 and 78, and the other item's from 77.
+     * Only credited line 77 has exactly one serial number to take back.
      *
-     * @return array<string, array{?int, bool}>
+     * @return array<string, array{string, ?int, bool, bool}> art, credited line, after a sold line, delivers
      */
-    public static function creditedLines(): array
+    public static function returnLines(): array
     {
         return [
-            'no credited line' => [null, false],
-            'credited line 0'  => [0, false],
-            'credited line 77' => [77, true],
+            'credit note, no credited line'      => ['DK', null, false, false],
+            'credit note, credited line 0'       => ['DK', 0, false, false],
+            'credit note, credited line 77'      => ['DK', 77, false, true],
+            'credit note, nothing marked on 79'  => ['DK', 79, false, false],
+            'order, no credited line'            => ['DO', null, false, false],
+            'order, credited line 0'             => ['DO', 0, false, false],
+            'order, credited line 77'            => ['DO', 77, false, true],
+            'order, nothing marked on 79'        => ['DO', 79, false, false],
+            'mixed order, no credited line'      => ['DO', null, true, false],
+            'mixed order, credited line 77'      => ['DO', 77, true, true],
         ];
     }
 
-    /** Only the serial number of the credited line is taken back; unsold stock never, also not another item's. */
-    #[DataProvider('creditedLines')]
-    public function testACreditNoteTakesBackOnlyTheCreditedLinesSerialNumber(?int $kredLinjeId, bool $delivers): void
+    /** Only the serial number marked from the credited line, of the line's item, is taken back; never unsold stock or another return's. */
+    #[DataProvider('returnLines')]
+    public function testAReturnTakesBackOnlyTheCreditedLinesSerialNumber(string $art, ?int $kredLinjeId, bool $mixed, bool $delivers): void
     {
-        [$orderId, $itemId, $otherId] = $this->creditNote($kredLinjeId);
-        $text = 'Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 1)';
+        [$orderId, $itemId, $otherId] = $this->returnOrder($art, $kredLinjeId, $mixed);
+        $text = 'Der er sat 1 til returnering men valgt 0 serienumre (pos nr: ' . ($mixed ? 2 : 1) . ')';
 
         $res = $this->deliver($orderId, 'webservice', 'quick');
 
@@ -164,23 +173,34 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
             self::assertStringContainsString("alert('$text')", $page['printed']);
             self::assertStringNotContainsString('Uforudset', $page['printed'], 'the page got a database error');
         }
-        self::assertCount(3, self::rows('SELECT id FROM serienr WHERE vare_id IN ($1, $2)', [$itemId, $otherId]), 'serial numbers changed');
+        self::assertCount(5, self::rows('SELECT id FROM serienr WHERE vare_id IN ($1, $2)', [$itemId, $otherId]), 'serial numbers changed');
         self::rows('DELETE FROM serienr WHERE vare_id IN ($1, $2)', [$itemId, $otherId]);
     }
 
     /**
-     * A credit note with one line of -1 of a serial item.
+     * An order with a return line of -1 of a serial item, optionally after a sold line of a plain item.
      *
      * @return array{0: int, 1: int, 2: int} Order id, the item, the other item.
      */
-    private function creditNote(?int $kredLinjeId): array
+    private function returnOrder(string $art, ?int $kredLinjeId, bool $mixed): array
     {
         $item = self::$fx->item(['salgspris' => 100]);
         $other = self::$fx->item(['salgspris' => 100]);
         self::rows("UPDATE varer SET serienr = 'on' WHERE id IN ($1, $2)", [$item['id'], $other['id']]);
-        $order = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => -1]], ['art' => 'DK']);
-        self::rows("UPDATE ordrelinjer SET serienr = 'on', kred_linje_id = $1 WHERE ordre_id = $2", [$kredLinjeId, $order['id']]);
-        foreach ([[$item['id'], 0, 'UNSOLD-SAME'], [$other['id'], 0, 'UNSOLD-OTHER'], [$item['id'], -77, "SOLD'77"]] as [$vareId, $salgslinje, $sn]) {
+        $lines = [['item' => $item, 'antal' => -1]];
+        if ($mixed) {
+            array_unshift($lines, ['item' => self::$fx->item(['salgspris' => 100]), 'antal' => 1]);
+        }
+        $order = self::$fx->order(self::$fx->debtor(), $lines, ['art' => $art]);
+        self::rows(
+            "UPDATE ordrelinjer SET serienr = 'on', kred_linje_id = $1 WHERE ordre_id = $2 AND vare_id = $3",
+            [$kredLinjeId, $order['id'], $item['id']]
+        );
+        $stock = [
+            [$item['id'], 0, 'UNSOLD-SAME'], [$other['id'], 0, 'UNSOLD-OTHER'],
+            [$item['id'], -77, "SOLD'77"], [$item['id'], -78, 'SOLD78'], [$other['id'], -77, 'OTHER77'],
+        ];
+        foreach ($stock as [$vareId, $salgslinje, $sn]) {
             self::rows(
                 "INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, $2, 0, 0, $3)",
                 [$vareId, $salgslinje, $sn]
