@@ -1,5 +1,5 @@
 <?php
-// tests/characterization/support/run_debitor_order_page.php --- 2026-12-14
+// tests/characterization/support/run_debitor_order_page.php --- 2026-12-22
 //
 // Child-process runner for the sales order page, debitor/ordre.php, opened the
 // way a browser opens it: a GET with the order's id, or a POST of the order
@@ -21,7 +21,8 @@
 //           copies a subscription order for its next invoice (query "id=12"),
 //           or the pages the order page's Fakturér hands over to, debitor/levering.php
 //           and debitor/bogfor.php (query "id=12&hurtigfakt=on"), or
-//           debitor/massefakt.php, bulk invoicing (query "valg=ordrer")
+//           debitor/massefakt.php, bulk invoicing (query "valg=ordrer"), or
+//           debitor/ and kreditor/mail_kontoudtog.php (query "kontoliste=12&kontoantal=1")
 //       5 = optional: the installation's charset, e.g. "LATIN9", to run the
 //           page as on such an installation (support/ConnectEncodingStream.php);
 //           without it the stack's own includes/connect.php decides
@@ -42,6 +43,7 @@
 // 20261117 CL/ASR Or debitor/genfakturer.php, for the subscription copy test (audit finding sales-F2).
 // 20261119 CL/ASR Or debitor/levering.php, debitor/bogfor.php and debitor/massefakt.php, for the reverse-charge invoicing tests (audit finding p1-sales-F1).
 // 20261214 CL/MMR SST-1100 A fifth argument runs the page as on a LATIN9 installation, as run_diverse_page.php does, for CustomerNotesEscapeTest.
+// 20261222 CL/SS SST-1225 Also opens debitor/ and kreditor/mail_kontoudtog.php, for MailKontoudtogEmailTest.
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_debitor_order_page.php <query string> <session_id> [body] [page] [charset]\n");
@@ -53,7 +55,7 @@ $chartestBody = $argv[3] ?? '';
 $chartestPage = $argv[4] ?? 'debitor/ordre.php';
 $chartestEncode = $argv[5] ?? '';
 if (!in_array($chartestPage, ['debitor/ordre.php', 'finans/ordre.php', 'debitor/ret_genfakt.php', 'debitor/genfakturer.php',
-    'debitor/levering.php', 'debitor/bogfor.php', 'debitor/massefakt.php'], true)) {
+    'debitor/levering.php', 'debitor/bogfor.php', 'debitor/massefakt.php', 'debitor/mail_kontoudtog.php', 'kreditor/mail_kontoudtog.php'], true)) {
     fwrite(STDERR, "unknown page $chartestPage\n");
     exit(2);
 }
