@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- mysale/mysale.php -----ver 5.1.1 ----2026-11-13--------------
+// --- mysale/mysale.php -----ver 5.1.1 ----2026-12-24--------------
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -45,22 +45,51 @@
 //                The password is skipped only for a session signed in as that customer of that regnskab (mySaleSignedInAs()), not for the same customer id at another shop.
 //                A temporary code signs in the customer number and regnskab of the recovery row it matches, not the regnskab of the file's last row or another customer with the same e-mail.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261214 CL/MMR MB-210: Glemt kode escapes the posted e-mail and account number in the customer lookup.
+//                 The regnskab check and the online clean-up escape the regnskab name from the link.
+//                 The sign-in link's hex loop has its own counter, so the clean-up after a mail removes the regnskab's online row instead of reading past the list.
+//                 PHPMailer is loaded by __DIR__ and only when not loaded yet; the includes in the touched blocks use __DIR__.
+// 20261215 CL/MMR MB-210 review: Glemt kode looks up only a numeric customer number, the only kind the sign-in accepts (is_numeric() on the link's number), so no code is mailed for a link that cannot sign in.
+// 20261216 CL/MMR MB-210 review 2: Glemt kode's popups (mail sent, send failed, no match) print the typed e-mail and number through jsString(), so an apostrophe no longer breaks the popup's script.
+// 20261217 CL/SS SST-816 A customer's logout returns to the link they came in on, which asks for the password again; staff still go to customer-number entry.
+//                The «Log af» form carries the link's id.
+// 20261217 CL/SS SST-816 With loggedout=1 (after a logout) a customer without a password sees «Du er logget ud.» instead of being signed straight back in.
+// 20261218 CL/SS SST-815 A customer who signs in with their password is remembered on that browser for 30 days (mysale/mySaleRemember.php).
+//                Coming back after the session ended (idle, or a phone that closed the browser) no longer asks for the password; «Log af» forgets it.
+//                The page's output is buffered, so the cookie can be sent after the page has started printing.
+//                Claude review: «Log af» from a page whose session has ended forgets the remembered sign-in too, before it answers 403.
+// 20261221 CL/SS Review: a password sign-in forgets the browser's earlier remembered sign-in in the regnskab it was for, also another one.
+// 20261224 CL/MMR MB-210 Merge of master: the escaped Glemt kode lookup (MB-210) and master's SST-816 logout and SST-815 remembered sign-in are both kept.
+
+/**
+ * Injected by ../includes/connect.php, included below:
+ * @var string $sqhost
+ * @var string $squser
+ * @var string $sqpass
+ */
 @session_start();
 $s_id=session_id();
 header('Cache-Control: no-store, private');
+ob_start();
 require_once(__DIR__ . '/shopLookup.php');
+require_once(__DIR__ . '/mySaleRemember.php');
 
 if (($_POST['action'] ?? '') === 'logout_customer') {
 	$logoutToken = $_POST['logoutToken'] ?? null;
 	if (!mySaleCustomerLogout($_SESSION, $logoutToken)) {
+		// The session (and its token) may have ended while the page was open, the case the remembered sign-in is for:
+		// «Log af» still forgets it. A cross-site POST doesn't carry the SameSite=Lax cookie, so it can forget nothing.
+		include(__DIR__ . '/../includes/connect.php');
+		mySaleRememberLogout($_COOKIE[mySaleRememberCookieName()] ?? null, $sqhost, $squser, $sqpass);
 		http_response_code(403);
 		echo 'Sessionen er ændret. Genindlæs siden og prøv igen.';
 		exit;
 	}
 	include(__DIR__ . '/../includes/connect.php');
 	mySaleRemoveCustomerSession($s_id);
+	mySaleRememberLogout($_COOKIE[mySaleRememberCookieName()] ?? null, $sqhost, $squser, $sqpass);
 	setcookie('mylabel', '', time() - 3600, '/');
-	header('Location: mysale.php', true, 303);
+	header('Location: ' . mySaleLogoutTarget((bool)mySaleStaffLogin($s_id), $_POST['id'] ?? null), true, 303);
 	exit;
 }
 
@@ -100,7 +129,7 @@ if (!empty($_GET['id'])) {
 	if (empty($_SESSION['mySaleLogoutToken'])) {
 		$_SESSION['mySaleLogoutToken'] = bin2hex(random_bytes(32));
 	}
-	mySaleCustomerLogoutButton($_SESSION['mySaleLogoutToken']);
+	mySaleCustomerLogoutButton($_SESSION['mySaleLogoutToken'], $_GET['id']);
 }
 
 $menu = 'mySale';
@@ -204,12 +233,12 @@ if (isset($_POST['condition'])) $condition=$_POST['condition'];
 $accountId = (int)$accountId;
 $totalPrice=$qty=$yourTotalPrice=0;
 #cho __line__." connect<br>";	
-include ('../includes/connect.php');
-include ('../includes/std_func.php');
+include(__DIR__ . '/../includes/connect.php');
+include(__DIR__ . '/../includes/std_func.php');
 // revomoves leftover.
 $logtime = date('U');
 $tmp = $logtime - 10;
-$qtxt = "select id from regnskab where db = '$db'"; #20230918
+$qtxt = "select id from regnskab where db = '". db_escape_string($db) ."'"; #20230918
 if (!$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
 	print "<center><br><br><br><br><b>Konto ikke fundet<br><br>Kontakt butikken.</b>";
 	exit;
@@ -287,11 +316,23 @@ if ($account && !$resetPW) {
 			if ($acPw) {
 				if ($pw && saldikrypt($accountId,$pw) == $acPw) {
 					mySaleSignIn($_SESSION, $s_id, $accountId, $db);
+					mySaleRememberForgetAt($_COOKIE[mySaleRememberCookieName()] ?? null, $sqhost, $squser, $sqpass);
+					$remember = mySaleRememberIssue($accountId, $db, $acPw, time());
+					if ($remember !== null) {
+						mySaleRememberSendCookie($remember, time() + mySaleRememberLifetime());
+					}
 					print "<meta http-equiv=\"refresh\" content=\"0;URL='mysale.php?id=$id'\">";
+				} elseif (!$pw && mySaleRememberValid($_COOKIE[mySaleRememberCookieName()] ?? null, $accountId, $db, $acPw, time())) {
+					$askPW = 0;
+					mySaleSignIn($_SESSION, $s_id, $accountId, $db);
 				} else {
 					$askPW = 1;
 					$_SESSION['mySaleDb'] = $_SESSION['mySaleAcId'] = $_SESSION['mySalePw'] = NULL;
 				}
+			} elseif (($_GET['loggedout'] ?? '') === '1') {
+				$askPW = 0;
+				mySaleLoggedOutNotice($id);
+				$editProfile = $showMySale = NULL;
 			} else {
 				$askPW = 0;
 				mySaleSignIn($_SESSION, $s_id, $accountId, $db);
@@ -326,9 +367,11 @@ if ($account && !$resetPW) {
 					$qtxt.= "('$s_id','". db_escape_string($email) ."','". db_escape_string($databases[$x]) ."','". db_escape_string($squser) ."',";
 					$qtxt.= "'0',0,'". date('U') ."',FALSE,'1')";
 					db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-					include ('../includes/online.php');
-					$qtxt = "select id,kontonr,firmanavn from adresser where lower(email) = '$email' and kontonr = '". $_POST['pw'] ."'";
-					if ($r2=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
+					include(__DIR__ . '/../includes/online.php');
+					$qtxt = "select id,kontonr,firmanavn from adresser where lower(email) = '". db_escape_string($email) ."' and kontonr = '". db_escape_string($pw) ."'";
+					// Only a number the sign-in accepts (is_numeric() on the link's number above): a code for any other could not sign in.
+					$r2 = is_numeric($pw) ? db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__)) : false;
+					if ($r2) {
 						$found=1;
 						$data = '1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZabcefghijklmnopqrstuvwxyz';
 						$tmppw = substr(str_shuffle($data), 0, 8);
@@ -337,9 +380,9 @@ if ($account && !$resetPW) {
 						fclose($fp);
 						$hexcode = '';
 						$txt = $email.'|'.$tmppw;
-						for ($x=0;$x<strlen($txt);$x++) $hexcode.= dechex(ord(substr($txt,$x,1)));
-						ini_set("include_path", ".:../phpmailer");
-						require("class.phpmailer.php");
+						for ($i=0;$i<strlen($txt);$i++) $hexcode.= dechex(ord(substr($txt,$i,1))); // $x is the regnskab's index, used below
+						ini_set("include_path", ".:../phpmailer"); // where class.phpmailer.php finds its own files
+						if (!class_exists('PHPMailer')) require(__DIR__ . '/../phpmailer/class.phpmailer.php'); // a test may have a stand-in loaded
 						$subj = 'Glemt adgangskode til Mit Salg';
 						$message = "Kære $r2[firmanavn],\n\n";
 						$message.= "Nogen, måske dig?, har bestilt et midlertidigt login for konto $r2[kontonr] til 'Mit Salg'\n";
@@ -358,16 +401,17 @@ if ($account && !$resetPW) {
 						$mail->CharSet = 'UTF-8';
 						$mail->Subject  =  "Login til 'Mit Salg'";
 						$mail->Body     =  $message;
-						if ($mail->Send()) alert("Mail sent to $email, kundenr. $r2[kontonr]");
-						else alert("Fejl i afsendelse til $email, kundenr. $r2[kontonr]");
+						// jsString() (includes/stdFunc/jsString.php, loaded by std_func.php): the typed e-mail may hold an apostrophe
+						$popup = $mail->Send() ? array("Mail sent to ", $email, ", kundenr. ", $r2['kontonr']) : array("Fejl i afsendelse til ", $email, ", kundenr. ", $r2['kontonr']);
+						print "<script type='text/javascript'>alert(" . jsString($popup) . ");</script>";
 					}
 #cho __line__." connect<br>";	
-					include ('../includes/connect.php');
-					$qtxt = "delete from online where session_id = '$s_id' and brugernavn = '". db_escape_string($email) ."' and db = '$databases[$x]'";
+					include(__DIR__ . '/../includes/connect.php');
+					$qtxt = "delete from online where session_id = '$s_id' and brugernavn = '". db_escape_string($email) ."' and db = '". db_escape_string($databases[$x]) ."'";
 					db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 					$x++;
 				}
-				if ($found == 0) alert("$email matcher ikke konto $_POST[pw]");
+				if ($found == 0) print "<script type='text/javascript'>alert(" . jsString(array($email, " matcher ikke konto ", $pw)) . ");</script>";
 				print "<meta http-equiv=\"refresh\" content=\"0;URL='mysale.php?id=$id&email=$email'\">";
 				exit;
 			} else {
