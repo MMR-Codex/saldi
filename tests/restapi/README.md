@@ -57,7 +57,8 @@ docker-compose stack.
   and a sent account outside the group's fiscal year is refused with 400
   (an interleaved save is driven by `support/run_product_group_save.php`), and GET
   shows the accounts of the group's own fiscal year, a stored number that year
-  lacks as an account with only `kontonr`; `vat-codes/`
+  lacks as an account with only `kontonr`; a save checks sent accounts in the
+  fiscal year of the locked row and POST/PUT answer as a fresh GET; `vat-codes/`
   lists that year's VAT codes (`grupper` art SM/KM/EM/YM, rate from box2);
   `inventory/warehouses/` lists warehouses across fiscal years, once per number, with
   their names, numbers and per-warehouse stock of a product.

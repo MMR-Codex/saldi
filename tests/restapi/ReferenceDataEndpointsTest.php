@@ -22,6 +22,9 @@
 //                 A sent account outside the group's fiscal year is refused with 400 on PUT and POST, and nothing is written.
 //                 A PUT leaves SQL NULL and another connection's change in columns it did not send; descriptions with an apostrophe are saved.
 //                 A fiscalYear that is not a whole number within the integer column is refused with 400.
+// 20261224 CL/MMR SST-1229 products/groups: GET shows the accounts of the group's own fiscal year, and a stored number that year lacks.
+//                 A save checks sent accounts in the fiscal year of the row as it is when locked, also while another transaction holds it.
+//                 POST and PUT answer with the stored row, as a fresh GET does.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -464,6 +467,35 @@ final class ReferenceDataEndpointsTest extends TestCase
         }
     }
 
+    /**
+     * Run support/run_product_group_save.php: load the group, let another connection commit $columns, then call the
+     * setters of $setters and save.
+     *
+     * @return array{saved: bool|string, group: array|null}
+     */
+    private function saveAfterAnotherConnectionsWrite(int $id, array $columns, array $setters): array
+    {
+        $runner = __DIR__ . '/support/run_product_group_save.php';
+        // PHP errors are displayed on stdout, so a warning or notice fails the comparison below. Deprecations are the
+        // legacy floor (AccountModel's parameter order) and stay out; stderr (error_log lines) is only shown on failure.
+        $process = proc_open(
+            [PHP_BINARY, '-d', 'display_errors=stdout', '-d', 'log_errors=0', '-d', 'error_reporting=' . (E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED),
+                $runner, RestApiEnv::testDb(), (string)$id, json_encode((object)$columns), json_encode((object)$setters)],
+            [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes
+        );
+        $this->assertIsResource($process);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exit = proc_close($process);
+        $this->assertSame(0, $exit, $stdout . $stderr);
+        $result = json_decode(trim($stdout), true);
+        $this->assertIsArray($result, 'the runner prints only its JSON line, no PHP warning: ' . $stdout . '; stderr: ' . $stderr);
+        return $result;
+    }
+
     public function test_product_group_save_keeps_an_account_another_connection_changed_after_the_load(): void
     {
         $tenant = RestApiEnv::connect(RestApiEnv::testDb());
@@ -472,31 +504,109 @@ final class ReferenceDataEndpointsTest extends TestCase
         $this->assertCount(2, $known, 'template tenant has two accounts in the current fiscal year');
         $id = (int)RestApiEnv::rows($tenant, "INSERT INTO grupper (art, kodenr, beskrivelse, fiscal_year, box14) VALUES ('VG', '9708', 'Interleaved save', $1, $2) RETURNING id", [$year, (string)$known[0]])[0]['id'];
         try {
-            $runner = __DIR__ . '/support/run_product_group_save.php';
-            // PHP errors are displayed on stdout, so a warning or notice fails the comparison below. Deprecations are the
-            // legacy floor (AccountModel's parameter order) and stay out; stderr (error_log lines) is only shown on failure.
-            $process = proc_open(
-                [PHP_BINARY, '-d', 'display_errors=stdout', '-d', 'log_errors=0', '-d', 'error_reporting=' . (E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED),
-                    $runner, RestApiEnv::testDb(), (string)$id, (string)$known[1], 'Interleaved save renamed'],
-                [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
-                $pipes
-            );
-            $this->assertIsResource($process);
-            $stdout = stream_get_contents($pipes[1]);
-            $stderr = stream_get_contents($pipes[2]);
-            fclose($pipes[1]);
-            fclose($pipes[2]);
-            $exit = proc_close($process);
-            $this->assertSame(0, $exit, $stdout . $stderr);
-            $this->assertSame('{"saved":true}', trim($stdout), 'the runner prints only its JSON line, no PHP warning; stderr: ' . $stderr);
+            $result = $this->saveAfterAnotherConnectionsWrite($id, ['box14' => (string)$known[1]], ['description' => 'Interleaved save renamed']);
+            $this->assertTrue($result['saved']);
 
             $row = RestApiEnv::rows($tenant, 'SELECT beskrivelse, box14 FROM grupper WHERE id = $1', [$id])[0];
             $this->assertSame('Interleaved save renamed', $row['beskrivelse']);
             $this->assertSame((string)$known[1], $row['box14'], 'the save writes only the description, not the box14 it loaded');
+
+            $this->assertSame($known[1], $result['group']['accounts']['sellOutsideEuAccount']['kontonr'], 'the saved model shows the stored box14, not the one it loaded');
+            $get = $this->get("products/groups/?id=$id");
+            $this->assertSame(200, $get['status'], $get['body']);
+            $this->assertSame($get['json']['data'], $result['group'], 'the saved model answers as a fresh GET');
         } finally {
             RestApiEnv::rows($tenant, 'DELETE FROM grupper WHERE id = $1', [$id]);
             pg_close($tenant);
         }
+    }
+
+    public function test_product_group_save_checks_accounts_in_a_fiscal_year_another_connection_changed_after_the_load(): void
+    {
+        $tenant = RestApiEnv::connect(RestApiEnv::testDb());
+        $year = $this->currentFiscalYear($tenant);
+        $otherYear = $year + 100;
+        $known = array_map('intval', array_column(RestApiEnv::rows($tenant, "SELECT DISTINCT kontonr FROM kontoplan WHERE regnskabsaar = $1 AND kontotype IN ('D', 'S') ORDER BY kontonr LIMIT 2", [$year]), 'kontonr'));
+        $this->assertCount(2, $known, 'template tenant has two accounts in the current fiscal year');
+        $this->assertSame([], RestApiEnv::rows($tenant, 'SELECT id FROM kontoplan WHERE regnskabsaar = $1', [$otherYear]), 'the other fiscal year has no chart of accounts');
+        $id = (int)RestApiEnv::rows($tenant, "INSERT INTO grupper (art, kodenr, beskrivelse, fiscal_year, box14) VALUES ('VG', '9709', 'Year moved', $1, $2) RETURNING id", [$year, (string)$known[0]])[0]['id'];
+        $row = fn() => RestApiEnv::rows($tenant, 'SELECT beskrivelse, fiscal_year, box14 FROM grupper WHERE id = $1', [$id])[0];
+        try {
+            // Through the model: the other connection has committed the new year before the save.
+            $result = $this->saveAfterAnotherConnectionsWrite($id, ['fiscal_year' => (string)$otherYear], ['description' => 'not saved', 'sellOutsideEuAccount' => $known[1]]);
+            $this->assertIsString($result['saved'], 'an account the stored fiscal year does not hold is refused');
+            $this->assertStringContainsString('sellOutsideEuAccount', $result['saved']);
+            $this->assertSame(['beskrivelse' => 'Year moved', 'fiscal_year' => (string)$otherYear, 'box14' => (string)$known[0]], $row(), 'nothing is written');
+
+            // Through HTTP: the other connection holds the row while the PUT runs and commits the new year after it waits.
+            RestApiEnv::rows($tenant, 'UPDATE grupper SET fiscal_year = $1 WHERE id = $2', [$year, $id]);
+            $put = $this->putWhileAnotherTransactionHoldsTheGroup($tenant, $id, ['description' => 'not saved', 'sellOutsideEuAccount' => $known[1]], 'UPDATE grupper SET fiscal_year = $1 WHERE id = $2', [$otherYear, $id]);
+            $this->assertSame(400, $put['status'], $put['body']);
+            $this->assertStringContainsString('sellOutsideEuAccount', (string)$put['json']['message']);
+            $this->assertSame(['beskrivelse' => 'Year moved', 'fiscal_year' => (string)$otherYear, 'box14' => (string)$known[0]], $row(), 'nothing is written');
+
+            // The same wait with another account change: the PUT response is the stored row.
+            $put = $this->putWhileAnotherTransactionHoldsTheGroup($tenant, $id, ['description' => 'Waited rename'], 'UPDATE grupper SET fiscal_year = $1, box14 = $2 WHERE id = $3', [$year, (string)$known[1], $id]);
+            $this->assertSame(200, $put['status'], $put['body']);
+            $this->assertSame(['beskrivelse' => 'Waited rename', 'fiscal_year' => (string)$year, 'box14' => (string)$known[1]], $row());
+            $this->assertSame($year, $put['json']['data']['fiscalYear']);
+            $this->assertSame($known[1], $put['json']['data']['accounts']['sellOutsideEuAccount']['kontonr'], 'the PUT response shows the box14 the other transaction committed');
+            $this->assertSame($this->get("products/groups/?id=$id")['json']['data'], $put['json']['data'], 'the PUT response matches a fresh GET');
+        } finally {
+            RestApiEnv::rows($tenant, 'DELETE FROM grupper WHERE id = $1', [$id]);
+            pg_close($tenant);
+        }
+    }
+
+    /**
+     * PUT a product group while another transaction has updated its row: the PUT is started, the test waits until the
+     * API's statement waits for the row lock, then the other transaction commits and the PUT finishes.
+     *
+     * @return array{status: int, json: array|null, body: string}
+     */
+    private function putWhileAnotherTransactionHoldsTheGroup($tenant, int $id, array $body, string $sql, array $params): array
+    {
+        $blocker = RestApiEnv::connect(RestApiEnv::testDb());
+        pg_query($blocker, 'BEGIN');
+        pg_query_params($blocker, $sql, $params);
+        $blockerPid = (int)pg_fetch_result(pg_query($blocker, 'SELECT pg_backend_pid()'), 0, 0);
+
+        $ch = curl_init(RestApiEnv::baseUrl() . self::V1 . "products/groups/?id=$id");
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CUSTOMREQUEST => 'PUT',
+            CURLOPT_TIMEOUT => 30,
+            CURLOPT_POSTFIELDS => json_encode($body),
+            CURLOPT_HTTPHEADER => array_merge(['Accept: application/json', 'Content-Type: application/json'], RestApiEnv::authHeaders()),
+        ]);
+        $multi = curl_multi_init();
+        curl_multi_add_handle($multi, $ch);
+        $waited = false;
+        $deadline = microtime(true) + 15;
+        do {
+            curl_multi_exec($multi, $running);
+            $waiting = RestApiEnv::rows($tenant, "SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))", [$blockerPid]);
+            if ((int)$waiting[0]['n'] > 0) {
+                $waited = true;
+                break;
+            }
+            curl_multi_select($multi, 0.05);
+        } while ($running && microtime(true) < $deadline);
+        pg_query($blocker, 'COMMIT');
+        pg_close($blocker);
+        do {
+            curl_multi_exec($multi, $running);
+            if ($running) {
+                curl_multi_select($multi, 0.1);
+            }
+        } while ($running);
+        $raw = (string)curl_multi_getcontent($ch);
+        $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_multi_remove_handle($multi, $ch);
+        curl_multi_close($multi);
+        $this->assertTrue($waited, 'the PUT waited for the other transaction: ' . $raw);
+        $json = json_decode($raw, true);
+        return ['status' => $status, 'json' => is_array($json) ? $json : null, 'body' => $raw];
     }
 
     public function test_product_group_accounts_are_checked_in_the_groups_own_fiscal_year(): void
@@ -540,10 +650,14 @@ final class ReferenceDataEndpointsTest extends TestCase
         [$known] = array_map('intval', array_column(RestApiEnv::rows($tenant, "SELECT DISTINCT kontonr FROM kontoplan WHERE regnskabsaar = $1 AND kontotype IN ('D', 'S') ORDER BY kontonr LIMIT 1", [$year]), 'kontonr'));
         [$unknown] = $this->unknownAccountNumbers($tenant, 1);
 
-        $post = RestApiEnv::http('POST', self::V1 . 'products/groups/', ['codeNo' => 9707, 'description' => 'REST unknown account GET test', 'sellAccount' => $known], RestApiEnv::authHeaders());
+        // A POST stores the current fiscal year whatever fiscalYear says, and answers with what it stored.
+        $post = RestApiEnv::http('POST', self::V1 . 'products/groups/', ['codeNo' => 9707, 'description' => 'REST unknown account GET test', 'fiscalYear' => $year + 100, 'sellAccount' => $known], RestApiEnv::authHeaders());
         $this->assertSame(201, $post['status'], $post['body']);
         $id = (int)$post['json']['data']['id'];
         try {
+            $this->assertSame((string)$year, RestApiEnv::rows($tenant, 'SELECT fiscal_year FROM grupper WHERE id = $1', [$id])[0]['fiscal_year']);
+            $this->assertSame($year, $post['json']['data']['fiscalYear'], 'the POST response shows the stored fiscal year');
+            $this->assertSame($this->get("products/groups/?id=$id")['json']['data'], $post['json']['data'], 'the POST response matches a fresh GET');
             RestApiEnv::rows($tenant, 'UPDATE grupper SET box14 = $1 WHERE id = $2', [(string)$unknown, $id]);
 
             $get = $this->get("products/groups/?id=$id");
