@@ -27,11 +27,13 @@
 //   warnings - every PHP warning and notice the request raised, as
 //              "path:line: message" (path from the repository root), without
 //              deprecations and @-suppressed calls.
+//   deprecations - the deprecations the request raised, in the same form.
 //   posted   - the names in $_POST, which PHP kept of the body.
 //
 // History:
 // 20261105 CL/LH Created for AccountCardStaleSaveTest, after run_account_delete_page.php and run_kreditor_order_page.php.
 //                Reports the fields PHP kept of the post, for the forms longer than max_input_vars.
+// 20261224 CL/MMR SST-1235 The deprecations are reported on their own, for CreditorCardApostropheTest (a null passed to db_escape_string()).
 
 $chartestPages = ['debitor/debitorkort.php', 'sager/kunder.php', 'kreditor/kreditorkort.php', 'includes/kreditorkort.php'];
 if ($argc < 5 || !in_array($argv[1], $chartestPages, true)) {
@@ -46,11 +48,16 @@ $chartestSessionId = $argv[4];
 error_reporting(E_ALL);
 $chartestRoot = dirname(__DIR__, 3) . '/';
 $chartestWarnings = [];
-set_error_handler(static function (int $errno, string $errstr, string $errfile, int $errline) use (&$chartestWarnings, $chartestRoot): bool {
+$chartestDeprecations = [];
+set_error_handler(static function (int $errno, string $errstr, string $errfile, int $errline) use (&$chartestWarnings, &$chartestDeprecations, $chartestRoot): bool {
     // @-suppressed calls (the pages' @session_start()) arrive with error_reporting() masked.
-    if ((error_reporting() & $errno) && !($errno & (E_DEPRECATED | E_USER_DEPRECATED))) {
+    if (error_reporting() & $errno) {
         $file = str_starts_with($errfile, $chartestRoot) ? substr($errfile, strlen($chartestRoot)) : $errfile;
-        $chartestWarnings[] = "$file:$errline: $errstr";
+        if ($errno & (E_DEPRECATED | E_USER_DEPRECATED)) {
+            $chartestDeprecations[] = "$file:$errline: $errstr";
+        } else {
+            $chartestWarnings[] = "$file:$errline: $errstr";
+        }
     }
     return true; // reported in the JSON line, not in the page's HTML
 });
@@ -79,7 +86,7 @@ chdir($chartestRoot . dirname($chartestPage)); // the pages use ../includes/... 
 ob_start();
 $chartestLevel = ob_get_level();
 $chartestPosted = array_keys($_POST); // before the page sets or unsets anything in it
-$chartestReport = static function () use ($chartestLevel, &$chartestWarnings, $chartestPosted): void {
+$chartestReport = static function () use ($chartestLevel, &$chartestWarnings, &$chartestDeprecations, $chartestPosted): void {
     while (ob_get_level() > $chartestLevel) {
         ob_end_flush();
     }
@@ -93,7 +100,7 @@ $chartestReport = static function () use ($chartestLevel, &$chartestWarnings, $c
     foreach ($matches as $match) {
         $alerts[] = isset($match[2]) ? stripslashes($match[2]) : json_decode($match[1]);
     }
-    fwrite(STDOUT, "\n" . json_encode(['html' => $html, 'alerts' => $alerts, 'warnings' => $chartestWarnings, 'posted' => $chartestPosted], JSON_INVALID_UTF8_SUBSTITUTE) . "\n");
+    fwrite(STDOUT, "\n" . json_encode(['html' => $html, 'alerts' => $alerts, 'warnings' => $chartestWarnings, 'deprecations' => $chartestDeprecations, 'posted' => $chartestPosted], JSON_INVALID_UTF8_SUBSTITUTE) . "\n");
 };
 // Registered from a shutdown function, so it runs after the ones the page registers (includes/errorReport.php).
 register_shutdown_function(static function () use ($chartestReport): void {
