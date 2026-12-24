@@ -621,8 +621,8 @@ if ($id) {
 		foreach ($contacts as $contact) {
 			$byId[(int)$contact['id']] = $contact;
 		}
-		$postedIds = ifset($_POST, 'ans_id', array());
-		$postedPos = ifset($_POST, 'posnr', array());
+		$postedIds = if_array($_POST, 'ans_id');
+		$postedPos = if_array($_POST, 'posnr');
 		$ordered = array();
 		foreach (is_array($postedIds) ? $postedIds : array() as $key => $ansId) {
 			$ansId = is_scalar($ansId) ? (int)$ansId : 0;
