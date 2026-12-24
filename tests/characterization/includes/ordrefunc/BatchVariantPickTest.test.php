@@ -12,6 +12,7 @@
 // 20261219 CL/MMR SST-1174 Created.
 // 20261219 CL/MMR SST-1174 Codex round 1: Gem with one unit of each variant, and with a later batch of the line's variant, then delivery.
 // 20261219 CL/MMR SST-1174 Codex round 2: stock another order reserved, an incoming purchase choice and the saved warehouse are kept.
+// 20261224 CL/MMR SST-1174 Codex round 3: a part delivery with a stale choice and an incoming purchase, next to the same with a valid choice.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -274,6 +275,52 @@ final class BatchVariantPickTest extends CharacterizationTestCase
             'the purchase keeps its link to the sale'
         );
         $this->assertEqualsWithDelta($qty, (float)self::one('SELECT sum(antal) AS n FROM batch_salg WHERE linje_id = $1', [$line])['n'], 0.001);
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: float, 2: float, 3: float}>
+     * the variant picked by hand, its quantity, the incoming quantity, the first (part) delivery; the order is for 3
+     */
+    public static function partDeliveryWithIncoming(): array
+    {
+        return [
+            'stale 1 B + 2 incoming, deliver 1' => ['B', 1.0, 2.0, 1.0],
+            'valid 1 A + 2 incoming, deliver 1' => ['A', 1.0, 2.0, 1.0],
+            'stale 2 B + 1 incoming, deliver 2' => ['B', 2.0, 1.0, 2.0],
+            'valid 2 A + 1 incoming, deliver 2' => ['A', 2.0, 1.0, 2.0],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('partDeliveryWithIncoming')]
+    public function test_a_part_delivery_takes_the_picked_stock_and_leaves_the_incoming_purchase_waiting(string $picked, float $pickQty, float $incomingQty, float $first): void
+    {
+        $item = $this->stockItem(true);
+        $b = self::twoBatches($item);
+        $purchase = self::$fx->creditorOrder(self::$fx->creditor(), [['item' => $item, 'antal' => 5, 'pris' => 100.00]]);
+        $purchaseLine = self::lineId($purchase['id']);
+        [$order, $line] = $this->order($item, 3, $b['A']['variant']);
+        $this->saveWindow($line, $item['id'], 3, [$b[$picked]['batch'] => $pickQty], [$b[$picked]['batch'] => $picked === 'A' ? 5 : 4], [$purchaseLine => $incomingQty]);
+
+        $this->deliver($order, $first);
+
+        $this->assertEqualsWithDelta(5.0 - $first, self::rest($b['A']['batch']), 0.001, "the part delivery comes from A's batch");
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001, "B's batch");
+        $this->assertSame([$b['A']['batch']], self::soldFrom($line), 'no unit without a batch yet');
+        $this->assertEqualsWithDelta($first, (float)self::one('SELECT sum(antal) AS n FROM batch_salg WHERE linje_id = $1', [$line])['n'], 0.001);
+        $this->assertSame(
+            -$line,
+            (int)self::one('SELECT batch_salg_id FROM reservation WHERE linje_id = $1', [$purchaseLine])['batch_salg_id'],
+            'the incoming purchase still waits for the line'
+        );
+        $this->assertSame('0', self::one('SELECT count(*) AS n FROM reservation WHERE linje_id = $1 AND batch_kob_id = $2', [$line, $b['B']['batch']])['n'], "no reservation on B's batch is left");
+
+        $this->deliver($order, 3 - $first);
+
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001, "B's batch after the last delivery");
+        $this->assertEqualsWithDelta(3.0, (float)self::one('SELECT sum(antal) AS n FROM batch_salg WHERE linje_id = $1', [$line])['n'], 0.001, 'all 3 delivered');
+        // The rest has no choice left, so batch() takes it from A's stock, the same with a stale and a valid choice
+        $this->assertEqualsWithDelta(2.0, self::rest($b['A']['batch']), 0.001, "A's batch after the last delivery");
+        $this->assertSame([$b['A']['batch'], $b['A']['batch']], self::soldFrom($line), 'both deliveries from A');
     }
 
     public function test_a_stale_choice_saved_for_a_warehouse_is_only_replaced_from_that_warehouse(): void
