@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -320,6 +320,7 @@
 //                 The credited order's tilbudnr is kept whole («81-04» on an upgraded regnskab, where the column is text) (Codex round 2).
 // 20261223 CL/MMR SST-1063 Review: the alert for a line that could not be added converts its text from ISO-8859-15 only when it is not valid UTF-8.
 //                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
+// 20261224 CL/MMR SST-1132 Review: on Kredit through the case exception the posted credited order (kred_ord_id) must belong to the admitted case (sag_workflow_order_ok()), or the request is refused before it writes anything.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -1611,6 +1612,12 @@ if ($b_submit) {
 	if (strstr($b_submit, "Del ordre")) $b_submit = "del_ordre";
 	$ordrenr = $_POST['ordrenr'];
 	$kred_ord_id = $_POST['kred_ord_id'];
+	# SST-1132 on Kredit the posted credited order wins over the page's own id, and through the case exception (SST-967)
+	# its numbers are copied onto a credit note the case can open, so it must belong to the admitted case like every
+	# other posted id. Checked before the request writes anything; other buttons do not use the posted value.
+	if ($sag_workflow_case_id && strstr((string) $b_submit, 'Kred') && $kred_ord_id && !sag_workflow_order_ok($kred_ord_id)) {
+		sag_workflow_refuse();
+	}
 	$art = $_POST['art'];
 	$kontonr = db_escape_string(if_isset($_POST, 0, 'kontonr')); //don't cast to int, until tables are all updated such that no values like; 002343, 0048322, etc. which are currently valid, but would be changed if cast to int. # SD-639: was raw request input reaching the SQL below unescaped
 	$rb = if_isset($_POST, 0, 'konto_id');
