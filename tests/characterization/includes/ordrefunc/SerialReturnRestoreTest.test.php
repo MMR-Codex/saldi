@@ -598,11 +598,10 @@ final class SerialReturnRestoreTest extends CharacterizationTestCase
         $debtor = self::$fx->debtor();
         $item = $this->serialItem(true);
         $saleLine = $this->soldSerials($debtor, $item, $serials);
-        $return = $this->returnOrder($debtor, $item, [$saleLine], $art, count($serials));
-        $this->markForReturn($item, $serials, $saleLine);
-
         $sale = (int)self::one('SELECT ordre_id FROM ordrelinjer WHERE id = $1', [$saleLine])['ordre_id'];
         self::assertSame('Solgt ' . implode(', ', $serials), $this->lineText($sale, 'Solgt $serienr'));
+        $return = $this->returnOrder($debtor, $item, [$saleLine], $art, count($serials));
+        $this->markForReturn($item, $serials, $saleLine);
 
         self::assertSame('OK', $this->deliver($return, 'page')['returned']);
 
