@@ -10,7 +10,7 @@
 // the query string, and $_POST from the post string when there is one (the
 // page's own Periode form is a POST), and includes the page with the
 // fabricated session CharacterizationEnv seeded in the `online` table. The
-// page's HTML goes to stdout.
+// page's HTML goes to stdout, PHP's warnings and errors to stderr.
 //
 // argv: 1 = session id (must match the seeded online row)
 //       2 = query string, e.g. "inframe=1"
@@ -26,7 +26,9 @@ if ($argc < 3) {
 $sessionId = $argv[1];
 $post = $argv[3] ?? null;
 
-error_reporting(E_ERROR | E_PARSE); // the legacy page is warning-noisy; keep child output usable (fatals still show)
+// Every diagnostic goes to stderr, so the page's HTML on stdout stays parseable and new warnings stay visible.
+error_reporting(E_ALL);
+ini_set('display_errors', 'stderr');
 
 $_SERVER['REQUEST_METHOD'] = $post === null ? 'GET' : 'POST';
 $_SERVER['REQUEST_URI'] = '/saldi/finans/provisionsrapport.php' . ($argv[2] === '' ? '' : '?' . $argv[2]);

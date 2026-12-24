@@ -9,10 +9,14 @@
 // report is drawn again. When the cut-off day (Indstillinger -> Provision, grupper DIV/1 box3) was never set,
 // the page then stopped in predato() on «'' * 1» (Unsupported operand types); an empty cut-off day now counts as
 // day 1, the previous calendar month.
+// Two older faults on the same page, reachable once it opens: the cost source «Kostpris fra varekort» (DIV/1 box2 'kort')
+// was never used, because varelinjer() read an unset global and always took the batch cost; and an employee name with an
+// apostrophe broke the query that matches it with ordrer.ref (person source 'ref' and the default).
 //
 // Each test sets the commission settings and the user it opens the page as (the session user `chartest` in the
 // tenant's brugere). The employees, the debtor group's commission rates and the invoices are made up in
 // setUpBeforeClass(); the invoices are dated in the previous calendar month, the default period for cut-off day 1.
+// The runner sends PHP's diagnostics to stderr; a test fails on any diagnostic from provisionsrapport.php.
 //
 // Requires the docker-compose stack - skips cleanly otherwise.
 //
@@ -49,7 +53,7 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
         $invoiceDay = $first->modify('+9 days')->format('Y-m-d');
 
         $group = self::one("SELECT id, kodenr FROM grupper WHERE art = 'DG' ORDER BY kodenr LIMIT 1");
-        $rates = ['chartest Sælger A' => 10, 'chartest Sælger B' => 5, 'chartest Uden provision' => 0];
+        $rates = ['chartest Sælger A' => 10, 'chartest Sælger B' => 5, 'chartest Uden provision' => 0, "chartest O'Brien" => 10];
         foreach ($rates as $name => $rate) {
             $row = self::one("INSERT INTO ansatte (konto_id, navn, lukket) VALUES (0, $1, '') RETURNING id", [$name]);
             self::$employees[$name] = (int)$row['id'];
@@ -63,10 +67,31 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
 
         // Sælger A's customer: invoice 7101, 2 x 100,00 at cost 60,00 (DB 80,00), paid in the period.
         // Sælger B's customer: invoice 7102, 1 x 300,00 at cost 100,00 (DB 200,00), not paid.
+        // O'Brien's order by reference (no kontoansvarlig): invoice 7103, 1 x 50,00 at cost 30,00 (DB 20,00), paid.
         $item1 = self::$fx->item(['salgspris' => 100.00, 'kostpris' => 60.00, 'stocked' => false]);
         $item2 = self::$fx->item(['salgspris' => 300.00, 'kostpris' => 100.00, 'stocked' => false]);
-        self::invoice('chartest Sælger A', $item1, 2, '7101', $invoiceDay, '1');
-        self::invoice('chartest Sælger B', $item2, 1, '7102', $invoiceDay, '0');
+        $item3 = self::$fx->item(['salgspris' => 50.00, 'kostpris' => 30.00, 'stocked' => false]);
+        self::invoice('chartest Sælger A', 'chartest', $item1, 2, '7101', $invoiceDay, '1');
+        self::invoice('chartest Sælger B', 'chartest', $item2, 1, '7102', $invoiceDay, '0');
+        self::invoice(null, "chartest O'Brien", $item3, 1, '7103', $invoiceDay, '1');
+
+        // A customer without kontoansvarlig, reference «chartest Lager», with a stocked item: invoice 7104, 2 x 100,00,
+        // card cost 60,00 a piece (120,00), batch cost 40,00 a piece (80,00), paid.
+        $stocked = self::$fx->item(['salgspris' => 100.00, 'kostpris' => 60.00, 'stocked' => true]);
+        $row = self::one("INSERT INTO ansatte (konto_id, navn, lukket) VALUES (0, 'chartest Lager', '') RETURNING id");
+        self::$employees['chartest Lager'] = (int)$row['id'];
+        self::rows('INSERT INTO provision (gruppe_id, ansat_id, provision) VALUES ($1, $2, 10)', [(int)$group['id'], (int)$row['id']]);
+        $order = self::invoice(null, 'chartest Lager', $stocked, 2, '7104', $invoiceDay, '1');
+        $line = self::one('SELECT id FROM ordrelinjer WHERE ordre_id = $1', [$order]);
+        $kob = self::one(
+            "INSERT INTO batch_kob (kobsdate, vare_id, pris, antal, rest, lager) VALUES ($1, $2, 40, 10, 8, 0) RETURNING id",
+            [$invoiceDay, $stocked['id']]
+        );
+        self::rows(
+            "INSERT INTO batch_salg (salgsdate, fakturadate, batch_kob_id, vare_id, linje_id, ordre_id, pris, antal, lager)
+             VALUES ($1, $1, $2, $3, $4, $5, 100, 2, 0)",
+            [$invoiceDay, (int)$kob['id'], $stocked['id'], (int)$line['id'], $order]
+        );
     }
 
     public static function tearDownAfterClass(): void
@@ -75,19 +100,27 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
         self::restoreTimezone();
     }
 
-    /** An invoiced order for a customer with $employee as kontoansvarlig, and its open item (udlignet '1' = paid). */
-    private static function invoice(string $employee, array $item, float $antal, string $faktnr, string $day, string $udlignet): void
+    /**
+     * An invoiced order with reference $ref for a customer with $employee as kontoansvarlig (null = none), and its open item
+     * (udlignet '1' = paid). Returns the order id.
+     */
+    private static function invoice(?string $employee, string $ref, array $item, float $antal, string $faktnr, string $day, string $udlignet): int
     {
         $debtor = self::$fx->debtor();
-        self::rows('UPDATE adresser SET kontoansvarlig = $1 WHERE id = $2', [self::$employees[$employee], $debtor['id']]);
+        // No kontoansvarlig is stored as 0: the default person source matches «kontoansvarlig = '0'» with the reference.
+        self::rows(
+            'UPDATE adresser SET kontoansvarlig = $1 WHERE id = $2',
+            [$employee === null ? 0 : self::$employees[$employee], $debtor['id']]
+        );
         $order = self::$fx->order($debtor, [['item' => $item, 'antal' => $antal]], ['status' => 3, 'ordredate' => $day]);
-        self::rows('UPDATE ordrer SET fakturanr = $1, fakturadate = $2 WHERE id = $3', [$faktnr, $day, $order['id']]);
+        self::rows('UPDATE ordrer SET fakturanr = $1, fakturadate = $2, ref = $3 WHERE id = $4', [$faktnr, $day, $ref, $order['id']]);
         self::rows(
             "INSERT INTO openpost (konto_id, konto_nr, faktnr, amount, beskrivelse, udlignet, transdate, udlign_date, forfaldsdate, valuta, valutakurs)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $7, 'DKK', 100)",
             [$debtor['id'], $debtor['kontonr'], $faktnr, $order['sum'] + $order['moms'], Fixtures::TAG . " faktura $faktnr", $udlignet, $day,
              $udlignet === '1' ? $day : null]
         );
+        return $order['id'];
     }
 
     /**
@@ -122,11 +155,28 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
         if ($post !== null) {
             $args[] = $post;
         }
-        $html = self::runChild('run_provisionsrapport_page.php', $args)['stdout'];
-        $this->assertStringNotContainsString('Undefined constant', $html);
-        $this->assertStringNotContainsString('Unsupported operand types', $html);
-        $this->assertStringContainsString('Provisionsrapport', $html, "the page was not drawn:\n$html");
+        $res = self::runChild('run_provisionsrapport_page.php', $args);
+        $html = $res['stdout'];
+        $this->assertStringNotContainsString('Noget gik galt', $html, "the page showed the error box:\n$html");
+        $this->assertStringContainsString('<select name=periode>', $html, "the page was not drawn:\n$html\n{$res['stderr']}");
+        $own = array_filter(explode("\n", $res['stderr']), static fn($l) => str_contains($l, 'provisionsrapport.php on line'));
+        $this->assertSame([], array_values($own), 'diagnostics from provisionsrapport.php');
         return $html;
+    }
+
+    /**
+     * The section of $employee: from their name to the next employee's name (or the end).
+     *
+     * @return array{paid:string, unpaid:string} the paid (or invoiced) part and the «not paid» part
+     */
+    private function section(string $html, string $employee): array
+    {
+        $start = strpos($html, "<b>$employee</b>");
+        $this->assertNotFalse($start, "no section for $employee");
+        $next = strpos($html, '<td colspan=\'3\'><b>', $start + 1);
+        $part = substr($html, $start, $next === false ? null : $next - $start);
+        $split = strpos($part, 'Fakturaer som ikke er betalt');
+        return ['paid' => $split === false ? $part : substr($part, 0, $split), 'unpaid' => $split === false ? '' : substr($part, $split)];
     }
 
     /** The table row of invoice $faktnr: Fakturadato, Forfalds-/Betalingsdato, Fakturanr, Kostpris, Salgspris, DB, Provision. */
@@ -151,6 +201,7 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
         $this->assertStringContainsString('<option>' . self::$periodStart . ' : ' . self::$periodEnd . '</option>', $html);
         // Kostpris 120,00, Salgspris 200,00, DB 80,00, Provision 10 % of DB = 8,00.
         $this->assertSame('120,00|200,00|80,00|8,00|', $this->invoiceRow($html, '7101'));
+        $this->assertStringContainsString('>7101<', $this->section($html, 'chartest Sælger A')['paid']);
         $this->assertStringNotContainsString('>7102<', $html);
     }
 
@@ -168,14 +219,49 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
         $this->assertStringContainsString('<b>chartest Sælger A</b>', $html);
         $this->assertStringContainsString('<b>chartest Sælger B</b>', $html);
         $this->assertStringNotContainsString('chartest Uden provision', $html);
+        $this->assertStringNotContainsString('>7103<', $html); // O'Brien's order has no kontoansvarlig
         $this->assertStringNotContainsString('chartest Fratrådt', $html);
         $this->assertStringContainsString('Betalte fakturaer i peroiden', $html);
         $this->assertStringContainsString('Fakturaer som ikke er betalt', $html);
         // Paid 7101 (Sælger A, 10 %): DB 80,00 -> 8,00. Unpaid 7102 (Sælger B, 5 %): DB 200,00 -> 10,00.
         $this->assertSame('120,00|200,00|80,00|8,00|', $this->invoiceRow($html, '7101'));
         $this->assertSame('100,00|300,00|200,00|10,00|', $this->invoiceRow($html, '7102'));
-        $this->assertLessThan(strpos($html, '<b>chartest Sælger B</b>'), strpos($html, '>7101<'));
-        $this->assertGreaterThan(strpos($html, '<b>chartest Sælger B</b>'), strpos($html, '>7102<'));
+        $a = $this->section($html, 'chartest Sælger A');
+        $b = $this->section($html, 'chartest Sælger B');
+        $this->assertStringContainsString('>7101<', $a['paid']);
+        $this->assertStringNotContainsString('>7101<', $a['unpaid'] . $b['paid'] . $b['unpaid']);
+        $this->assertStringContainsString('>7102<', $b['unpaid']);
+        $this->assertStringNotContainsString('>7102<', $b['paid'] . $a['paid'] . $a['unpaid']);
+        $this->assertStringContainsString('<option>' . self::$periodStart . ' : ' . self::$periodEnd . '</option>', $html);
+    }
+
+    /** «Kostpris fra varekort» takes the item card's cost; the batch cost source the cost of the batches sold. */
+    public function test_cost_source_card_or_batch(): void
+    {
+        self::user('chartest Lager', self::RIGHTS_OWN);
+
+        self::settings(['ref', 'kort', '1', 'fak']);
+        // Card cost 2 x 60,00 = 120,00, DB 80,00, 10 % = 8,00.
+        $this->assertSame('120,00|200,00|80,00|8,00|', $this->invoiceRow($this->page(), '7104'));
+
+        self::settings(['ref', 'batch', '1', 'fak']);
+        // Batch cost 2 x 40,00 = 80,00, DB 120,00, 10 % = 12,00.
+        $this->assertSame('80,00|200,00|120,00|12,00|', $this->invoiceRow($this->page(), '7104'));
+    }
+
+    /** An employee name with an apostrophe is matched with the order reference (person source 'ref' and the default). */
+    public function test_employee_name_with_an_apostrophe(): void
+    {
+        self::user("chartest O'Brien", self::RIGHTS_OWN);
+        foreach (['ref' => ['ref', 'batch', '1', 'bet'], 'default' => ['', 'batch', '1', 'bet']] as $case => $boxes) {
+            self::settings($boxes);
+
+            $html = $this->page();
+
+            $this->assertStringContainsString("<b>chartest O'Brien</b>", $html, $case);
+            // 1 x 50,00 at cost 30,00, DB 20,00, 10 % = 2,00.
+            $this->assertSame('30,00|50,00|20,00|2,00|', $this->invoiceRow($html, '7103'), $case);
+        }
     }
 
     /** Without a cut-off day (never saved, or saved empty) the default period is the previous calendar month. */
