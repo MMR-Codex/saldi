@@ -17,6 +17,13 @@
 // History:
 // 20261224 CL/MMR SST-1229 Created for ReferenceDataEndpointsTest.
 
+/**
+ * Injected by ../../../includes/connect.php, included below:
+ * @var string $sqhost
+ * @var string $squser
+ * @var string $sqpass
+ */
+
 if ($argc < 5) {
     fwrite(STDERR, "usage: php run_product_group_save.php <tenant_db> <group id> <box14> <description>\n");
     exit(2);
@@ -27,6 +34,7 @@ $box14 = $argv[3];
 $description = $argv[4];
 
 $_SERVER['REQUEST_METHOD'] = 'PUT';
+$_SERVER['REQUEST_URI'] = '/restapi/endpoints/v1/products/groups/?id=' . $groupId;
 $_SERVER['REMOTE_ADDR'] = '127.0.0.1';
 $_SERVER['HTTP_USER_AGENT'] = 'resttest';
 

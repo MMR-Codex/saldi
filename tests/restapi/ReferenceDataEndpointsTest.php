@@ -21,6 +21,7 @@
 // 20261224 CL/MMR SST-1229 products/groups: a PUT keeps an account slot it did not send, also one whose account is not in the chart of accounts.
 //                 A sent account outside the group's fiscal year is refused with 400 on PUT and POST, and nothing is written.
 //                 A PUT leaves SQL NULL and another connection's change in columns it did not send; descriptions with an apostrophe are saved.
+//                 A fiscalYear that is not a whole number within the integer column is refused with 400.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -425,10 +426,19 @@ final class ReferenceDataEndpointsTest extends TestCase
                 $this->assertSame($count, $groups(), json_encode($value) . ': a refused POST creates no group');
             }
 
-            $put = RestApiEnv::http('PUT', self::V1 . "products/groups/?id=$id", ['description' => 'not saved', 'fiscalYear' => 'abc'], RestApiEnv::authHeaders());
-            $this->assertSame(400, $put['status'], $put['body']);
-            $this->assertStringContainsString('fiscalYear', (string)$put['json']['message']);
-            $this->assertSame($before, $row(), 'a refused fiscalYear writes nothing');
+            $yearOf = fn() => RestApiEnv::rows($tenant, 'SELECT fiscal_year FROM grupper WHERE id = $1', [$id])[0]['fiscal_year'];
+            $storedYear = $yearOf();
+            // fiscal_year is a 32-bit integer column: larger numbers are refused before they reach SQL.
+            foreach (['abc', 2147483648, '2147483648', '9999999999999999999999'] as $value) {
+                $put = RestApiEnv::http('PUT', self::V1 . "products/groups/?id=$id", ['description' => 'not saved', 'fiscalYear' => $value], RestApiEnv::authHeaders());
+                $this->assertSame(400, $put['status'], json_encode($value) . ': ' . $put['body']);
+                $this->assertStringContainsString('fiscalYear', (string)$put['json']['message']);
+                $this->assertSame($before, $row(), json_encode($value) . ': a refused fiscalYear writes nothing');
+                $this->assertSame($storedYear, $yearOf());
+            }
+            $put = RestApiEnv::http('PUT', self::V1 . "products/groups/?id=$id", ['fiscalYear' => 2147483647], RestApiEnv::authHeaders());
+            $this->assertSame(200, $put['status'], $put['body']);
+            $this->assertSame('2147483647', $yearOf(), 'the largest fiscal_year the column holds is stored');
         } finally {
             RestApiEnv::rows($tenant, 'DELETE FROM grupper WHERE id = $1', [$id]);
             pg_close($tenant);
@@ -463,12 +473,22 @@ final class ReferenceDataEndpointsTest extends TestCase
         $id = (int)RestApiEnv::rows($tenant, "INSERT INTO grupper (art, kodenr, beskrivelse, fiscal_year, box14) VALUES ('VG', '9708', 'Interleaved save', $1, $2) RETURNING id", [$year, (string)$known[0]])[0]['id'];
         try {
             $runner = __DIR__ . '/support/run_product_group_save.php';
-            $cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($runner) . ' ' . escapeshellarg(RestApiEnv::testDb()) . ' ' . $id . ' '
-                . escapeshellarg((string)$known[1]) . ' ' . escapeshellarg('Interleaved save renamed') . ' 2>&1';
-            $output = (string)shell_exec($cmd);
-            $lines = array_values(array_filter(explode("\n", trim($output)), fn($line) => str_starts_with($line, '{')));
-            $this->assertNotEmpty($lines, $output);
-            $this->assertSame(['saved' => true], json_decode(end($lines), true), $output);
+            // PHP errors are displayed on stdout, so a warning or notice fails the comparison below. Deprecations are the
+            // legacy floor (AccountModel's parameter order) and stay out; stderr (error_log lines) is only shown on failure.
+            $process = proc_open(
+                [PHP_BINARY, '-d', 'display_errors=stdout', '-d', 'log_errors=0', '-d', 'error_reporting=' . (E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED),
+                    $runner, RestApiEnv::testDb(), (string)$id, (string)$known[1], 'Interleaved save renamed'],
+                [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                $pipes
+            );
+            $this->assertIsResource($process);
+            $stdout = stream_get_contents($pipes[1]);
+            $stderr = stream_get_contents($pipes[2]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            $exit = proc_close($process);
+            $this->assertSame(0, $exit, $stdout . $stderr);
+            $this->assertSame('{"saved":true}', trim($stdout), 'the runner prints only its JSON line, no PHP warning; stderr: ' . $stderr);
 
             $row = RestApiEnv::rows($tenant, 'SELECT beskrivelse, box14 FROM grupper WHERE id = $1', [$id])[0];
             $this->assertSame('Interleaved save renamed', $row['beskrivelse']);
