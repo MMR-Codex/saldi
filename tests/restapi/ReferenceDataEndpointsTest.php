@@ -20,6 +20,7 @@
 // 20261125 CL/ASR Today is compared in php.ini's zone, which the API runs in; an earlier test in the process could have set Europe/Copenhagen.
 // 20261224 CL/MMR SST-1229 products/groups: a PUT keeps an account slot it did not send, also one whose account is not in the chart of accounts.
 //                 A sent account outside the group's fiscal year is refused with 400 on PUT and POST, and nothing is written.
+//                 A PUT leaves SQL NULL and another connection's change in columns it did not send; descriptions with an apostrophe are saved.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -368,9 +369,10 @@ final class ReferenceDataEndpointsTest extends TestCase
         $id = (int)$post['json']['data']['id'];
         $row = fn() => RestApiEnv::rows($tenant, 'SELECT beskrivelse, box3, box4, box11, box12, box13, box14 FROM grupper WHERE id = $1', [$id])[0];
         try {
-            // An account the chart of accounts no longer holds, as an older setup or a deleted account leaves it.
-            RestApiEnv::rows($tenant, 'UPDATE grupper SET box14 = $1 WHERE id = $2', [(string)$unknown, $id]);
+            // An account the chart of accounts no longer holds, as an older setup or a deleted account leaves it, and a slot never filled (NULL).
+            RestApiEnv::rows($tenant, 'UPDATE grupper SET box14 = $1, box11 = NULL WHERE id = $2', [(string)$unknown, $id]);
             $before = $row();
+            $this->assertNull($before['box11']);
 
             $put = RestApiEnv::http('PUT', self::V1 . "products/groups/?id=$id", ['description' => 'REST unknown account renamed'], RestApiEnv::authHeaders());
             $this->assertSame(200, $put['status'], $put['body']);
@@ -407,7 +409,7 @@ final class ReferenceDataEndpointsTest extends TestCase
         try {
             RestApiEnv::rows($tenant, 'UPDATE grupper SET box14 = $1 WHERE id = $2', [(string)$stored, $id]);
             $before = $row();
-            foreach ([$sent, (string)$sent, 'abc', true] as $value) {
+            foreach ([$sent, (string)$sent, "$known\n", 'abc', true] as $value) {
                 $put = RestApiEnv::http('PUT', self::V1 . "products/groups/?id=$id", ['description' => 'not saved', 'sellOutsideEuAccount' => $value], RestApiEnv::authHeaders());
                 $this->assertSame(400, $put['status'], json_encode($value) . ': ' . $put['body']);
                 $this->assertStringContainsString('sellOutsideEuAccount', (string)$put['json']['message']);
@@ -416,9 +418,61 @@ final class ReferenceDataEndpointsTest extends TestCase
 
             $groups = fn() => (int)RestApiEnv::rows($tenant, "SELECT count(*) AS n FROM grupper WHERE art = 'VG'")[0]['n'];
             $count = $groups();
-            $refused = RestApiEnv::http('POST', self::V1 . 'products/groups/', ['codeNo' => 9705, 'description' => 'REST refused create', 'sellAccount' => $sent], RestApiEnv::authHeaders());
-            $this->assertSame(400, $refused['status'], $refused['body']);
-            $this->assertSame($count, $groups(), 'a refused POST creates no group');
+            foreach ([$sent, "$known\n"] as $value) {
+                $refused = RestApiEnv::http('POST', self::V1 . 'products/groups/', ['codeNo' => 9705, 'description' => 'REST refused create', 'sellAccount' => $value], RestApiEnv::authHeaders());
+                $this->assertSame(400, $refused['status'], json_encode($value) . ': ' . $refused['body']);
+                $this->assertStringContainsString('sellAccount', (string)$refused['json']['message']);
+                $this->assertSame($count, $groups(), json_encode($value) . ': a refused POST creates no group');
+            }
+
+            $put = RestApiEnv::http('PUT', self::V1 . "products/groups/?id=$id", ['description' => 'not saved', 'fiscalYear' => 'abc'], RestApiEnv::authHeaders());
+            $this->assertSame(400, $put['status'], $put['body']);
+            $this->assertStringContainsString('fiscalYear', (string)$put['json']['message']);
+            $this->assertSame($before, $row(), 'a refused fiscalYear writes nothing');
+        } finally {
+            RestApiEnv::rows($tenant, 'DELETE FROM grupper WHERE id = $1', [$id]);
+            pg_close($tenant);
+        }
+    }
+
+    public function test_product_group_description_with_an_apostrophe_is_saved_on_post_and_put(): void
+    {
+        $post = RestApiEnv::http('POST', self::V1 . 'products/groups/', ['codeNo' => 9707, 'description' => "Winter's group"], RestApiEnv::authHeaders());
+        $this->assertSame(201, $post['status'], $post['body']);
+        $id = (int)$post['json']['data']['id'];
+        $tenant = RestApiEnv::connect(RestApiEnv::testDb());
+        try {
+            $this->assertSame("Winter's group", RestApiEnv::rows($tenant, 'SELECT beskrivelse FROM grupper WHERE id = $1', [$id])[0]['beskrivelse']);
+
+            $put = RestApiEnv::http('PUT', self::V1 . "products/groups/?id=$id", ['description' => "O'Brien's 'tools'"], RestApiEnv::authHeaders());
+            $this->assertSame(200, $put['status'], $put['body']);
+            $this->assertSame("O'Brien's 'tools'", RestApiEnv::rows($tenant, 'SELECT beskrivelse FROM grupper WHERE id = $1', [$id])[0]['beskrivelse']);
+            $this->assertSame("O'Brien's 'tools'", $this->get("products/groups/?id=$id")['json']['data']['description']);
+        } finally {
+            RestApiEnv::rows($tenant, 'DELETE FROM grupper WHERE id = $1', [$id]);
+            pg_close($tenant);
+        }
+    }
+
+    public function test_product_group_save_keeps_an_account_another_connection_changed_after_the_load(): void
+    {
+        $tenant = RestApiEnv::connect(RestApiEnv::testDb());
+        $year = $this->currentFiscalYear($tenant);
+        $known = array_map('intval', array_column(RestApiEnv::rows($tenant, "SELECT DISTINCT kontonr FROM kontoplan WHERE regnskabsaar = $1 AND kontotype IN ('D', 'S') ORDER BY kontonr LIMIT 2", [$year]), 'kontonr'));
+        $this->assertCount(2, $known, 'template tenant has two accounts in the current fiscal year');
+        $id = (int)RestApiEnv::rows($tenant, "INSERT INTO grupper (art, kodenr, beskrivelse, fiscal_year, box14) VALUES ('VG', '9708', 'Interleaved save', $1, $2) RETURNING id", [$year, (string)$known[0]])[0]['id'];
+        try {
+            $runner = __DIR__ . '/support/run_product_group_save.php';
+            $cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($runner) . ' ' . escapeshellarg(RestApiEnv::testDb()) . ' ' . $id . ' '
+                . escapeshellarg((string)$known[1]) . ' ' . escapeshellarg('Interleaved save renamed') . ' 2>&1';
+            $output = (string)shell_exec($cmd);
+            $lines = array_values(array_filter(explode("\n", trim($output)), fn($line) => str_starts_with($line, '{')));
+            $this->assertNotEmpty($lines, $output);
+            $this->assertSame(['saved' => true], json_decode(end($lines), true), $output);
+
+            $row = RestApiEnv::rows($tenant, 'SELECT beskrivelse, box14 FROM grupper WHERE id = $1', [$id])[0];
+            $this->assertSame('Interleaved save renamed', $row['beskrivelse']);
+            $this->assertSame((string)$known[1], $row['box14'], 'the save writes only the description, not the box14 it loaded');
         } finally {
             RestApiEnv::rows($tenant, 'DELETE FROM grupper WHERE id = $1', [$id]);
             pg_close($tenant);

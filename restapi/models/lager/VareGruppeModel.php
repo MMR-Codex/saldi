@@ -25,15 +25,21 @@ class VareGruppeModel
     private $sellOutsideEuAccount;
 
     // 20261224 CL/MMR SST-1229 A PUT emptied every account slot whose stored account is not in the chart of accounts, also slots it did not send.
-    //                 save() wrote all six from the AccountModel objects, and one for an unknown number has no kontonr.
-    //                 A slot the request did not send now keeps the stored number, and a sent number that is not in the group's fiscal year is refused.
+    //                 save() wrote every column from what was loaded, and the AccountModel for an unknown number has no kontonr.
+    //                 An update now writes only the columns a setter was given, and a sent account that is not in the group's fiscal year is refused.
+    //                 The other values save() and loadFromKodenr() put in SQL are escaped or cast.
     // Account property => grupper column
     private static $accountColumns = array(
         'buyAccount' => 'box3', 'sellAccount' => 'box4', 'buyEuAccount' => 'box11',
         'sellEuAccount' => 'box12', 'buyOutsideEuAccount' => 'box13', 'sellOutsideEuAccount' => 'box14',
     );
-    // grupper column => the value as loaded
-    private $storedAccounts = array();
+    // Other property => grupper column
+    private static $plainColumns = array(
+        'description' => 'beskrivelse', 'codeNo' => 'kodenr', 'fiscalYear' => 'fiscal_year',
+        'reversePayment' => 'box6', 'taxFree' => 'box7', 'inventory' => 'box8', 'batch' => 'box9', 'operation' => 'box10',
+    );
+    // Property => true for each plain property a setter was given
+    private $sentFields = array();
     // Account property => the value a setter was given
     private $sentAccounts = array();
 
@@ -87,7 +93,6 @@ class VareGruppeModel
             //                Both loaders read box2 (Lagertræk), so GET showed that account and a PUT without the field copied it into box13.
             $this->buyOutsideEuAccount = $r['box13'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box13']) : NULL;
             $this->sellOutsideEuAccount = $r['box14'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box14']) : NULL;
-            $this->rememberStoredAccounts($r);
 
             return true;
         }
@@ -105,7 +110,7 @@ class VareGruppeModel
     {
         global $regnaar;
 
-        $qtxt = "SELECT * FROM grupper WHERE fiscal_year = $regnaar AND art='VG' AND kodenr = '$kodenr'";
+        $qtxt = "SELECT * FROM grupper WHERE fiscal_year = " . (int)$regnaar . " AND art='VG' AND kodenr = '" . db_escape_string($kodenr) . "'";
         $q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 
         if ($r = db_fetch_array($q)) {
@@ -126,7 +131,6 @@ class VareGruppeModel
             $this->sellEuAccount = $r['box12'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box12']) : NULL;
             $this->buyOutsideEuAccount = $r['box13'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box13']) : NULL;
             $this->sellOutsideEuAccount = $r['box14'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box14']) : NULL;
-            $this->rememberStoredAccounts($r);
 
             return true;
         }
@@ -138,47 +142,62 @@ class VareGruppeModel
     /**
      * Save/update the current item
      *
-     * @return bool Success status
+     * An update writes only the columns a setter was given.
+     *
+     * @return bool|string true when saved, false when the write failed, or why the values were refused (nothing written)
      */
     public function save()
     {
         global $regnaar;
 
+        if ($this->id && isset($this->sentFields['fiscalYear'])) {
+            if (!is_int($this->fiscalYear) && !(is_string($this->fiscalYear) && preg_match('/\A[0-9]+\z/', $this->fiscalYear))) {
+                return "fiscalYear must be a whole number";
+            }
+            $this->fiscalYear = (int)$this->fiscalYear;
+        }
         $year = $this->id && (int)$this->fiscalYear ? (int)$this->fiscalYear : (int)$regnaar;
         $accounts = $this->accountColumnsForSave($year);
         if (is_string($accounts)) {
             return $accounts;
         }
-        $buy_account_val = db_escape_string($accounts['box3']);
-        $sell_account_val = db_escape_string($accounts['box4']);
-        $buy_eu_account_val = db_escape_string($accounts['box11']);
-        $sell_eu_account_val = db_escape_string($accounts['box12']);
-        $buy_outside_eu_account_val = db_escape_string($accounts['box13']);
-        $sell_outside_eu_account_val = db_escape_string($accounts['box14']);
 
         if ($this->id) {
-            // Update existing item
-            $qtxt = "UPDATE grupper SET 
-                beskrivelse = '$this->description', 
-                kodenr = '$this->codeNo', 
-                fiscal_year = '$this->fiscalYear', 
-                box6 = '$this->reversePayment', 
-                box7 = '$this->taxFree', 
-                box8 = '$this->inventory', 
-                box9 = '$this->batch', 
-                box10 = '$this->operation', 
-                box3 = '$buy_account_val', 
-                box4 = '$sell_account_val', 
-                box11 = '$buy_eu_account_val', 
-                box12 = '$sell_eu_account_val', 
-                box13 = '$buy_outside_eu_account_val', 
-                box14 = '$sell_outside_eu_account_val' 
-            WHERE id = $this->id";
+            // Update existing item: only the columns a setter was given
+            $set = array();
+            foreach (self::$plainColumns as $property => $column) {
+                if (isset($this->sentFields[$property])) {
+                    $set[] = $column . ' = ' . $this->plainValueSql($property);
+                }
+            }
+            foreach ($accounts as $column => $value) {
+                $set[] = "$column = '" . db_escape_string($value) . "'";
+            }
+            if (!$set) {
+                return true;
+            }
+            $qtxt = "UPDATE grupper SET " . implode(', ', $set) . " WHERE id = " . (int)$this->id;
             $q = db_modify($qtxt, __FILE__ . " linje " . __LINE__);
             
             return explode("\t", $q)[0] == "0";
         } else {
             // Insert new item
+            $accounts += array_fill_keys(array_values(self::$accountColumns), '');
+            $description = db_escape_string((string)$this->description);
+            $code_no = db_escape_string((string)$this->codeNo);
+            $reverse_payment = db_escape_string((string)$this->reversePayment);
+            $tax_free = db_escape_string((string)$this->taxFree);
+            $inventory = db_escape_string((string)$this->inventory);
+            $batch = db_escape_string((string)$this->batch);
+            $operation = db_escape_string((string)$this->operation);
+            $buy_account_val = db_escape_string($accounts['box3']);
+            $sell_account_val = db_escape_string($accounts['box4']);
+            $buy_eu_account_val = db_escape_string($accounts['box11']);
+            $sell_eu_account_val = db_escape_string($accounts['box12']);
+            $buy_outside_eu_account_val = db_escape_string($accounts['box13']);
+            $sell_outside_eu_account_val = db_escape_string($accounts['box14']);
+            $fiscal_year = (int)$regnaar;
+
             $qtxt = "INSERT INTO grupper (
                 art, 
                 beskrivelse, 
@@ -197,14 +216,14 @@ class VareGruppeModel
                 box14
             ) VALUES (
                 'VG',
-                '$this->description', 
-                '$this->codeNo', 
-                '$regnaar', 
-                '$this->reversePayment', 
-                '$this->taxFree', 
-                '$this->inventory', 
-                '$this->batch', 
-                '$this->operation', 
+                '$description',
+                '$code_no',
+                '$fiscal_year',
+                '$reverse_payment',
+                '$tax_free',
+                '$inventory',
+                '$batch',
+                '$operation',
                 '$buy_account_val', 
                 '$sell_account_val', 
                 '$buy_eu_account_val', 
@@ -226,24 +245,25 @@ class VareGruppeModel
     }
 
     /**
-     * Keep the six account columns of a loaded grupper row as they are stored
+     * A plain property as an SQL value for its grupper column
      *
-     * @param array<string, string|null> $r The grupper row
-     * @return void
+     * @param string $property Key of self::$plainColumns
+     * @return string fiscal_year cast to a whole number, every other value escaped and quoted
      */
-    private function rememberStoredAccounts($r)
+    private function plainValueSql($property)
     {
-        foreach (self::$accountColumns as $column) {
-            $this->storedAccounts[$column] = (string)($r[$column] ?? '');
+        if ($property === 'fiscalYear') {
+            return (string)(int)$this->fiscalYear;
         }
+        return "'" . db_escape_string((string)$this->$property) . "'";
     }
 
     /**
-     * The six account columns as save() writes them
+     * The account columns save() writes: those a setter was given
      *
-     * A slot no setter was given keeps the stored value of an existing group, also when that account is not in the
-     * chart of accounts, and is empty on a new one. null or '' empties the slot. Any other value must be the number
-     * of an account in the chart of accounts of $year, as the product group settings page requires.
+     * null or '' empties the slot. Any other value must be the number of an account in the chart of accounts of
+     * $year, as the product group settings page requires. A slot no setter was given is left out, so an update keeps
+     * what is stored and an insert stores ''.
      *
      * @param int $year Fiscal year (kodenr of a grupper RA row) a sent account must exist in
      * @return array<string, string>|string grupper column => value, or the refusal of a sent account
@@ -253,7 +273,6 @@ class VareGruppeModel
         $columns = array();
         foreach (self::$accountColumns as $property => $column) {
             if (!array_key_exists($property, $this->sentAccounts)) {
-                $columns[$column] = $this->id ? ($this->storedAccounts[$column] ?? '') : '';
                 continue;
             }
             $sent = $this->sentAccounts[$property];
@@ -265,7 +284,7 @@ class VareGruppeModel
                 $sent = $sent->getKontonr();
             }
             $number = (is_int($sent) || is_float($sent) || is_string($sent)) ? (string)$sent : '';
-            if (!preg_match('/^[0-9]+$/', $number)) {
+            if (!preg_match('/\A[0-9]+\z/', $number)) {
                 return "$property must be an account number";
             }
             $qtxt = "SELECT kontonr FROM kontoplan WHERE kontonr = '" . db_escape_string($number) . "' AND regnskabsaar = " . (int)$year;
@@ -468,34 +487,42 @@ class VareGruppeModel
     // Setter methods
     public function setCodeNo($codeNo)
     {
+        $this->sentFields['codeNo'] = true;
         $this->codeNo = $codeNo;
     }
     public function setFiscalYear($fiscalYear)
     {
+        $this->sentFields['fiscalYear'] = true;
         $this->fiscalYear = $fiscalYear;
     }
     public function setDescription($description)
     {
+        $this->sentFields['description'] = true;
         $this->description = $description;
     }
     public function setReversePayment($reversePayment)
     {
+        $this->sentFields['reversePayment'] = true;
         $this->reversePayment = self::checkboxValue($reversePayment);
     }
     public function setTaxFree($taxFree)
     {
+        $this->sentFields['taxFree'] = true;
         $this->taxFree = self::checkboxValue($taxFree);
     }
     public function setInventory($inventory)
     {
+        $this->sentFields['inventory'] = true;
         $this->inventory = self::checkboxValue($inventory);
     }
     public function setBatch($batch)
     {
+        $this->sentFields['batch'] = true;
         $this->batch = self::checkboxValue($batch);
     }
     public function setOperation($operation)
     {
+        $this->sentFields['operation'] = true;
         $this->operation = self::checkboxValue($operation);
     }
     public function setBuyAccount($buyAccount)
