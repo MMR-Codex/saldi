@@ -1,6 +1,5 @@
 <?php
-
-// ----------------finans/provisionsrapport.php--------------lap 3.0.6------2010.10.11----
+// ----------------finans/provisionsrapport.php--------------ver 5.1.1------2026.12.24----
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -15,8 +14,11 @@
 // En dansk oversaettelse af licensen kan laeses her:
 // http://www.fundanemt.com/gpl_da.html
 //
-// Copyright (c) 2004-2010 DANOSOFT ApS
+// Copyright (c) 2004-2026 Danosoft ApS
 // ----------------------------------------------------------------------
+// 20261224 CL/MMR SST-1228 Quoted the array keys read as bare words ($r[ansat_id], $r[id], $r1[box6], $r1[gruppe_id], $r1[ordre_id], $r1[faktdate], $r1[udlign_date], $r1[betalingsbet], $r1[betalingsdage], $r1[faktnr], $r1[linje_id], $r2[box8]).
+//                 PHP 8 stopped the page on them with «Undefined constant».
+//                 An empty or missing cut-off day (grupper DIV/1 box3) now counts as day 1, the previous calendar month, instead of stopping predato() on '' * 1.
 
 
 @session_start();
@@ -43,7 +45,7 @@ $q = db_select("select * from brugere where brugernavn = '$brugernavn'",__FILE__
 if ($r = db_fetch_array($q)) {$rettigheder = trim($r['rettigheder']);}
 
 $r = db_fetch_array(db_select("select ansat_id, rettigheder from brugere where brugernavn = '$brugernavn'",__FILE__ . " linje " . __LINE__));
-if ($r[ansat_id]) {
+if ($r['ansat_id']) {
 	$ansat_id[1] = $r['ansat_id'];
 	$ansat_antal=1;
 }
@@ -59,7 +61,7 @@ if ((substr($rettigheder,4,1)!='1') && (!$ansat_id[1])) {
 	else $x=0;
 	$q = db_select("SELECT ansatte.id as id FROM ansatte, provision WHERE ansatte.id=provision.ansat_id and ansatte.lukket!='on' and provision.provision>0 ORDER BY ansatte.navn",__FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($q)) {
-		if (!in_array($r[id], $ansat_id)) {
+		if (!in_array($r['id'], $ansat_id)) {
 			$x++;
 			$ansat_id[$x]=$r['id'];
 		}
@@ -88,6 +90,7 @@ for($a=1; $a<=$ansat_antal; $a++) {
 		$box3=$r['box3'];
 		$box4=$r['box4'];
 	}
+	if ((int)($box3 ?? 0) < 1) $box3 = 1; // cut-off day not set: the previous calendar month
 
 	if ($box1=='ref') $personkilde="and ordrer.ref='$ref'";
 	elseif ($box1=='kua') $personkilde="and adresser.kontoansvarlig = '$ansat_id[$a]'";
@@ -163,12 +166,12 @@ while ($r1 = db_fetch_array($q1)) {
 			$kostpris[$x]=0;
 			$faktliste[$x]=$r1['faktnr'];
 			$firmanavn=str_replace(" ","&nbsp;",stripslashes($r1['firmanavn']));
-			if ($r1[box6]!=NULL) $pro_procent[$x]=$r1['box6'];
+			if ($r1['box6']!=NULL) $pro_procent[$x]=$r1['box6'];
 			else $pro_procent[$x]=100;
-			if (($ansat_id[$a])&&($r1[gruppe_id])&&($r2 = db_fetch_array(db_select("SELECT provision from provision where ansat_id='$ansat_id[$a]' and gruppe_id='$r1[gruppe_id]'",__FILE__ . " linje " . __LINE__)))) $provision=$r2['provision'];
+			if (($ansat_id[$a])&&($r1['gruppe_id'])&&($r2 = db_fetch_array(db_select("SELECT provision from provision where ansat_id='$ansat_id[$a]' and gruppe_id='$r1[gruppe_id]'",__FILE__ . " linje " . __LINE__)))) $provision=$r2['provision'];
 			else $provision=0;
-			if ($grundlag=='bet') list($tmp,$tmp2,$tmp3) = varelinjer($r1[ordre_id], $r1[faktdate], $r1[udlign_date], $provision, $r1['faktnr'], $r1['firmanavn'], $pro_procent[$x]) ;
-			else list($tmp,$tmp2,$tmp3) = varelinjer($r1[ordre_id], $r1[faktdate], forfaldsdag($r1[faktdate],$r1[betalingsbet],$r1[betalingsdage]), $provision, $r1['faktnr'], $firmanavn, $pro_procent[$x]);
+			if ($grundlag=='bet') list($tmp,$tmp2,$tmp3) = varelinjer($r1['ordre_id'], $r1['faktdate'], $r1['udlign_date'], $provision, $r1['faktnr'], $r1['firmanavn'], $pro_procent[$x]) ;
+			else list($tmp,$tmp2,$tmp3) = varelinjer($r1['ordre_id'], $r1['faktdate'], forfaldsdag($r1['faktdate'],$r1['betalingsbet'],$r1['betalingsdage']), $provision, $r1['faktnr'], $firmanavn, $pro_procent[$x]);
 			$sum=$sum+$tmp;
 			$kostsum=$kostsum+$tmp2;
 			$pro_sum=$pro_sum+$tmp3;
@@ -197,11 +200,11 @@ while ($r1 = db_fetch_array($q1)) {
 				$kostpris[$x]=0;
 				$faktliste[$x]=$r1['faktnr'];
 				$firmanavn=str_replace(" ","&nbsp;",stripslashes($r1['firmanavn']));
-				if ($r1[box6]!=NULL) $pro_procent[$x]=$r1['box6'];
+				if ($r1['box6']!=NULL) $pro_procent[$x]=$r1['box6'];
 				else $pro_procent[$x]=100;
-				if (($ansat_id[$a])&&($r1[gruppe_id])&&($r2 = db_fetch_array(db_select("SELECT provision from provision where ansat_id='$ansat_id[$a]' and gruppe_id='$r1[gruppe_id]'",__FILE__ . " linje " . __LINE__)))) $provision=$r2['provision'];
+				if (($ansat_id[$a])&&($r1['gruppe_id'])&&($r2 = db_fetch_array(db_select("SELECT provision from provision where ansat_id='$ansat_id[$a]' and gruppe_id='$r1[gruppe_id]'",__FILE__ . " linje " . __LINE__)))) $provision=$r2['provision'];
 				else $provision=0;
-				list($tmp,$tmp2,$tmp3) = varelinjer($r1[ordre_id], $r1[faktdate], forfaldsdag($r1[faktdate],$r1[betalingsbet],$r1[betalingsdage]), $provision, $r1[faktnr], $firmanavn, $pro_procent[$x]);
+				list($tmp,$tmp2,$tmp3) = varelinjer($r1['ordre_id'], $r1['faktdate'], forfaldsdag($r1['faktdate'],$r1['betalingsbet'],$r1['betalingsdage']), $provision, $r1['faktnr'], $firmanavn, $pro_procent[$x]);
 				$sum=$sum+$tmp;
 				$kostsum=$kostsum+$tmp2;
 				$pro_sum=$pro_sum+$tmp3;
@@ -230,7 +233,7 @@ function varelinjer($ordre_id, $faktdate, $udlign_date, $provision, $faktnr, $fi
 	$q1 = db_select("SELECT DISTINCT ordrelinjer.id as linje_id, ordrelinjer.vare_id as vare_id, ordrelinjer.antal as antal, ordrelinjer.pris as pris, ordrelinjer.rabat as rabat, varer.kostpris as kostpris, varer.gruppe as gruppe from ordrelinjer, varer where ordrelinjer.ordre_id='$ordre_id' and varer.id = ordrelinjer.vare_id",__FILE__ . " linje " . __LINE__);
 	$y=1000;
 	while ($r1 = db_fetch_array($q1)) {
-		if (!in_array($r1[linje_id], $linje_id)) {
+		if (!in_array($r1['linje_id'], $linje_id)) {
 			$y++;
 			$linje_id[$y]=$r1['linje_id'];
 			$pris[$y]=0;
@@ -242,7 +245,7 @@ function varelinjer($ordre_id, $faktdate, $udlign_date, $provision, $faktnr, $fi
 				$kostpris[$x]=$kostpris[$x]+$kostpris[$y];
 			} else {
 				$r2=db_fetch_array(db_select("SELECT box8 from grupper where art='VG' and kodenr = '$r1[gruppe]'",__FILE__ . " linje " . __LINE__));
-				if ($r2[box8]=='on') {
+				if ($r2['box8']=='on') {
 					$q3=db_select("SELECT batch_salg.antal as antal, batch_kob.pris as kostpris from batch_kob, batch_salg where batch_salg.linje_id='$r1[linje_id]' and batch_kob.id=batch_salg.batch_kob_id",__FILE__ . " linje " . __LINE__);
 					while ($r3=db_fetch_array($q3)) {
 			#		$r3=db_fetch_array(db_select("SELECT pris as kostpris from batch_kob where id= '$r1[batch_kob_id]'",__FILE__ . " linje " . __LINE__));
