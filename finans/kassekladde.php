@@ -1202,7 +1202,10 @@ if ($_GET) {
 				$qtxt.= "betal_id='$betal_id[$x]' where lobenr='$x' and kladde_id='$kladde_id'";
 			}
 			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+			// SST-1212 back to staged lines, this line's writes wait too: another Finansopslag may still open and be left
+			$GLOBALS['kk_hold_journal_writes'] = !empty($_SESSION['kk_lookup_staged'][$kladde_id]);
 			kontroller($id[$x], $bilag[$x], $dato[$x], $beskrivelse[$x], $d_type[$x], $debet[$x], $k_type[$x], $kredit[$x], $faktura[$x], $belob[$x], $momsfri[$x], $debetvat[$x], $kreditvat[$x], $kladde_id, $afd[$x], $projekt[$x], $ansat[$x], $valuta[$x], $forfaldsdato[$x], $betal_id[$x], $x);
+			$GLOBALS['kk_hold_journal_writes'] = false;
 			// Back from a lookup page (an invoice row, Indsæt, an account). The lookup POST staged and checked the other lines and
 			// this line was checked just above, so this GET may move them into the journal like a save.
 			if (!empty($_SESSION['kk_lookup_staged'][$kladde_id])) $kkStaged = true;
