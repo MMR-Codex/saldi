@@ -254,6 +254,8 @@
 // 20261218 CL/MMR SD-665 An empty, blank or text Pos. on an order line counts as 0 again (PHP 7 behaviour), so Gem and Opslag no longer stop with «Unsupported operand types: string * int»; the minus hint is read where it is shown, so it also appears for the first line.
 // 20261221 CL/MMR SD-665 The discount alert «Intet varenummer til kontering af øredifferencer ved rabat» reads its text where it is shown, so it is no longer empty (review of PR #1487).
 // 20261224 CL/MMR SST-1216 The quantity discount line under an item line has the same columns as the header (drag handle, Lager, Procent).
+// 20261224 CL/MMR SST-1216 The O/B checkbox of a reverse charge customer stays on the item line when it has a quantity discount line.
+//                 The discount line passes the line's serial number flag to var2str(), so it raises no string offset warning.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -7902,6 +7904,8 @@ function ordrelinjer($x, $sum, $dbsum, $blandet_moms, $moms, $antal_ialt, $lever
 		print "var __swF=document.getElementsByName('ordre')[0]; if(__swF){__swF.dataset.swSkipPreflight='1';} ";
 		print "document.getElementsByName('ordre')[0].submit.click(); }\">$delBtn</button></td>\n";
 	} else print "<td></td>";
+	// SST-1216 The O/B cell belongs to the item line, so it is printed before the quantity discount line starts its own row.
+	if ($omkunde) print "<td valign = 'top'><input class = 'inputbox' type=\"checkbox\" style=\"background: none repeat scroll 0 0 #e4e4ee\" name=\"omvbet[$x]\" onchange=\"javascript:docChange = true;\" $omvbet></td>\n";
 	if (!$rabat && $m_rabat && !$rabatgruppe) {
 		print "</tr><tr>\n";
 		// SST-1216 Same columns as the header and the item line: an empty cell under the drag handle (⋮⋮),
@@ -7915,7 +7919,7 @@ function ordrelinjer($x, $sum, $dbsum, $blandet_moms, $moms, $antal_ialt, $lever
 		$rabatpct = afrund($m_rabat * 100 / $pris, 2);
 		($rabatart == 'amount') ? $rabattxt = findtekst('466|Mængderabat', $sprog_id) : $rabattxt = findtekst('467|Mængderabat $rabatpct %', $sprog_id);
 		$rabattxt = str_replace('$rabatpct', $rabatpct, $rabattxt);
-		$title = var2str($rabattxt, $id, $posnr, $varenr, $dkantal, $enhed, $dkpris, $dkprocent, $serienr[$x], $varemomssats, $dkrabat);
+		$title = var2str($rabattxt, $id, $posnr, $varenr, $dkantal, $enhed, $dkpris, $dkprocent, $serienr, $varemomssats, $dkrabat);
 		print "<td title=\"$title\"><input class = 'inputbox' readonly=\"readonly\" size=\"58\" value=\"$rabattxt\"></td>\n";
 		if ($momsfri != 'on') {
 			$moms += afrund($m_rabat * $antal * $varemomssats / 100, 2);
@@ -7928,8 +7932,6 @@ function ordrelinjer($x, $sum, $dbsum, $blandet_moms, $moms, $antal_ialt, $lever
 		if ($procentfakt) print "<td></td>\n";
 		print "<td><input class = 'inputbox' readonly=\"readonly\" style=\"text-align:right\" size=\"10\" value=\"" . dkdecimal($m_rabat * $antal, 2) . "\"></td>\n";
 	}
-
-	if ($omkunde) print "<td valign = 'top'><input class = 'inputbox' type=\"checkbox\" style=\"background: none repeat scroll 0 0 #e4e4ee\" name=\"omvbet[$x]\" onchange=\"javascript:docChange = true;\" $omvbet></td>\n";
 
 	print "</tr>\n";
 	if ($readonly) {
