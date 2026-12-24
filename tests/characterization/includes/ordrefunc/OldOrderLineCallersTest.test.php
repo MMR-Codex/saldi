@@ -12,8 +12,14 @@
 //
 // Requires the docker-compose stack - skips cleanly otherwise.
 //
+// SST-1240: the card payment and the two PBS sign-up forms pass the item's description from the
+// database, which opret_ordrelinje() writes into the order line as it gets it; the forms escape it
+// with db_escape_string(..., false) (a value read from the database is already in the connection's
+// encoding), so an apostrophe in an item text is stored as it is.
+//
 // History:
 // 20261216 CL/MMR SST-1096 Created.
+// 20261224 CL/MMR SST-1240 The forms escape the item description: source check and an item text with an apostrophe.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -132,6 +138,37 @@ final class OldOrderLineCallersTest extends CharacterizationTestCase
         $this->assertSame($item['varenr'], (string)$line['varenr']);
         $this->assertEqualsWithDelta(1.0, (float)$line['antal'], 0.0001);
         $this->assertEqualsWithDelta(150.0, (float)$line['pris'], 0.001, 'the amount paid, not the item price');
+    }
+
+    /** SST-1240: the three forms escape the item's description from the database before opret_ordrelinje() writes it. */
+    public function test_source_the_forms_escape_the_item_description(): void
+    {
+        foreach (['api/kortbetaling.php', 'api/pbs_tilmelding.php', 'rotary/pbs_tilmelding2.php'] as $file) {
+            $calls = self::callArguments(self::repoFile($file));
+            $this->assertCount(1, $calls, $file);
+            $this->assertSame(
+                "db_escape_string(ifset(\$r,'beskrivelse',''),false)",
+                $calls[0][4],
+                "$file escapes the description, without converting what the database already holds"
+            );
+            $this->assertSame("ifset(\$r,'momsfri','')", $calls[0][9], "$file reads momsfri with ifset(): varer has no such column");
+        }
+    }
+
+    /** SST-1240: an item text with an apostrophe reaches the order line as it is. */
+    public function test_the_card_payment_form_call_keeps_an_apostrophe_in_the_item_text(): void
+    {
+        $item = self::$fx->item(['salgspris' => 200.00, 'stocked' => false, 'beskrivelse' => "Kjole 'blå'"]);
+        $order = self::$fx->order(self::$fx->debtor(), []);
+
+        $out = $this->runChildJson('run_order_line_old_callers.php', ['kortbetaling', $order['id'], $item['id'], '150', CharacterizationEnv::testDb()]);
+
+        $this->assertArrayNotHasKey('error', $out, (string)($out['error'] ?? ''));
+        $this->assertEqualsWithDelta(150.0, (float)$out['answer'], 0.001);
+        $line = self::one('SELECT vare_id, beskrivelse FROM ordrelinjer WHERE ordre_id = $1', [$order['id']]);
+        $this->assertNotNull($line, 'one order line for the paid item');
+        $this->assertSame($item['id'], (int)$line['vare_id']);
+        $this->assertSame("Kjole 'blå'", $line['beskrivelse'], 'the item text as it is on the item');
     }
 
     /** api/hent_ordrer.php: a shop order line that is not a set. */

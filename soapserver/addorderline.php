@@ -1,5 +1,5 @@
 <?php
-// #----------------- soapserver/addordreline.php -----ver 5.1.1---- 2026.11.13 ----------
+// #----------------- soapserver/addordreline.php -----ver 5.1.1---- 2026.12.24 ----------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -23,6 +23,9 @@
 // 2014.03.15 Indsat ,"100" (procent) før ,'DO' i opret_ordrelinje grundet ændring af funktion
 // 2014.04.26 - Indsat "" foran $varenr i kald til opret_ordrelinje grundet ændring i funktionen (PHR - Danosoft) Søg 20140426 
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261224 CL/MMR SST-1240 The description is escaped before opret_ordrelinje() puts it into the order line, as debitor/ordre.php does.
+//                 The order id, quantity, price and position are read as numbers, and an empty quantity is 1.
+//                 The item number is passed as sent, since opret_ordrelinje() escapes it itself.
 
 ini_set("soap.wsdl_cache_enabled", "1");
 
@@ -31,7 +34,9 @@ function addorderline($string) {
 	$webservice='1';
 
 	list($s_id,$tmp)=explode(chr(9),$string);
-	if (!$s_id) return('1'.chr(9)."Missing session ID");
+	if (!$s_id) {
+		return('1'.chr(9)."Missing session ID");
+	}
 	include ("../includes/connect.php");
 	$permission_key = 'any';
 	include ("../includes/online.php");
@@ -40,10 +45,29 @@ function addorderline($string) {
 	$addorderline=trim(str_replace($s_id,"",$string));
 	$addorderline=str_replace(chr(10),"",$addorderline);
 	$addorderline=str_replace(chr(13),"",$addorderline);
-	list($ordre_id,$varenr,$beskrivelse,$antal,$salgspris,$momssats,$posnr)=explode(chr(9),$addorderline);
+	list($ordre_id,$varenr,$beskrivelse,$antal,$salgspris,$momssats,$posnr)=array_pad(explode(chr(9),$addorderline),7,'');
+	// SST-1240 opret_ordrelinje() writes the description into the order line as it gets it, so it is escaped here.
+	// The item number is passed as sent: opret_ordrelinje() escapes it itself (escaping it here too would double it).
+	$beskrivelse=db_escape_string($beskrivelse);
+	$ordre_id=(int)$ordre_id;
+	$posnr=(int)$posnr;
+	// An empty quantity is 1, as opret_ordrelinje() means it (it stopped on the empty value); an empty price is the item's own price
+	$antal=trim($antal);
+	if ($antal==='') {
+		$antal=1;
+	} else {
+		$antal=(float)$antal;
+	}
+	$salgspris=trim($salgspris);
+	if ($salgspris!=='') {
+		$salgspris=(float)$salgspris;
+	}
 	$svar=opret_ordrelinje($ordre_id,"",$varenr,$antal,$beskrivelse,$salgspris,"0","100","DO","0",$posnr,0,"on","","","");
-	if (is_numeric($svar)) return('0'.chr(9).$svar);
-	else return('1'.chr(9).$svar);
+	if (is_numeric($svar)) {
+		return('0'.chr(9).$svar);
+	} else {
+		return('1'.chr(9).$svar);
+	}
 }
 $server = new SoapServer("addorderline.wsdl");
 $server->addFunction("addorderline");
