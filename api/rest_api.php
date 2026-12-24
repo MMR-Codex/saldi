@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- api/rest_api.php --- ver 5.1.1 --- 2026-12-09 ---
+// --- api/rest_api.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -117,6 +117,7 @@
 // 20261209 CL/LH MB-107 insert_shop_orderline(): an item identity (varenr, vare_id, stregkode, variant) that matched no item creates no line; it answers "Unknown item identity (...); no line created" and appends a Danish note to ordrer.notes.
 //                It used to write two blank 0-kr lines and answer their id, so the order stayed a 0.00 kr offer the user took for junk (pos_52, 2026-12-09); a client may ignore the answer, hence the note.
 //                A line without an identity (description only) is a text line as before. The "eksisterer ikke" log line names what the shop sent.
+// 20261225 CL/MMR SST-1250 insert_shop_orderline(): when opret_ordrelinje() refuses the line for a VAT code without a VAT account, the answer is its reason (UTF-8), not the id of an earlier line of the same item on the order (which looked like the line was added).
 
 
 date_default_timezone_set('Europe/Copenhagen');
@@ -877,9 +878,14 @@ function insert_shop_orderline($brugernavn,$ordre_id,$shop_vare_id,$shop_varenr,
 		
 		$line_art = $ordre_art ? $ordre_art : 'DO';
 		fwrite($log,__line__." opret_ordrelinje($ordre_id,$vare_id,".db_escape_string(shop_input_text($varenr)).",$antal,".db_escape_string(shop_input_text($beskrivelse)).",$pris,$rabat,'100','$line_art',$momsfri,$posnr,'0','','',$discountType,'0','','','',$lager,".__line__.")\n");
+		$GLOBALS['opretOrdrelinjeRefusal'] = ''; // SST-1250 set by opret_ordrelinje() when it refuses the line for a VAT code without a VAT account
 		$lineSum = opret_ordrelinje($ordre_id,$vare_id,db_escape_string(shop_input_text($varenr)),$antal,db_escape_string(shop_input_text($beskrivelse)),$pris,$rabat,'100',$line_art,$momsfri,$posnr,'0','','',$discountType,'0','','','',$lager,__LINE__);
 		
 		fwrite($log,__line__." LineSum =  $lineSum\n");
+		if ($GLOBALS['opretOrdrelinjeRefusal'] !== '') { // SST-1250 refused (a VAT code without a VAT account): answer the reason (UTF-8), not the id of an earlier line of the item
+			fwrite($log,__line__." No line: " . $GLOBALS['opretOrdrelinjeRefusal'] . "\n");
+			return $GLOBALS['opretOrdrelinjeRefusal'];
+		}
 		$qtxt = "select max(id) as id from ordrelinjer where ordre_id = '$ordre_id' and vare_id = '" . (int)$vare_id . "'";
 		fwrite($log,__line__." $qtxt\n");
 		if ($r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) $linje_id = $r['id'];
