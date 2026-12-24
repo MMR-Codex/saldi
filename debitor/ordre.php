@@ -323,6 +323,8 @@
 //                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
 // 20261224 CL/MMR SST-1176 Codex final re-test: the new line carries the picked item and variant barcode (pick_item0, pick_vsc0) to Gem, which gives opret_ordrelinje() the item while the posted number is still that barcode and the item still has the variant, so the variant shown is the one saved when two items share a barcode.
 //                 An edited number drops the pick. The prefilled price follows opret_ordrelinje(): a timed offer (varetilbud) first, then an active campaign price, then the item's or variant's price.
+//                 Codex r6: the pick carries the variant itself (pick_variant0), so a 12-digit barcode beside its 0-padded twin on the same item saves the picked one.
+//                 A B2B customer's tier price (tier_price) comes before offers, as on Gem, and is shown as entered on an order incl. VAT.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -3021,8 +3023,8 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 				} else {
 					// Create the orderlinje using opret_ordrelinje
 					// SST-1176 the variant picked in the item lookup, while the number is still its barcode
-					$pickedVariantItemId = orderPickedVariantItemId((int)ifset($_POST, 'pick_item0', 0), (string)ifset($_POST, 'pick_vsc0', ''), (string)$varenr0Raw);
-					$svar = opret_ordrelinje($id, "", $varenr0Raw, $antal[0], $beskrivelse[0], $pris[0], $rabat[0], $procent[0], $art, $momsfri[0], $posnr_ny[0], 0, $incl_moms, "", "", 0, "", "", "", $lager[0], __LINE__, $pickedVariantItemId);
+					$pickedVariantId = orderPickedVariantId((int)ifset($_POST, 'pick_item0', 0), (int)ifset($_POST, 'pick_variant0', 0), (string)ifset($_POST, 'pick_vsc0', ''), (string)$varenr0Raw);
+					$svar = opret_ordrelinje($id, "", $varenr0Raw, $antal[0], $beskrivelse[0], $pris[0], $rabat[0], $procent[0], $art, $momsfri[0], $posnr_ny[0], 0, $incl_moms, "", "", 0, "", "", "", $lager[0], __LINE__, $pickedVariantId);
 
 					// If the order is created with an error display
 					if (!is_numeric($svar)) {
@@ -6898,13 +6900,14 @@ function ordreside($id, $regnskab, array $lookupPick = array())
 					#print "<input type=\"hidden\" name=\"indsat\" value=\"".$_GET['vare_id']."\">"; //For external file, this would be from?
 				} else {
 					// SST-1176 a variant picked in the lookup is prefilled from its item, its text and its own price (orderLookupPrefill())
-					$prefill = orderLookupPrefill((int)ifset($lookupPick, 'item_id', 0), (string)ifset($lookupPick, 'variant_barcode', ''), (string)$varenr[0], (string)$art);
+					$prefill = orderLookupPrefill((int)ifset($lookupPick, 'item_id', 0), (string)ifset($lookupPick, 'variant_barcode', ''), (string)$varenr[0], (string)$art, (int)$id);
 					$beskrivelse[0] = $prefill['beskrivelse'];
 					$gruppe = $prefill['gruppe'];
 					$pris[0] = $prefill['pris'];
 					print "<input type=\"hidden\" name=\"indsat\" value=\"" . $_GET['vare_id'] . "\">";
 					if ($prefill['variant_item_id']) { // SST-1176 Gem saves the picked item's variant, not another item's with the same barcode
 						print "<input type=\"hidden\" name=\"pick_item0\" value=\"" . (int)$prefill['variant_item_id'] . "\">";
+						print "<input type=\"hidden\" name=\"pick_variant0\" value=\"" . (int)$prefill['variant_id'] . "\">";
 						print "<input type=\"hidden\" name=\"pick_vsc0\" value=\"" . htmlspecialchars((string)ifset($lookupPick, 'variant_barcode', ''), ENT_QUOTES, $charset) . "\">";
 					}
 				}
@@ -6915,7 +6918,7 @@ function ordreside($id, $regnskab, array $lookupPick = array())
 						$qtxt = "select box7 from grupper where art='VG' and kodenr='$gruppe' and box7='on' and fiscal_year = '$regnaar'";
 						if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 							$momsfri[0] = $r['box7'];
-						} else {
+						} elseif (empty($prefill['pris_gross'])) { // SST-1176 a B2B tier price is saved as entered
 							$pris[0] += $pris[0] * $momssats / 100;
 						}
 					}
@@ -7575,14 +7578,19 @@ function formatOrderUnitPrice($price)
  * @param string $variantBarcode the picked variant's barcode, raw ('' when no variant was picked)
  * @param string $varenr         the item number on the new line, raw
  * @param string $art            the order's art ('DK' for a credit note gets no variant text, as in opret_ordrelinje())
- * @return array{beskrivelse: string, gruppe: int, pris: float|string, variant_item_id: int} variant_item_id is the picked item when its variant was found, else 0
+ * @param int    $orderId        ordrer.id, for the customer's B2B tier price (0: none)
+ * @return array{beskrivelse: string, gruppe: int, pris: float|string, variant_item_id: int, variant_id: int, pris_gross: bool}
+ *         variant_item_id and variant_id are the picked item and variant when the variant was found, else 0;
+ *         pris_gross is true for a B2B tier price, which opret_ordrelinje() takes as entered (incl. VAT on an order incl. VAT)
  */
-function orderLookupPrefill(int $itemId, string $variantBarcode, string $varenr, string $art): array
+function orderLookupPrefill(int $itemId, string $variantBarcode, string $varenr, string $art, int $orderId = 0): array
 {
+	global $regnaar;
+
 	$variant = NULL;
 	if ($itemId && $variantBarcode !== '') {
 		$qVsc = db_escape_string(strtoupper($variantBarcode));
-		$qtxt = "select variant_type, variant_salgspris from variant_varer where vare_id = '$itemId' and upper(variant_stregkode) = '$qVsc'";
+		$qtxt = "select id, variant_type, variant_salgspris from variant_varer where vare_id = '$itemId' and upper(variant_stregkode) = '$qVsc' order by id limit 1";
 		$variant = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 	}
 	if ($variant) {
@@ -7596,6 +7604,8 @@ function orderLookupPrefill(int $itemId, string $variantBarcode, string $varenr,
 		'gruppe'      => (int)ifset($r, 'gruppe', 0),
 		'pris'        => ifset($r, 'salgspris', ''),
 		'variant_item_id' => 0,
+		'variant_id'      => 0,
+		'pris_gross'      => false,
 	);
 	if ($variant && $r) {
 		$variantText = array();
@@ -7616,16 +7626,46 @@ function orderLookupPrefill(int $itemId, string $variantBarcode, string $varenr,
 			$prefill['pris'] = (float)$variant['variant_salgspris'];
 		}
 		$prefill['variant_item_id'] = $itemId;
+		$prefill['variant_id'] = (int)$variant['id'];
 	}
 	if ($r) {
-		// The price opret_ordrelinje() saves for a line without a typed price: a timed offer for now, else an active
-		// campaign price (not a percent campaign, which keeps the price and gives a discount), else the price above.
-		$offerPrice = orderLookupOfferPrice($r, time());
-		if ($offerPrice !== NULL) {
-			$prefill['pris'] = $offerPrice;
+		// The price opret_ordrelinje() saves for a line without a typed price: a B2B customer's nonzero tier price
+		// (taken as entered, before offers), else a timed offer for now, else an active campaign price (not a percent
+		// campaign, which keeps the price and gives a discount), else the price above.
+		$tierPrice = (float)ifset($r, 'tier_price', 0);
+		if ($tierPrice && orderIsB2B($orderId, (int)$regnaar)) {
+			$prefill['pris'] = $tierPrice;
+			$prefill['pris_gross'] = true;
+		} else {
+			$offerPrice = orderLookupOfferPrice($r, time());
+			if ($offerPrice !== NULL) {
+				$prefill['pris'] = $offerPrice;
+			}
 		}
 	}
 	return $prefill;
+}
+
+/**
+ * Whether the order's customer is in a B2B debtor group (DG box8), as opret_ordrelinje() reads it for the tier price (SST-1176).
+ *
+ * @param int $orderId    ordrer.id
+ * @param int $fiscalYear the fiscal year the debtor group is read for
+ * @return bool
+ */
+function orderIsB2B(int $orderId, int $fiscalYear): bool
+{
+	if (!$orderId) {
+		return false;
+	}
+	$qtxt = "select adresser.gruppe as debitorgruppe from adresser, ordrer where ordrer.id = '$orderId' and adresser.id = ordrer.konto_id";
+	if (!$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+		return false;
+	}
+	$qGroup = db_escape_string((string)$r['debitorgruppe']);
+	$qtxt = "select box8 from grupper where kodenr = '$qGroup' and art = 'DG' and fiscal_year = '$fiscalYear'";
+	$group = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+	return (bool)ifset($group, 'box8', '');
 }
 
 /**
@@ -7660,25 +7700,26 @@ function orderLookupOfferPrice(array $item, int $now)
 }
 
 /**
- * The item whose variant Gem saves for the new line (SST-1176): the item picked in the item lookup (pick_item0), as long
- * as the posted number is still the picked variant barcode (pick_vsc0) and that item still has a variant with it.
- * 0 otherwise (nothing picked, the number was edited, or the variant is gone), and opret_ordrelinje() looks the
- * number up as before.
+ * The variant Gem saves for the new line (SST-1176): the variant picked in the item lookup (pick_variant0 of the item
+ * pick_item0), as long as the posted number is still the picked barcode (pick_vsc0) and that variant still belongs to
+ * the item and has that barcode. 0 otherwise (nothing picked, the number was edited, or the variant is gone), and
+ * opret_ordrelinje() looks the number up as before.
  *
  * @param int    $itemId        the picked item's id from the form
+ * @param int    $variantId     the picked variant's id from the form
  * @param string $pickedBarcode the picked variant barcode from the form, raw
  * @param string $varenr        the posted item number, raw
- * @return int
+ * @return int variant_varer.id, or 0
  */
-function orderPickedVariantItemId(int $itemId, string $pickedBarcode, string $varenr): int
+function orderPickedVariantId(int $itemId, int $variantId, string $pickedBarcode, string $varenr): int
 {
 	$pickedBarcode = strtoupper(trim($pickedBarcode));
-	if ($itemId <= 0 || $pickedBarcode === '' || strtoupper(trim($varenr)) !== $pickedBarcode) {
+	if ($itemId <= 0 || $variantId <= 0 || $pickedBarcode === '' || strtoupper(trim($varenr)) !== $pickedBarcode) {
 		return 0;
 	}
 	$qBarcode = db_escape_string($pickedBarcode);
-	$qtxt = "select id from variant_varer where vare_id = '$itemId' and upper(variant_stregkode) = '$qBarcode'";
-	return db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__)) ? $itemId : 0;
+	$qtxt = "select id from variant_varer where id = '$variantId' and vare_id = '$itemId' and upper(variant_stregkode) = '$qBarcode'";
+	return db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__)) ? $variantId : 0;
 }
 
 /**
