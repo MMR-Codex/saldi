@@ -151,8 +151,10 @@ class VareGruppeModel
         global $regnaar;
 
         if ($this->id && isset($this->sentFields['fiscalYear'])) {
-            if (!is_int($this->fiscalYear) && !(is_string($this->fiscalYear) && preg_match('/\A[0-9]+\z/', $this->fiscalYear))) {
-                return "fiscalYear must be a whole number";
+            $fiscalYear = is_int($this->fiscalYear) || is_string($this->fiscalYear) ? (string)$this->fiscalYear : '';
+            // fiscal_year is an integer column (largest 2147483647)
+            if (!preg_match('/\A[0-9]{1,10}\z/', $fiscalYear) || (int)$fiscalYear > 2147483647) {
+                return "fiscalYear must be a whole number from 0 to 2147483647";
             }
             $this->fiscalYear = (int)$this->fiscalYear;
         }
