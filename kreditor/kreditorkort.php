@@ -1,5 +1,5 @@
 <?php
-// ----------kreditor/kreditorkort.php---ver 5.1.1 --- 2026-11-13 ------
+// ----------kreditor/kreditorkort.php---ver 5.1.1 --- 2026-12-24 ------
 // 	LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -59,6 +59,9 @@
 //                The form carries the version of the row its fields are drawn from, and the save compares it and writes in one transaction that locks the account first.
 //                The version comes straight after the account's id, before the contact persons, so a post that PHP cuts at max_input_vars still has it; a Gem without one is refused.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261224 CL/MMR SST-1211 A field longer than its column in adresser (FI kreditor nr. is varchar(15) in a ledger created with includes/opretfunc.php) stopped Gem with "value too long".
+//                 Gem now saves nothing, says which fields are too long and how many characters they may have, and draws the card again with what was typed.
+//                 An existing card keeps the version it was drawn with, so a colleague's save since then is still refused at the next Gem.
 
 @session_start();
 $s_id = session_id();
@@ -144,6 +147,16 @@ if ($_POST) {
 		$felt_4 = db_escape_string(trim($_POST['felt_4']));
 		$felt_5 = db_escape_string(trim($_POST['felt_5']));
 		$lukket = db_escape_string(if_isset($_POST['lukket'], 0));
+		// SST-1211: a field longer than its column stopped the save with "value too long" (a ledger created with
+		// includes/opretfunc.php has varchar(15) for e.g. FI kreditor nr.). Such a Gem saves nothing, says which
+		// fields are too long, and the card is drawn again with what was typed.
+		$typedFields = array();
+		foreach (array('firmanavn', 'addr1', 'addr2', 'postnr', 'bynavn', 'land', 'email', 'web', 'cvrnr', 'tlf', 'mobile', 'bank_navn', 'bank_reg',
+			'bank_konto', 'swift', 'bank_fi', 'felt_1', 'felt_2', 'felt_3', 'felt_4', 'felt_5', 'notes') as $field) {
+			$typedFields[$field] = trim((string)ifset($_POST, $field, ''));
+		}
+		$tooLong = kreditorFieldsTooLong($typedFields, kreditorFieldWidths(), $charset);
+		$keepTyped = (bool)$tooLong;
 
 
 		if (substr($ny_kontonr, 0, 1) == "=") {
@@ -167,7 +180,7 @@ if ($_POST) {
 
 
 		## Tildeler aut kontonr hvis det ikke er angivet
-		if (($firmanavn) && (($ny_kontonr < 1) || (!$ny_kontonr))) {
+		if (!$tooLong && ($firmanavn) && (($ny_kontonr < 1) || (!$ny_kontonr))) {
 			if (!$id) $id = "0";
 			$ny_kontonr = kreditorNextKontonr($id);
 			print "<BODY onLoad=\"javascript:alert('Kontonummer $ny_kontonr tildelt automatisk')\">\n";
@@ -177,7 +190,23 @@ if ($_POST) {
 		############################
 		if (!$kreditmax) $kreditmax = 0;
 		if (!$betalingsdage) $betalingsdage = 0;
-		if ($id == 0) {
+		if ($tooLong) {
+			$fieldLabels = array(
+				'firmanavn' => findtekst('646|Navn', $sprog_id), 'addr1' => findtekst('361|Adresse', $sprog_id), 'addr2' => findtekst('362|Adresse 2', $sprog_id),
+				'postnr' => findtekst('363|Postnr./By', $sprog_id), 'bynavn' => findtekst('363|Postnr./By', $sprog_id), 'land' => findtekst('364|Land', $sprog_id),
+				'email' => findtekst('402|E-mail', $sprog_id), 'web' => findtekst('367|Hjemmeside', $sprog_id), 'cvrnr' => findtekst('376|CVR-nr.', $sprog_id),
+				'tlf' => findtekst('377|Telefon', $sprog_id), 'mobile' => findtekst('378|Mobil', $sprog_id), 'bank_navn' => findtekst('662|Bank', $sprog_id),
+				'bank_reg' => findtekst('2227|Reg. nr.', $sprog_id), 'bank_konto' => findtekst('440|Konto', $sprog_id), 'swift' => findtekst('2228|SWIFT nr.', $sprog_id),
+				'bank_fi' => findtekst('1177|FI kreditor nr.', $sprog_id), 'felt_1' => findtekst(302, $sprog_id), 'felt_2' => findtekst(303, $sprog_id),
+				'felt_3' => findtekst(304, $sprog_id), 'felt_4' => findtekst(305, $sprog_id), 'felt_5' => findtekst(306, $sprog_id), 'notes' => findtekst(659, $sprog_id),
+			);
+			$tooLongList = array();
+			foreach ($tooLong as $field => $width) {
+				$tooLongList[] = $fieldLabels[$field] . ' (' . sprintf(findtekst('common.max_characters|højst %s tegn', $sprog_id), $width) . ')';
+			}
+			$tooLongText = findtekst('creditor.card.fields_too_long|Kreditoren er ikke gemt, fordi disse felter er for lange: %s. Ret dem, og klik Gem/opdatér igen.', $sprog_id);
+			print "<script>alert(" . jsString(array(sprintf($tooLongText, implode(', ', $tooLongList)))) . ");</script>\n";
+		} elseif ($id == 0) {
 			$qtxt = "select id from adresser where kontonr = '$ny_kontonr' and art = 'K'";
 			if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 				#			if ($r['id']) {
@@ -384,6 +413,22 @@ if ($id > 0) {
 	$betalingsdage = 8;
 	$betalingsbet = "Netto\n";
 }
+$kontonrShown = $kontonr;
+if (!empty($keepTyped)) {
+	// SST-1211: the Gem was refused for a field that is too long, so the card shows what was typed, to be corrected.
+	// An existing card keeps the version it was drawn with (posted), so a colleague's save since then is still caught at the next Gem.
+	foreach ($typedFields as $field => $value) {
+		$$field = htmlspecialchars($value, ENT_QUOTES, $charset);
+	}
+	$kontonrShown = htmlspecialchars(trim((string)ifset($_POST, 'ny_kontonr', '')), ENT_QUOTES, $charset);
+	$betalingsbet = htmlspecialchars((string)ifset($_POST, 'betalingsbet', ''), ENT_QUOTES, $charset);
+	$betalingsdage = htmlspecialchars((string)ifset($_POST, 'betalingsdage', ''), ENT_QUOTES, $charset);
+	list($erh) = explode(" = ", (string)ifset($_POST, 'erh', ''));
+	$kreditmax = usdecimal((string)ifset($_POST, 'kreditmax', ''));
+	list($gruppe) = explode(':', (string)ifset($_POST, 'gruppe', ''));
+	$gruppe = (int)$gruppe;
+	$lukket = ifset($_POST, 'lukket', '') ? 'checked' : '';
+}
 
 #		$addr1=htmlentities(stripslashes(trim($r['addr1'])));
 
@@ -391,7 +436,15 @@ if ($id > 0) {
 $kreditmax = dkdecimal($kreditmax);
 print "<form name=kreditorkort id='kreditorkortForm' action=kreditorkort.php method=post>\n";
 print "<input type=hidden name=id value='$id'>\n";
-print account_card_version_field($accountCard);
+if (!empty($keepTyped) && $id > 0) {
+	$postedVersion = ifset($_POST, 'card_version', '');
+	if (!is_string($postedVersion) || !preg_match('/^[0-9a-f]{32}$/', $postedVersion)) {
+		$postedVersion = '';
+	}
+	print "<input type=hidden name=card_version value='$postedVersion'>\n";
+} else {
+	print account_card_version_field($accountCard);
+}
 print "<input type=hidden name=kontonr value='$kontonr'>\n";
 print "<input type=hidden name=ordre_id value='$ordre_id'>\n";
 print "<input type=hidden name=returside value='$returside'>\n";
@@ -399,7 +452,7 @@ print "<input type=hidden name=fokus value='$fokus'>\n";
 $bg = $bgcolor5;
 print "<tr bgcolor=$bg><td valign=\"top\" height=\"250px\"><table border=\"0\" width=\"100%\"><tbody>\n"; # tabel 1.2.1 ->
 $bg = $bgcolor5;
-print "<tr bgcolor=$bg><td>" . findtekst('1176|Leverandørnr.', $sprog_id) . "</td><td><input class=\"inputbox\" type=text size=25 name=ny_kontonr value=\"$kontonr\" onchange=\"javascript:docChange = true;\" title=\"Tast CVR-nr. omsluttet af *, +, eller / for at importere data fra Erhvervsstyrelsen (Data leveres af CVR API)\" style=\"background-image: url('../img/search-white.png'); background-repeat: no-repeat; background-position: right;\"></td></tr>\n";
+print "<tr bgcolor=$bg><td>" . findtekst('1176|Leverandørnr.', $sprog_id) . "</td><td><input class=\"inputbox\" type=text size=25 name=ny_kontonr value=\"$kontonrShown\" onchange=\"javascript:docChange = true;\" title=\"Tast CVR-nr. omsluttet af *, +, eller / for at importere data fra Erhvervsstyrelsen (Data leveres af CVR API)\" style=\"background-image: url('../img/search-white.png'); background-repeat: no-repeat; background-position: right;\"></td></tr>\n";
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
 print "<tr bgcolor=$bg><td>" . findtekst('646|Navn', $sprog_id) . "</td><td><input class=\"inputbox\" type=text size=25 name=firmanavn value=\"$firmanavn\" onchange=\"javascript:docChange = true;\"></td></tr>\n"; #20210707
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
