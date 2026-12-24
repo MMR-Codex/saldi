@@ -13,6 +13,7 @@
 //
 // History:
 // 20261224 CL/MMR SST-1247 Created.
+// 20261224 CL/MMR SST-1247 Another row with the same serial number, a line flag of '0' and an earlier krediter() copy (Codex round 1).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -198,6 +199,99 @@ final class SerialReturnRestoreTest extends CharacterizationTestCase
         $again = $this->returnOrder($debtor, $item, [$saleLine], 'PO');
         self::assertSame('OK', $this->deliver($again, 'page')['returned']);
         self::assertSame([$sn], $this->inStock($item), 'a second POS return put the serial number back again');
+    }
+
+    /** @return array<string, array{bool, string}> */
+    public static function firstReturns(): array
+    {
+        return [
+            'credit note, without batch control' => [false, 'DK'],
+            'credit note, with batch control'    => [true, 'DK'],
+            'order, without batch control'       => [false, 'DO'],
+            'order, with batch control'          => [true, 'DO'],
+            'POS order, with batch control'      => [true, 'PO'],
+        ];
+    }
+
+    /**
+     * Another row of the item with the same serial number (another purchase, sold on another line) is newer than the
+     * sold one. It is not a copy of this sale's return, so the first return still puts the serial number back.
+     */
+    #[DataProvider('firstReturns')]
+    public function testAnotherRowWithTheSameSerialNumberDoesNotHideAFirstReturn(bool $batch, string $art): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem($batch);
+        $saleLine = $this->soldSerials($debtor, $item, ['SN-A']);
+        $purchase = self::$fx->creditorOrder(self::$fx->creditor(), [['item' => $item, 'antal' => 1]], ['status' => 3]);
+        $otherSaleLine = $this->soldSerials($debtor, $item, []);
+        self::rows(
+            'INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, $2, $3, 0, 1, $4)',
+            [$item['id'], self::lineIds($purchase['id'])[0], $otherSaleLine, 'SN-A']
+        );
+        $return = $this->returnOrder($debtor, $item, [$saleLine], $art);
+        $this->markForReturn($item, ['SN-A'], $saleLine);
+
+        $res = $this->deliver($return, 'page');
+
+        self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
+        self::assertSame(['SN-A'], $this->inStock($item));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function zeroFlagReturns(): array
+    {
+        return ['credit note' => ['DK'], 'order' => ['DO']];
+    }
+
+    /**
+     * A return line whose serial flag is '0' (levering() reads it as not set) of an item with batch control: krediter()
+     * puts the serial number back, once, and a second return of the line does not put it back again.
+     */
+    #[DataProvider('zeroFlagReturns')]
+    public function testALineFlagOfZeroIsPutBackOnceWithBatchControl(string $art): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem(true);
+        $saleLine = $this->soldSerials($debtor, $item, ['SN-A']);
+        $first = $this->returnOrder($debtor, $item, [$saleLine], $art);
+        self::rows("UPDATE ordrelinjer SET serienr = '0' WHERE ordre_id = $1", [$first]);
+        $this->markForReturn($item, ['SN-A'], $saleLine);
+
+        self::assertSame('OK', $this->deliver($first, 'page')['returned']);
+        self::assertSame(['SN-A'], $this->inStock($item));
+
+        $second = $this->returnOrder($debtor, $item, [$saleLine], $art);
+        self::rows("UPDATE ordrelinjer SET serienr = '0' WHERE ordre_id = $1", [$second]);
+        self::assertSame('OK', $this->deliver($second, 'page')['returned']);
+        self::assertSame(['SN-A'], $this->inStock($item), 'a second return put the serial number back again');
+    }
+
+    /**
+     * A serial number put back by krediter() before this change (its copy has kobslinje_id = the return line, whose
+     * kred_linje_id is the sold line) counts as back: a new return of the line does not put it back again.
+     */
+    public function testACopyMadeByKrediterBeforeCountsAsBack(): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem(false);
+        $saleLine = $this->soldSerials($debtor, $item, ['SN-A']);
+        $earlier = $this->returnOrder($debtor, $item, [$saleLine], 'DK');
+        self::rows('UPDATE ordrer SET status = 3 WHERE id = $1', [$earlier]);
+        $this->markForReturn($item, ['SN-A'], $saleLine);
+        self::rows(
+            'INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, $2, 0, 0, 0, $3)',
+            [$item['id'], self::lineIds($earlier)[0], 'SN-A']
+        );
+        $before = $this->serialRows($item);
+
+        $again = $this->returnOrder($debtor, $item, [$saleLine], 'DK');
+        $res = $this->deliver($again, 'page');
+
+        self::assertSame(['SN-A'], $this->inStock($item), 'the return put the serial number back again: ' . json_encode($res));
+        self::assertTrue($res['exited']);
+        self::assertStringContainsString("alert('Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 1)')", $res['printed']);
+        self::assertSame($before, $this->serialRows($item));
     }
 
     /**
