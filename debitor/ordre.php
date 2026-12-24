@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-21 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -253,6 +253,8 @@
 //                 There no order counts as a webshop order, so the delivery fields are filled as on any other order.
 // 20261218 CL/MMR SD-665 An empty, blank or text Pos. on an order line counts as 0 again (PHP 7 behaviour), so Gem and Opslag no longer stop with «Unsupported operand types: string * int»; the minus hint is read where it is shown, so it also appears for the first line.
 // 20261221 CL/MMR SD-665 The discount alert «Intet varenummer til kontering af øredifferencer ved rabat» reads its text where it is shown, so it is no longer empty (review of PR #1487).
+// 20261224 CL/MMR SST-1245 On an order incl. VAT the price preview of a picked item uses the rate the line gets on Gem (order_line_vat_rate()), not always the order's rate.
+//                 A sales account with a lower VAT rate than the order (e.g. 12 % against 25 %) no longer previews 125,00 for a line saved and shown as 112,00.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -467,6 +469,7 @@ include_once(__DIR__ . '/orderIncludes/defaultInvoiceDate.php');
 include_once(__DIR__ . '/orderIncludes/orderLineReplay.php');
 include_once(__DIR__ . '/orderIncludes/einvoiceCvr.php');
 include_once(__DIR__ . '/../includes/stdFunc/orderLinePositions.php');
+include_once(__DIR__ . '/../includes/stdFunc/orderLineVatRate.php'); // SST-1245
 
 // AJAX endpoint: clear persisted delivery address fields for an order (ntr variant)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['clear_delivery']) && isset($_POST['id']) && is_numeric($_POST['id'])) {
@@ -6728,7 +6731,8 @@ function ordreside($id, $regnskab)
 						if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 							$momsfri[0] = $r2['box7'];
 						} else {
-							$pris[0] += $pris[0] * $momssats / 100;
+							// SST-1245 the rate the line gets on Gem (the item group's sales account, capped at the order's rate), not always the order's
+							$pris[0] += $pris[0] * order_line_vat_rate($id, $gruppe, $momssats, $regnaar) / 100;
 						}
 					}
 				}
