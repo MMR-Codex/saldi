@@ -21,6 +21,7 @@
 // 20261224 CL/MMR SST-1176 Codex r6: a 12-digit barcode beside its 0-padded twin on the same item saves the picked variant, in both insertion orders.
 //                 A B2B customer's tier price comes before offers on the new line, as on Gem.
 // 20261224 CL/MMR SST-1176 Codex r7: a B2B customer with tier price 0 and no offer gets the item's or variant's price on Gem, not 0; a typed 0 stays 0.
+// 20261224 CL/MMR SST-1176 Codex r8: a cost under 1 kr. on a VAT-liable item with a price is kept on Gem, and opret_ordrelinje() raises no warning.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -524,5 +525,60 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
             $this->assertSame((string)$item['variant_id'], (string)$lines[0]['variant_id']);
             $this->assertEqualsWithDelta($saved, (float)$lines[0]['pris'], 0.001, "typed $typed with tier price $tier");
         }
+    }
+
+    /**
+     * A VAT-liable item with a price and a cost under 1 kr. (0.50) keeps that cost on Gem. opret_ordrelinje() read the
+     * sales price from the VAT lookup's row, so the cost was taken as a margin fraction (40 * 0.50 = 20) with a warning.
+     * An item with sales price 0 still takes such a cost as a margin fraction (fast_db).
+     */
+    public function test_a_cost_under_1_kr_is_kept_on_an_item_with_a_price(): void
+    {
+        foreach ([true, false] as $b2b) {
+            $this->b2b($b2b);
+            foreach ([false, true] as $variant) {
+                if ($variant) {
+                    $item = $this->itemWithVariant();
+                } else {
+                    $item = self::$fx->item(['beskrivelse' => 'SST1176 almindelig', 'salgspris' => 40.00]);
+                    $this->items[] = (int)$item['id'];
+                }
+                self::rows('UPDATE varer SET kostpris = 0.5, tier_price = 0 WHERE id = $1', [$item['id']]);
+                $orderId = $this->emptyOrder();
+                $picked = $this->page("id=$orderId&vare_id={$item['id']}" . ($variant ? '&vsc=' . urlencode($item['barcode']) : ''));
+                $form = PageForm::fields($picked['html'], 'ordre');
+                $form['save'] = 'Gem';
+                $saved = $this->page("id=$orderId", $form);
+
+                $label = ($b2b ? 'B2B ' : '') . ($variant ? 'variant' : 'ordinary item');
+                // (includes/ordrefunc.php also warns on a tenant with a form language but no VSPR group, before and after SST-1176)
+                $this->assertSame([], array_values(array_filter($saved['warnings'], static fn(string $w): bool => str_contains($w, 'ordrefunc.php') && str_contains($w, 'salgspris'))), "$label: no warning about salgspris in opret_ordrelinje()");
+                $line = self::one('SELECT variant_id, pris::float8 AS pris, kostpris::float8 AS kostpris, fast_db::float8 AS fast_db FROM ordrelinjer WHERE ordre_id = $1 AND posnr > 0', [$orderId]);
+                $this->assertNotNull($line, "$label: Gem adds the line");
+                $this->assertEqualsWithDelta($variant ? 80.0 : 40.0, (float)$line['pris'], 0.001, "$label: price");
+                $this->assertEqualsWithDelta(0.5, (float)$line['kostpris'], 0.001, "$label: the cost is kept");
+                $this->assertEqualsWithDelta(0.0, (float)$line['fast_db'], 0.001, "$label: no margin fraction");
+                if ($variant) {
+                    $this->assertSame((string)$item['variant_id'], (string)$line['variant_id']);
+                }
+            }
+        }
+
+        // Control: sales price 0 and cost 0.50 is a margin fraction of the typed price, as before.
+        $this->b2b(false);
+        $item = self::$fx->item(['beskrivelse' => 'SST1176 nulpris', 'salgspris' => 0.00]);
+        $this->items[] = (int)$item['id'];
+        self::rows('UPDATE varer SET kostpris = 0.5 WHERE id = $1', [$item['id']]);
+        $orderId = $this->emptyOrder();
+        $picked = $this->page("id=$orderId&vare_id={$item['id']}");
+        $form = PageForm::fields($picked['html'], 'ordre');
+        $form['pris0'] = '100';
+        $form['save'] = 'Gem';
+        $this->page("id=$orderId", $form);
+        $line = self::one('SELECT pris::float8 AS pris, kostpris::float8 AS kostpris, fast_db::float8 AS fast_db FROM ordrelinjer WHERE ordre_id = $1 AND posnr > 0', [$orderId]);
+        $this->assertNotNull($line);
+        $this->assertEqualsWithDelta(100.0, (float)$line['pris'], 0.001);
+        $this->assertEqualsWithDelta(0.5, (float)$line['fast_db'], 0.001, 'a zero-priced item takes the cost as a margin fraction');
+        $this->assertEqualsWithDelta(50.0, (float)$line['kostpris'], 0.001);
     }
 }
