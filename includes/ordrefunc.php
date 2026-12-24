@@ -218,6 +218,8 @@
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
 // 20261224 CL/MMR SST-1238 opret_ordrelinje(): the item number and unit read from the item card are escaped with db_escape_string(..., false), so a LATIN9 ledger keeps their bytes on the order line.
 //                 The found-item block in opret_ordrelinje() has braces on its multiline if bodies (Codex).
+// 20261224 CL/MMR SST-1241 opret_ordrelinje() escapes the item card's text and its text in the order language with db_escape_string(..., false), so a LATIN9 ledger keeps their bytes.
+//                 The till's merge of a repeated scan looks the line up by that escaped text as it is instead of escaping it again, so an item with an apostrophe in its text gets quantity 2 on a second scan.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -4535,13 +4537,13 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 			}
 		}
 		if (!$beskrivelse) {
-			$beskrivelse = db_escape_string(trim($r['beskrivelse']));
+			$beskrivelse = db_escape_string(trim($r['beskrivelse']), false); # SST-1241 read from the database: already in the connection encoding
 			if ($formularsprog) {
 				$r2 = db_fetch_array(db_select("select kodenr from grupper where art='VSPR' and box1 = '$formularsprog'", __FILE__ . " linje " . __LINE__));
 				$kodenr = $r2['kodenr'] * 1;
 				$r2 = db_fetch_array(db_select("select tekst from varetekster where sprog_id='$kodenr' and vare_id='$vare_id'", __FILE__ . " linje " . __LINE__));
 				if ($r2['tekst']) {
-					$beskrivelse = db_escape_string($r2['tekst']);
+					$beskrivelse = db_escape_string($r2['tekst'], false);
 				}
 			}
 		}
@@ -4696,11 +4698,12 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 			alert($alerttxt);
 		}
 	}
-	if ($linje_id && $art == 'DO')
+	if ($linje_id && $art == 'DO') {
 		$tmp = "id='$linje_id'";
-	elseif ($art == 'PO') {
+	} elseif ($art == 'PO') {
 		$tmp = "vare_id = '$vare_id' and ordre_id='$id' and pris='$pris' and rabat='$rabat_ny' and variant_id='$variant_id' ";
-		$tmp .= "and beskrivelse = '" . db_escape_string($beskrivelse) . "' and tilfravalg='$tilfravalgNy' and barcode = '$barcodeNew'";
+		# SST-1241 $beskrivelse is escaped already (the item card's text above, or the till's escaped text field), as the insert below stores it
+		$tmp .= "and beskrivelse = '$beskrivelse' and tilfravalg='$tilfravalgNy' and barcode = '$barcodeNew'";
 	}
 	#	fwrite ($log,__line__." $tmp\n");
 	$qtxt = "select rabat,posnr,id,antal from ordrelinjer where $tmp";
