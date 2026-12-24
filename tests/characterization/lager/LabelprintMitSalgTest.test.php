@@ -144,7 +144,7 @@ final class LabelprintMitSalgTest extends CharacterizationTestCase
         $sid = 'chartest1165' . bin2hex(random_bytes(8));
         $this->sessions[] = $sid;
 
-        $res = $this->runChildJson('run_labelprint_page.php', [
+        $res = $this->runChildJson('run_labelprint_mitsalg_page.php', [
             str_replace('ROW', (string)$this->labelRow, $query), $sid, self::ACCOUNT . '|' . CharacterizationEnv::testDb(),
         ]);
 
@@ -176,7 +176,7 @@ final class LabelprintMitSalgTest extends CharacterizationTestCase
         $sid = CharacterizationEnv::sessionId();
         self::assertCount(1, $this->onlineRows($sid), 'the seeded user session');
 
-        $res = $this->runChildJson('run_labelprint_page.php', ['labelName=Probe&varenr=knsil' . self::ACCOUNT, $sid, '']);
+        $res = $this->runChildJson('run_labelprint_mitsalg_page.php', ['labelName=Probe&varenr=knsil' . self::ACCOUNT, $sid, '']);
 
         $html = (string)$res['html'];
         self::assertStringNotContainsString('Uforudset', $html, 'no database error');
