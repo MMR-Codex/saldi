@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- finans/kassekladde.php --- ver 5.1.1 --- 2026-12-17 ---
+// --- finans/kassekladde.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -291,6 +291,9 @@
 //                The message tells the user to enter its postings; a credit note and a new invoice would cancel revenue that was never posted (Codex on PR #1199).
 // 20261217 CL/MMR SST-1055 The "Balance Diff", "u/m" and "Position" headers get padding and do not wrap, so they no longer run together in a narrow window.
 //                 The drag handle is centred under "Position".
+// 20261224 CL/MMR SST-1212 A name in Debet or Kredit that matches more than one account opens Finansopslag after the save has checked every line, not in the middle of it (kassekladde_includes/financeNameSearch.php).
+//                 The way back (an account, or Tilbage) saves the typed lines; a second name gets its own Finansopslag first, and a refused save opens none and shows the names as typed.
+//                 A name still in the field when a lookup comes back is stored as its one account, or as the account the line had, not as 0.
 
 require_once __DIR__ . '/kassekladde_includes/columnLayout.php';
 
@@ -302,6 +305,7 @@ require_once __DIR__ . '/kassekladde_includes/bilagNumber.php';
 require_once __DIR__ . '/kassekladde_includes/printText.php';
 require_once __DIR__ . '/kassekladde_includes/journalSaveLock.php';
 require_once __DIR__ . '/kassekladde_includes/sorting.php';
+require_once __DIR__ . '/kassekladde_includes/financeNameSearch.php';
 require_once __DIR__ . '/bogfor_includes/postingRules.php';
 require_once __DIR__ . '/../includes/stdFunc/ordersWaitingForHent.php';
 
@@ -1073,6 +1077,11 @@ if ($_GET) {
 	$kredit[$x]      =  trim(ifset($kredit, $x, ''));
 	$faktura[$x]     =  trim(ifset($faktura, $x, ''));
 	$belob[$x]       =  trim(ifset($belob, $x, ''));
+	// SST-1212 a name that is still in the field (Tilbage from Opslag pressed on a typed name) is not stored as 0
+	if ($kladde_id) {
+		$debet[$x]  = kkResolveReturnedAccountName($kladde_id, $id[$x], 'debet', $d_type[$x], $debet[$x], $regnaar);
+		$kredit[$x] = kkResolveReturnedAccountName($kladde_id, $id[$x], 'kredit', $k_type[$x], $kredit[$x], $regnaar);
+	}
 	$existing_row = null;
 
 	// Persistent Sorting (SST-856): only a click on a header link carries a direction, so only that may
@@ -1163,6 +1172,12 @@ if ($_GET) {
 			// Back from a lookup page (an invoice row, Indsæt, an account). The lookup POST staged and checked the other lines and
 			// this line was checked just above, so this GET may move them into the journal like a save.
 			if (!empty($_SESSION['kk_lookup_staged'][$kladde_id])) $kkStaged = true;
+			// SST-1212 Another line of the same save had a name that matched more than one account: its Finansopslag opens
+			// first, and the lines are saved when the last one comes back
+			if (!empty($kkStaged) && kkFinanceLookupQueued($kladde_id)) {
+				if ($fejl) kkFinanceLookupQueueRestore($kladde_id);
+				else kkOpenNextFinanceLookup($kladde_id);
+			}
 		}
 		if ($fejl)
 			$submit = 'save';
@@ -1234,7 +1249,7 @@ if ($_POST) {
 			// This request stages the lines itself, so opdater() below may move them into the journal
 			$kkStaged = true;
 			// A lookup page opened before this request no longer returns to the lines it replaces (see 'lookup' below)
-			unset($_SESSION['kk_lookup_staged'][$kladde_id]);
+			unset($_SESSION['kk_lookup_staged'][$kladde_id], $_SESSION['kk_lookup_queue'][$kladde_id]);
 		}
 		if (isset($_POST['cancelSimulation']) && $_POST['cancelSimulation']) {
 			db_modify("delete from simulering where kladde_id=$kladde_id", __FILE__ . " linje " . __LINE__);
@@ -1881,6 +1896,12 @@ if ($_POST) {
 						$submit = 'save';
 				}
 			}
+			// SST-1212 A name in Debet or Kredit matched more than one account: every line is checked now, so Finansopslag
+			// opens for it, and its way back saves the lines. A refused save opens nothing and shows the names as typed.
+			if ($kladde_id && kkFinanceLookupQueued($kladde_id)) {
+				if ($fejl) kkFinanceLookupQueueRestore($kladde_id);
+				elseif ($submit !== 'lookup') kkOpenNextFinanceLookup($kladde_id);
+			}
 			if ($submit === 'lookup') {
 				// Every other line was staged and checked above (a refused one never gets here), and the lookup page comes
 				// back with a GET that must save the chosen value, so that GET may run opdater() (see the GET path).
@@ -2051,7 +2072,7 @@ if (!$fejl && $kladde_id) {
 				db_modify("delete from tmpkassekl where kladde_id=$kladde_id and lobenr not in (" . implode(',', $kk_refused) . ")", __FILE__ . " linje " . __LINE__);
 			} else {
 				db_modify("delete from tmpkassekl where kladde_id=$kladde_id", __FILE__ . " linje " . __LINE__);
-				unset($_SESSION['kk_lookup_staged'][$kladde_id]);
+				unset($_SESSION['kk_lookup_staged'][$kladde_id], $_SESSION['kk_lookup_queue'][$kladde_id]);
 			}
 		} else {
 			initializePositions($kladde_id);
@@ -2066,12 +2087,12 @@ if (!$fejl && $kladde_id) {
 			// SST-888 (review) the staged rows live for this request only: keeping them for later page
 			// loads hid the journal's own lines from the form and handed another session their contents
 			db_modify("delete from tmpkassekl where kladde_id=$kladde_id", __FILE__ . " linje " . __LINE__);
-			unset($_SESSION['kk_lookup_staged'][$kladde_id]);
+			unset($_SESSION['kk_lookup_staged'][$kladde_id], $_SESSION['kk_lookup_queue'][$kladde_id]);
 		}
 	} else {
 		# SST-888 (review) an exact resend leaves the staging table alone: it still holds the lines a refused
 		# save kept for the form, and this request has staged nothing of its own.
-		unset($_SESSION['kk_lookup_staged'][$kladde_id]);
+		unset($_SESSION['kk_lookup_staged'][$kladde_id], $_SESSION['kk_lookup_queue'][$kladde_id]);
 	}
 	// SD-716: the save came from the paper-clip of a line without a document, so open the pool for that line now.
 	// A clip dropped on the new line comes here too, with kkLinkFrom set.
@@ -4706,6 +4727,10 @@ if (($bogfort && $bogfort != '-') || $udskriv) {
 				}
 				if ($i == 1) {
 					$debet = $findarray[0];
+				} elseif ($i > 1 && kkQueueFinanceLookup($kladde_id, $lobenr, 'debe', $findarray)) {
+					// SST-1212 Finansopslag opens once the save has checked every line; this line is checked with its saved account
+					$debet = kkSavedAccount($kladde_id, $id, 'debet');
+					if (!$debet) $debet = 0;
 				} elseif ($i > 1) {
 					include(__DIR__ . '/kassekladde_includes/financeLookup.php');
 					financeLookup($findarray, 'firmanavn', $fokus, $opslag_id, $id, $kladde_id, $bilag, $dato, $beskrivelse, $d_type, $debet, $k_type, $kredit, $faktura, $belob, $momsfri, $afd, $projekt, $ansat, $valuta, $forfaldsdato, $betal_id, $lobenr);
@@ -4727,8 +4752,13 @@ if (($bogfort && $bogfort != '-') || $udskriv) {
 						$i++;
 					}
 				}
-				if ($i == 1) $kredit = $findarray[0]; //20240523
-				elseif ($i > 1) {
+				if ($i == 1) {
+					$kredit = $findarray[0]; //20240523
+				} elseif ($i > 1 && kkQueueFinanceLookup($kladde_id, $lobenr, 'kred', $findarray)) {
+					// SST-1212 as for Debet above
+					$kredit = kkSavedAccount($kladde_id, $id, 'kredit');
+					if (!$kredit) $kredit = 0;
+				} elseif ($i > 1) {
 					include(__DIR__ . '/kassekladde_includes/financeLookup.php');
 					financeLookup($findarray, 'firmanavn', $fokus, $opslag_id, $id, $kladde_id, $bilag, $dato, $beskrivelse, $d_type, $debet, $k_type, $kredit, $faktura, $belob, $momsfri, $afd, $projekt, $ansat, $valuta, $forfaldsdato, $betal_id, $lobenr);
 				}

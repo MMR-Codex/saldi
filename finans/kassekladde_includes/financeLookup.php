@@ -1,4 +1,6 @@
 <?php
+// 20261224 CL/MMR SST-1212 Tilbage carries the line back with every menu (classic and S came back with fokus and kladde_id only, so the staged lines were not saved).
+//                 Tilbage sends the line's date (it sent 0), and every link carries Forfaldsdato and Betalings-id, with each value URL-encoded.
 if (!function_exists('financeLookup')) {
 function financeLookup($find,$sort,$fokus,$opslag_id,$id,$kladde_id,$bilag,$dato,$beskrivelse,$d_type,$debet,$k_type,$kredit,$faktura,$belob,$momsfri,$afd,$projekt,$ansat,$valuta,$forfaldsdato,$betal_id,$lobenr) {
 
@@ -17,23 +19,37 @@ function financeLookup($find,$sort,$fokus,$opslag_id,$id,$kladde_id,$bilag,$dato
 	$spantekst=NULL;
 
 	if (!isset($lobenr))$lobenr=NULL;
-	if (!isset ($datodato)) $datodato = 0;
 	if (!isset ($x)) $x = NULL;
 #	$beskrivelse=htmlentities($beskrivelse,ENT_QUOTES,$charset);
 	$beskrivelse=urlencode($beskrivelse);
-	$d_type=trim($d_type);
-	$debet=trim($debet);
-	$k_type=trim($k_type);
-	$kredit=trim($kredit);
+	$d_type=urlencode(trim((string)$d_type));
+	$debet=urlencode(trim((string)$debet));
+	$k_type=urlencode(trim((string)$k_type));
+	$kredit=urlencode(trim((string)$kredit));
 #	$faktura=htmlentities($faktura,ENT_QUOTES,$charset);
 	$faktura=urlencode($faktura);
-	$belob=trim($belob);
+	$belob=urlencode(trim((string)$belob));
 	if ($bilag=="-") $bilag="0"; #<- 2009.05.14
+	// SST-1212 the links carry the line's values encoded: they now also come from the staged line (tmpkassekl)
+	$fokusUrl=urlencode((string)$fokus);
+	$id=urlencode((string)$id);
+	$bilag=urlencode((string)$bilag);
+	$dato=urlencode((string)$dato);
+	$momsfri=urlencode((string)$momsfri);
+	$afd=urlencode((string)$afd);
+	$projekt=urlencode((string)$projekt);
+	$ansat=urlencode((string)$ansat);
+	$valuta=urlencode((string)$valuta);
+	$forfaldsdato=urlencode((string)$forfaldsdato);
+	$betal_id=urlencode((string)$betal_id);
+	$lobenr=urlencode((string)$lobenr);
+	// SST-1212 the same way back as an account link, with the line as it came, so the staged lines are saved
+	$tilbage="kassekladde.php?fokus=$fokusUrl&kladde_id=$kladde_id&id=$id&bilag=$bilag&dato=$dato&beskrivelse=$beskrivelse&d_type=$d_type&debet=$debet&k_type=$k_type&kredit=$kredit&faktura=$faktura&belob=$belob&momsfri=$momsfri&afd=$afd&projekt=$projekt&ansat=$ansat&valuta=$valuta&forfaldsdato=$forfaldsdato&betal_id=$betal_id&lobenr=$lobenr";
 	if ($menu=='T') {
 		include_once '../includes/top_menu.php';
 		include_once '../includes/top_header.php';
 		print "<div id=\"header\">
-		<div class=\"headerbtnLft\"><a href='kassekladde.php?fokus=$fokus&kladde_id=$kladde_id&id=$id&bilag=$bilag&dato=$datodato&beskrivelse=$beskrivelse&d_type=$d_type&debet=$debet&k_type=$k_type&kredit=$kredit&faktura=$faktura&belob=$belob&momsfri=$momsfri&afd=$afd&projekt=$projekt&ansat=$ansat&valuta=$valuta&lobenr=$lobenr' class=\"button red small left\" accesskey=L>".findtekst('30|Tilbage', $sprog_id)."</a></div>
+		<div class=\"headerbtnLft\"><a href='$tilbage' class=\"button red small left\" accesskey=L>".findtekst('30|Tilbage', $sprog_id)."</a></div>
 		<span class=\"headerTxt\">".findtekst('2170|Finansopslag', $sprog_id)."</span>";
 		print "<div class=\"headerbtnRght\"></div>";
 		print "</div><!-- end of header -->
@@ -41,7 +57,7 @@ function financeLookup($find,$sort,$fokus,$opslag_id,$id,$kladde_id,$bilag,$dato
 			print  "<table class='dataTable2' border='0' cellspacing='1' align='center';>";
 	} elseif ($menu=='S') {
 		print"<table width='100%' align='center' border='0' cellspacing='2' cellpadding='0'><tbody>";
-		print"<td width='10%'><a href='kassekladde.php?fokus=$fokus&kladde_id=$kladde_id' accesskey=L>
+		print"<td width='10%'><a href='$tilbage' accesskey=L>
 			  <button style='$buttonStyle; width:100%' onMouseOver=\"this.style.cursor = 'pointer'\">".findtekst('30|Tilbage', $sprog_id)."</button></a></td>\n";
 		print"<td width='80%' style=$topStyle align=center>".findtekst('2170|Finansopslag', $sprog_id)."</td>\n";
 		print"<td width='10%' style=$topStyle align='right'><br></td>\n";
@@ -49,7 +65,7 @@ function financeLookup($find,$sort,$fokus,$opslag_id,$id,$kladde_id,$bilag,$dato
 		print"</td></tr>\n";
 	} else {
 		print"<table width=\"100%\" align=\"center\" border=\"0\" cellspacing=\"2\" cellpadding=\"0\"><tbody>";
-		print"<td width=\"10%\" $top_bund><a href='kassekladde.php?fokus=$fokus&kladde_id=$kladde_id' accesskey=L>".findtekst('30|Tilbage', $sprog_id)."</a></td>\n";
+		print"<td width=\"10%\" $top_bund><a href='$tilbage' accesskey=L>".findtekst('30|Tilbage', $sprog_id)."</a></td>\n";
 		print"<td width=\"80%\" $top_bund>".findtekst('2170|Finansopslag', $sprog_id)."</td>\n";
 		print"<td width=\"10%\" $top_bund align=\"right\"><br></td>\n";
 		print"</tbody></table>";
@@ -113,10 +129,10 @@ function financeLookup($find,$sort,$fokus,$opslag_id,$id,$kladde_id,$bilag,$dato
 #			$beskrivelse[$x]=urlencode(trim($beskrivelse[$x]));
 
 			if ((strstr($fokus,"debe"))||(strstr($fokus,"d_ty")))	{
-				$href="<a href='kassekladde.php?x=$x&fokus=$fokus&kladde_id=$kladde_id&id=$id&bilag=$bilag&dato=$dato&beskrivelse=$beskrivelse&d_type=$d_type&debet=$kontonr[$y]&k_type=$k_type&kredit=$kredit&faktura=$faktura&belob=$belob&momsfri=$momsfri&afd=$afd&projekt=$projekt&ansat=$ansat&valuta=$valuta&lobenr=$lobenr' accesskey=$genvej[$y]>";
+				$href="<a href='kassekladde.php?x=$x&fokus=$fokusUrl&kladde_id=$kladde_id&id=$id&bilag=$bilag&dato=$dato&beskrivelse=$beskrivelse&d_type=$d_type&debet=$kontonr[$y]&k_type=$k_type&kredit=$kredit&faktura=$faktura&belob=$belob&momsfri=$momsfri&afd=$afd&projekt=$projekt&ansat=$ansat&valuta=$valuta&forfaldsdato=$forfaldsdato&betal_id=$betal_id&lobenr=$lobenr' accesskey=$genvej[$y]>";
 			}
 			if ((strstr($fokus,"kred"))||(strstr($fokus,"k_ty"))) {
-			$href="<a href='kassekladde.php?x=$x&fokus=$fokus&kladde_id=$kladde_id&id=$id&bilag=$bilag&dato=$dato&beskrivelse=$beskrivelse&d_type=$d_type&debet=$debet&k_type=$k_type&kredit=$kontonr[$y]&faktura=$faktura&belob=$belob&momsfri=$momsfri&afd=$afd&projekt=$projekt&ansat=$ansat&valuta=$valuta&lobenr=$lobenr' accesskey=$genvej[$y]>";
+			$href="<a href='kassekladde.php?x=$x&fokus=$fokusUrl&kladde_id=$kladde_id&id=$id&bilag=$bilag&dato=$dato&beskrivelse=$beskrivelse&d_type=$d_type&debet=$debet&k_type=$k_type&kredit=$kontonr[$y]&faktura=$faktura&belob=$belob&momsfri=$momsfri&afd=$afd&projekt=$projekt&ansat=$ansat&valuta=$valuta&forfaldsdato=$forfaldsdato&betal_id=$betal_id&lobenr=$lobenr' accesskey=$genvej[$y]>";
 			}
 			if ($kontotype[$y]=='H') print "<td colspan=\"5\"><b>$kontobeskrivelse[$y]</font></b></td>\n";
 			else {
