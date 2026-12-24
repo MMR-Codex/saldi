@@ -23,6 +23,8 @@
 //                 Its totals are local variables instead of an index by the undefined $x.
 //                 The employee name is escaped where it is compared with ordrer.ref (a name like O'Brien broke the query), and the ids in the queries are cast to int.
 //                 Includes use __DIR__, udskriv() is indented by its blocks, and unset variables are initialised.
+//                 The section totals show the sum of the lines' commission; they took the last invoice's group percentage a second time.
+//                 The default person source matches a customer without kontoansvarlig (NULL) by reference too; «= NULL» never matched.
 
 
 @session_start();
@@ -110,7 +112,7 @@ function udskriv ($ansat_antal, $ansat_id, $startdato, $slutdato)
 
 		if ($box1=='ref') $personkilde="and ordrer.ref='$ref_sql'";
 		elseif ($box1=='kua') $personkilde="and adresser.kontoansvarlig = '$ansat'";
-		else $personkilde="and (adresser.kontoansvarlig = '$ansat' or ((adresser.kontoansvarlig = NULL or adresser.kontoansvarlig = '0') and ordrer.ref='$ref_sql'))";
+		else $personkilde="and (adresser.kontoansvarlig = '$ansat' or ((adresser.kontoansvarlig is NULL or adresser.kontoansvarlig = '0') and ordrer.ref='$ref_sql'))";
 		if ($box2=='kort') $kostkilde="kort";
 		else $kostkilde="batch";
 		if ($box4=='fak') $grundlag="fak";
@@ -167,7 +169,7 @@ function udskriv ($ansat_antal, $ansat_id, $startdato, $slutdato)
 		print "<tr><td colspan=7><hr></td><tr>";
 		$x=0;
 		$faktliste=array();
-		$pro_procent=array(100);
+		$pro_procent=array();
 		$startdate=usdate($startdato);
 		$slutdate=usdate($slutdato);
 		$sum=0;
@@ -194,7 +196,7 @@ function udskriv ($ansat_antal, $ansat_id, $startdato, $slutdato)
 			}
 		}
 		$tmp=$sum - $kostsum;
-		$tmp2=$pro_sum/100*$pro_procent[$x];
+		$tmp2=$pro_sum; // each line's commission already has its group's percentage
 		print "<tr><td colspan=7><hr></td></tr>";
 		print "<tr><td colspan=3> I alt</td><td align=right>".dkdecimal($kostsum)."</td><td align=right>".dkdecimal($sum)."</td><td align=right>".dkdecimal($tmp)."</td><td align=right>".dkdecimal($tmp2)."</td></tr>";
 		print "<tr><td colspan=7><hr></td></tr>";
@@ -226,7 +228,7 @@ function udskriv ($ansat_antal, $ansat_id, $startdato, $slutdato)
 				}
 			}
 			$tmp=$sum - $kostsum;
-			$tmp2=$pro_sum/100*$pro_procent[$x];
+			$tmp2=$pro_sum; // each line's commission already has its group's percentage
 			print "<tr><td colspan=7><hr></td></tr>";
 			print "<tr><td colspan=3> I alt</td><td align=right>".dkdecimal($kostsum)."</td><td align=right>".dkdecimal($sum)."</td><td align=right>".dkdecimal($tmp)."</td><td align=right>".dkdecimal($tmp2)."</td></tr>";
 			print "<tr><td colspan=7><hr></td></tr>";
