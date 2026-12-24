@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// -------- debitor/func/pos_ordre_itemscan.php ---- ver 5.1.1 -- 2026.12.23 --
+// -------- debitor/func/pos_ordre_itemscan.php ---- ver 5.1.1 -- 2026.12.24 --
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -78,6 +78,7 @@
 //                 The "er udgået" alert names the item's own number (it read the undefined $varenr[0]) as a JSON-encoded JavaScript string.
 // 20261223 CL/MMR SST-1175 Review (CodeRabbit on #1538): the letter-prefix barcode rule (a12345... -> 1012345...) reads the number as typed, not escaped, so an 11-character item number with an apostrophe is not rewritten.
 //                 The 26 branches a-z are one rule (10 + the letter's place in the alphabet).
+// 20261224 CL/MMR SST-1202 The "er udgået" alert is built with jsString() in the ledger's encoding, so a LATIN9 number or description with æøå is not shown as �.
 
 require_once __DIR__ . '/../../includes/stdFunc/itemClosed.php';
 
@@ -85,7 +86,7 @@ function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$r
 	print "\n<!-- Function varescan (start)-->\n";
 	global $afd_navn,$afslut;
 	global $barcode,$beskrivelse_old,$betalingsbet,$betvaluta,$bordnr,$brugernavn;
-	global $db,$difkto;
+	global $db,$db_encode,$difkto;
 	global $credit_type; #20210813
 	global $fokus;
 	global $ifs;
@@ -360,7 +361,12 @@ function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$r
 #			return ("fejl".chr(9)."".chr(9)."Varenr: $varenr_ny eksisterer ikke");
 		}
 		if (item_is_closed($lukket[0])) {
-			print "<script>alert(" . json_encode("$itemNo $beskrivelse[0] er udgået!", JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) . ");</script>\n"; # SST-1202
+			# SST-1202 jsString() reads each part in the ledger's encoding, so this file's UTF-8 literal is converted to it on a LATIN9 ledger.
+			$closedRest = " er udgået!";
+			if ($db_encode != "UTF8") {
+				$closedRest = mb_convert_encoding($closedRest, "ISO-8859-15", "UTF-8");
+			}
+			print "<script>alert(" . jsString(array($itemNo, " ", $beskrivelse[0], $closedRest)) . ");</script>\n"; # SST-1202
 		}
 		if ($variant_type) {
 			$varianter=explode(chr(9),$variant_type);

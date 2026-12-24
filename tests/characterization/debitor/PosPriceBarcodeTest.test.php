@@ -12,6 +12,8 @@
 // opret_ordrelinje() has always given: «... er ikke tilknyttet en varegruppe!». A closed (udgået) item says so with its
 // own number. The card price (12,00) differs from the price in the code (50,00), so the price shown is the code's.
 // Besides SQL errors, the price label branch and the alert raise no PHP warning of their own.
+// The alert is a JavaScript string from jsString(), read in the ledger's encoding: on a LATIN9 installation the
+// number and description with æøå are shown as they are, not as �.
 //
 // Each case is driven as the till's browser drives it, through support/run_pos_ordre_page.php.
 //
@@ -19,6 +21,7 @@
 //
 // History:
 // 20261219 CL/MMR SST-1202 Created.
+// 20261224 CL/MMR SST-1202 The closed-item alert with æøå on a UTF8 and a LATIN9 installation (run_pos_ordre_page.php argv 4).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -100,19 +103,25 @@ final class PosPriceBarcodeTest extends CharacterizationTestCase
     /**
      * debitor/pos_ordre.php: a GET of this query, or a POST of the till form.
      *
+     * On a LATIN9 installation ($encode) the browser posts the form in the page's charset, so the
+     * fields are sent as ISO-8859-15; the page comes back as UTF-8 (run_pos_ordre_page.php).
+     *
      * @param array<string, string> $post
      * @return array{html:string, warnings:list<string>}
      */
-    private function till(string $query, array $post = []): array
+    private function till(string $query, array $post = [], string $encode = ''): array
     {
         // opret_posordre()'s one-second double-click guard (../temp/<db>/<kasse>.tid); tests are faster than a cashier.
         $guard = CharacterizationEnv::repoRoot() . '/temp/' . CharacterizationEnv::testDb() . '/1.tid';
         if (is_file($guard)) {
             unlink($guard);
         }
+        if ($encode !== '' && $encode !== 'UTF8') {
+            $post = array_map(static fn($v) => is_string($v) ? mb_convert_encoding($v, 'ISO-8859-15', 'UTF-8') : $v, $post);
+        }
         $res = $this->runChildJson(
             'run_pos_ordre_page.php',
-            [$query, CharacterizationEnv::sessionId(), $post === [] ? '' : http_build_query($post)]
+            [$query, CharacterizationEnv::sessionId(), $post === [] ? '' : http_build_query($post), $encode]
         );
         $this->assertStringNotContainsString('Fatal error', $res['html'], "pos_ordre.php?$query crashed");
         return ['html' => (string)$res['html'], 'warnings' => ifset($res, 'warnings', [])];
@@ -219,5 +228,36 @@ final class PosPriceBarcodeTest extends CharacterizationTestCase
         $this->assertSame([], self::scanWarnings($scan), 'the scan raises no PHP warning in varescan()');
         $this->assertSame(1, preg_match('/<script>alert\(("[^"]*")\);<\/script>/', $scan['html'], $m), 'the till alerts once');
         $this->assertSame($item['varenr'] . ' Vaegtvare ' . $item['varenr'] . ' er udgået!', json_decode($m[1]), 'the alert names the item number and description');
+    }
+
+    /**
+     * A closed item with Danish letters and quotes in its number and description: what the cashier scans or types,
+     * the item's number, its barcode ('' = none) and the installation's charset.
+     *
+     * @return array<string, array{string, string, string, string}>
+     */
+    public static function closedDanishItems(): array
+    {
+        return [
+            'LATIN9: price label'         => ['2345678050001', "QØ'1", '2345678XXXXXX', 'LATIN9'],
+            'LATIN9: barcode'             => ['4567890123456', 'BÅ2', '4567890123456', 'LATIN9'],
+            'LATIN9: typed item number'   => ['BØ"3', 'BØ"3', '', 'LATIN9'],
+            'UTF8: price label'           => ['2345678050001', "QØ'1", '2345678XXXXXX', 'UTF8'],
+            'UTF8: typed item number'     => ['BØ"3', 'BØ"3', '', 'UTF8'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('closedDanishItems')]
+    public function test_a_closed_item_with_danish_letters_says_so_in_the_ledgers_encoding(string $scanned, string $varenr, string $barcode, string $encode): void
+    {
+        $description = 'Køb blå "æbler" & Ø\'s';
+        $item = self::$fx->item(['varenr' => $varenr, 'beskrivelse' => $description, 'salgspris' => 12.00, 'beholdning' => 10]);
+        $this->items[] = (int)$item['id'];
+        self::rows("UPDATE varer SET lukket = '1', stregkode = NULLIF($1, '') WHERE id = $2", [$barcode, (int)$item['id']]);
+
+        $scan = $this->till('id=0&kasse=1', ['varenr_ny' => $scanned, 'fokus' => 'varenr_ny'], $encode);
+        $this->assertSame([], self::sqlErrors($scan), 'the scan runs no broken SQL');
+        $this->assertSame(1, preg_match_all('/<script>alert\(("[^"]*")\);<\/script>/', $scan['html'], $m), 'the till alerts once');
+        $this->assertSame("$varenr $description er udgået!", json_decode($m[1][0]), 'the alert names the item number and description as they are');
     }
 }
