@@ -320,6 +320,7 @@
 // 20261224 CL/MMR SST-1243 A line price that is no number (e.g. «100,00 kr.») is no longer saved as 0,00 without a word: the line keeps its price, a new line gets the item's price, and an alert shows what was typed.
 //                 Fakturér then only saves, as when Antal is regulated. The else branches in the price block have braces.
 //                 Codex r1: such a price on a new line without an item number still takes the only item, as before, with the item's price and the alert; the English text's example is 100.
+//                 Codex r2: orderPriceNotNumberAlert() takes the language as a parameter instead of a global.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -2217,7 +2218,7 @@ if ($b_submit) {
 					if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 						$pris[$x] = $r['pris'];
 					}
-					orderPriceNotNumberAlert(true, $priceText);
+					orderPriceNotNumberAlert(true, $priceText, $sprog_id);
 					if ($b_submit == "doInvoice") {
 						$b_submit = "Gem"; // as when Antal is regulated: the order is not invoiced with a price the user did not mean
 					}
@@ -2950,7 +2951,7 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 			}
 			// SST-1243 a new item line whose typed price is no number gets the item's price; the user is told
 			if ($varenr[0] && $newLinePriceText !== '') {
-				orderPriceNotNumberAlert(false, $newLinePriceText);
+				orderPriceNotNumberAlert(false, $newLinePriceText, $sprog_id);
 				if ($b_submit == "doInvoice") {
 					$b_submit = "Gem"; // as when Antal is regulated: the order is not invoiced with a price the user did not mean
 				}
@@ -7588,15 +7589,15 @@ function orderPriceIsNumber($text)
  *
  * @param bool   $kept  true: a line that keeps its price; false: a new item line that gets the item's price
  * @param string $typed the typed price, without a cost in parentheses
+ * @param int    $languageId the user's language (sprog_id) for the text
  * @return void
  */
-function orderPriceNotNumberAlert($kept, $typed)
+function orderPriceNotNumberAlert($kept, $typed, $languageId)
 {
-	global $sprog_id;
 	if ($kept) {
-		$txt = findtekst('debtor.order.price_not_a_number_kept|Prisen er ikke et tal og er ikke gemt. Linjen beholder sin pris. Skriv kun tallet, fx 100,00. Du skrev:', $sprog_id);
+		$txt = findtekst('debtor.order.price_not_a_number_kept|Prisen er ikke et tal og er ikke gemt. Linjen beholder sin pris. Skriv kun tallet, fx 100,00. Du skrev:', $languageId);
 	} else {
-		$txt = findtekst('debtor.order.price_not_a_number_new|Prisen på den nye linje er ikke et tal og er ikke gemt. Linjen får varens pris, som når feltet er tomt. Skriv kun tallet, fx 100,00. Du skrev:', $sprog_id);
+		$txt = findtekst('debtor.order.price_not_a_number_new|Prisen på den nye linje er ikke et tal og er ikke gemt. Linjen får varens pris, som når feltet er tomt. Skriv kun tallet, fx 100,00. Du skrev:', $languageId);
 	}
 	print "<script>window.addEventListener('load', function () { alert(" . jsString(array($txt, ' ', trim((string)$typed))) . "); });</script>\n";
 }
