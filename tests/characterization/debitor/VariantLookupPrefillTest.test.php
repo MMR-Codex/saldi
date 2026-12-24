@@ -18,6 +18,8 @@
 // 20261219 CL/MMR SST-1176 A variant text with a double quote is shown and saved in full (Codex r1).
 // 20261224 CL/MMR SST-1176 Codex final re-test: two items with the same variant barcode save the picked one, and a gone variant drops the pick.
 //                 The new line shows the timed offer or campaign price that Gem saves.
+// 20261224 CL/MMR SST-1176 Codex r6: a 12-digit barcode beside its 0-padded twin on the same item saves the picked variant, in both insertion orders.
+//                 A B2B customer's tier price comes before offers on the new line, as on Gem.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -32,6 +34,8 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
     private array $variantTypes = [];
     /** @var array<int, string> item group kodenr => its box7 before a test made it VAT-free */
     private array $groupBox7 = [];
+    /** @var array<string, string> DG kodenr => its box8 (B2B) before a test changed it */
+    private array $debtorGroupBox8 = [];
     /** ordrer.id before the test: everything above it is the test's own */
     private int $lastOrderId = 0;
 
@@ -62,6 +66,10 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
         foreach ($this->groupBox7 as $kodenr => $box7) {
             self::rows("UPDATE grupper SET box7 = $1 WHERE art = 'VG' AND kodenr = $2 AND fiscal_year = $3", [$box7, (string)$kodenr, self::$fx->regnaar()]);
         }
+        foreach ($this->debtorGroupBox8 as $kodenr => $box8) {
+            self::rows("UPDATE grupper SET box8 = $1 WHERE art = 'DG' AND kodenr = $2 AND fiscal_year = $3", [$box8, (string)$kodenr, self::$fx->regnaar()]);
+        }
+        $this->debtorGroupBox8 = [];
         self::rows("DELETE FROM settings WHERE var_name = 'vatPrivateCustomers' AND var_grp = 'ordre'");
         $this->items = $this->debtors = $this->variantTypes = $this->groupBox7 = [];
     }
@@ -104,6 +112,15 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
                 [$itemId, time() - 2 * 86400, time() + 2 * 86400, $weekday, $price]
             );
         }
+    }
+
+    /** Puts the test customers' debtor group (the first DG, as Fixtures::debtor() uses) in B2B (box8) or out of it. */
+    private function b2b(bool $on): void
+    {
+        $group = self::one("SELECT kodenr, box8 FROM grupper WHERE art = 'DG' AND fiscal_year = $1 ORDER BY kodenr LIMIT 1", [self::$fx->regnaar()]);
+        $this->assertNotNull($group, 'the tenant has a debtor group');
+        $this->debtorGroupBox8[(string)$group['kodenr']] ??= (string)($group['box8'] ?? '');
+        self::rows("UPDATE grupper SET box8 = $1 WHERE art = 'DG' AND kodenr = $2 AND fiscal_year = $3", [$on ? 'on' : '', (string)$group['kodenr'], self::$fx->regnaar()]);
     }
 
     /** Opens the order with the variant picked in the lookup, and saves the new line as shown (Gem). */
@@ -381,5 +398,87 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
             $this->assertCount(1, $lines);
             $this->assertEqualsWithDelta($saved, (float)$lines[0]['pris'], 0.001, 'Gem saves this net price');
         }
+    }
+
+    /**
+     * One item with a 13-digit variant barcode and a second variant with the same digits without the leading 0. Gem
+     * takes a 12-digit number as either, so it saved whichever variant was inserted first. The picked one is saved now.
+     */
+    public function test_a_12_digit_barcode_beside_its_padded_twin_saves_the_picked_variant(): void
+    {
+        foreach (['13-digit variant first', '12-digit variant first'] as $order) {
+            $digits = '9' . str_pad((string)random_int(0, 9999999999), 11, '0', STR_PAD_LEFT);
+            $padded = '0' . $digits;
+            [$firstCode, $secondCode] = $order === '13-digit variant first' ? [$padded, $digits] : [$digits, $padded];
+            $item = $this->itemWithVariant('Rød', 'SST1176 bluse', 40.00, 80.00, $firstCode);
+            $type = self::one("INSERT INTO variant_typer (variant_id, shop_id, beskrivelse) VALUES (0, 0, 'Blå') RETURNING id");
+            $this->variantTypes[] = (int)$type['id'];
+            $second = self::one(
+                'INSERT INTO variant_varer (vare_id, variant_type, variant_beholdning, variant_stregkode, lager, variant_salgspris, variant_kostpris) VALUES ($1, $2, 0, $3, 0, 120, 0) RETURNING id',
+                [$item['id'], $type['id'], $secondCode]
+            );
+            $variants = [
+                ['barcode' => $firstCode, 'variant_id' => $item['variant_id'], 'text' => 'SST1176 bluse Rød', 'price' => 80.0, 'shown' => '80,00'],
+                ['barcode' => $secondCode, 'variant_id' => (int)$second['id'], 'text' => 'SST1176 bluse Blå', 'price' => 120.0, 'shown' => '120,00'],
+            ];
+            foreach ($variants as $v) {
+                $orderId = $this->emptyOrder();
+                $picked = $this->pickAndSave($orderId, ['id' => $item['id'], 'barcode' => $v['barcode']]);
+                $this->assertSame(['beskrivelse' => $v['text'], 'pris' => $v['shown']], self::newLine($picked['html']), "$order: the line shows the picked variant {$v['barcode']}");
+                $lines = self::lines($orderId);
+                $this->assertCount(1, $lines);
+                $this->assertSame((string)$v['variant_id'], (string)$lines[0]['variant_id'], "$order: Gem saves the picked variant {$v['barcode']}");
+                $this->assertSame($v['text'], $lines[0]['beskrivelse']);
+                $this->assertEqualsWithDelta($v['price'], (float)$lines[0]['pris'], 0.001);
+            }
+        }
+    }
+
+    /**
+     * @return array<string, array{bool, bool, float, string, bool, string, float}>
+     *         variant?, B2B?, tier price, offer, prices incl. VAT?, the price shown, the net price Gem saves
+     */
+    public static function b2bCases(): array
+    {
+        return [
+            'ordinary, B2B, tier 40 over campaign 30'         => [false, true, 40.0, 'campaign', false, '40,00', 40.0],
+            'ordinary, not B2B, campaign 30'                  => [false, false, 40.0, 'campaign', false, '30,00', 30.0],
+            'ordinary, B2B, tier 0: campaign 30'              => [false, true, 0.0, 'campaign', false, '30,00', 30.0],
+            'ordinary, B2B, tier 40 over timed offer 30'      => [false, true, 40.0, 'timed', false, '40,00', 40.0],
+            'variant, B2B, tier 40 over campaign 30'          => [true, true, 40.0, 'campaign', false, '40,00', 40.0],
+            'variant, not B2B, campaign 30'                   => [true, false, 40.0, 'campaign', false, '30,00', 30.0],
+            'ordinary, B2B, tier 40 incl. VAT, as entered'    => [false, true, 40.0, 'campaign', true, '40,00', 32.0],
+        ];
+    }
+
+    /** A B2B customer's nonzero tier price comes before offers, on the new line as on Gem (opret_ordrelinje()). */
+    #[\PHPUnit\Framework\Attributes\DataProvider('b2bCases')]
+    public function test_a_b2b_tier_price_comes_before_offers(bool $variant, bool $b2b, float $tier, string $offer, bool $inclVat, string $shown, float $saved): void
+    {
+        $this->b2b($b2b);
+        if ($inclVat) {
+            self::pricesInclVat();
+        }
+        if ($variant) {
+            $item = $this->itemWithVariant();
+        } else {
+            $item = self::$fx->item(['beskrivelse' => 'SST1176 almindelig', 'salgspris' => 40.00]);
+            $this->items[] = (int)$item['id'];
+        }
+        self::rows('UPDATE varer SET tier_price = $2 WHERE id = $1', [$item['id'], $tier]);
+        $offer === 'timed' ? self::timedOffer($item['id'], 30.00) : self::campaign($item['id'], 30.00);
+        $orderId = $this->emptyOrder();
+
+        $query = "id=$orderId&vare_id={$item['id']}" . ($variant ? '&vsc=' . urlencode($item['barcode']) : '');
+        $picked = $this->page($query);
+        $this->assertSame([], self::pageProblems($picked));
+        $this->assertSame($shown, self::newLine($picked['html'])['pris'], 'the line shows the price Gem saves');
+        $form = PageForm::fields($picked['html'], 'ordre');
+        $form['save'] = 'Gem';
+        $this->page("id=$orderId", $form);
+
+        $lines = self::lines($orderId);
+        $this->assertCount(1, $lines);
+        $this->assertEqualsWithDelta($saved, (float)$lines[0]['pris'], 0.001, 'Gem saves this net price');
     }
 }

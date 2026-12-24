@@ -216,7 +216,7 @@
 // 20261222 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped (live twin of #1568).
 //                The surcharge is given to opret_ordrelinje() at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
-// 20261224 CL/MMR SST-1176 opret_ordrelinje() takes an optional $variantItemId: when set, the variant barcode is only looked up among that item's variants, so the variant picked in the order's item lookup is saved even when another item has a variant with the same barcode.
+// 20261224 CL/MMR SST-1176 opret_ordrelinje() takes an optional $variantId: when set, the barcode lookup is limited to that variant, so the variant picked in the order's item lookup is saved even when another variant has the same (or the 0-padded) barcode.
 //                 Other callers are unchanged.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
@@ -4287,7 +4287,7 @@ function ansatopslag($sort, $fokus, $id)
 	exit;
 }
 ######################################################################################################################################
-function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $rabat_ny, $procent, $art, $momsfri, $posnr, $linje_id, $incl_moms, $kdo, $rabatart, $kopi, $saet, $fast_db, $lev_varenr, $lager, $linje, $variantItemId = 0)
+function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $rabat_ny, $procent, $art, $momsfri, $posnr, $linje_id, $incl_moms, $kdo, $rabatart, $kopi, $saet, $fast_db, $lev_varenr, $lager, $linje, $variantId = 0)
 { #20140426
 
 	if (!$id)
@@ -4425,8 +4425,8 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 		$qtxt .= " or variant_stregkode='0$varenr'";
 	}
 	$qtxt .= ")";
-	if ((int)$variantItemId) { // SST-1176 the variant picked in the item lookup: only that item's variants
-		$qtxt .= " and vare_id = '" . (int)$variantItemId . "'";
+	if ((int)$variantId) { // SST-1176 the variant picked in the item lookup, checked by debitor/ordre.php against its item and barcode
+		$qtxt .= " and id = '" . (int)$variantId . "'";
 	}
 
 	if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
