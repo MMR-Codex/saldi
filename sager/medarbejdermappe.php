@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/medarbejdermappe.php --- ver 5.1.0 --- 2026-11-10 ---
+// --- sager/medarbejdermappe.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -28,6 +28,7 @@
 // 20261104 CL/MMR SD-799 The user-setup alert text is passed to the script as UTF-8.
 // 20261104 LOE SST-940 Format datotid through datotidTilTekst(), so a text date cannot stop the report.
 // 20261110 CDX/NTR SST-968 Restrict funktion to the page routes and ignore unknown request values.
+// 20261221 LOE SST-941 (review) The folder and attachment lists escape the stored description and the uploader before output; the file name is decoded first (the upload stored it htmlentities-encoded), then escaped.
 @session_start();
 $s_id                  = session_id();
 
@@ -189,6 +190,7 @@ function faellesmappe() {
 		global $sag_rettigheder;
 		global $db;
 		global $sprog_id;
+		global $charset;
 		
 		$ans_id = $_SESSION['ans_id'];
 		//echo "ansat_id: $ans_id<br>";
@@ -290,7 +292,7 @@ function faellesmappe() {
 					$x++;
 					print "<tr id=\"order_$r[id]\">\n";
 					print "<td class=\"dragHandle\">&nbsp;</td>\n";
-					print "<td align=\"left\" style=\"width:100%;\">".nl2br($r['beskrivelse'])."</td>\n";
+					print "<td align=\"left\" style=\"width:100%;\">".nl2br(htmlspecialchars((string) $r['beskrivelse'], ENT_QUOTES, $charset))."</td>\n";
 					print "<td class=\"alignRight\"><a href=\"medarbejdermappe.php?funktion=vis_mappe&amp;mappe_id=$r[id]\" class=\"button blue small\">".findtekst('586|Vælg', $sprog_id)."</a></td>\n";
 					print "<td title=\"".findtekst('3106|Ret mappetekst', $sprog_id)."\" align=\"right\"><a href=\"medarbejdermappe.php?funktion=ret_mappe&amp;mappe_id=$r[id]\"><span style=\"width:16px; display:block;\"><span class=\"checkmark\">&nbsp;</span></span></a></td>\n";
 					print "<td title=\"".findtekst('3107|Slet mappe og al indhold', $sprog_id)."\" align=\"left\"><a href=\"medarbejdermappe.php?funktion=faellesmappe&amp;slet_mappe=$r[id]\" onclick=\"return confirm('".str_replace("\n", "\\n", findtekst('3108|Vil du slette denne mappe? ADVARSEL! Al indhold i mappen vil også blive slettet', $sprog_id))."')\"><span style=\"width:16px; display:block;\"><span class=\"xmark\">&nbsp;</span></span></a></td>\n";
@@ -314,7 +316,7 @@ function faellesmappe() {
 			while ($r = db_fetch_array($q)) {
 				$x++;
 				print "<tr>\n";
-				print "<td align=\"left\" style=\"width:100%;\">".nl2br($r['beskrivelse'])."</td>\n";
+				print "<td align=\"left\" style=\"width:100%;\">".nl2br(htmlspecialchars((string) $r['beskrivelse'], ENT_QUOTES, $charset))."</td>\n";
 				print "<td class=\"alignRight\"><a href=\"medarbejdermappe.php?funktion=vis_mappe&amp;mappe_id=$r[id]\" class=\"button blue small\">".findtekst('586|Vælg', $sprog_id)."</a></td>\n";
 				print "</tr>\n";
 			}
@@ -463,6 +465,7 @@ function vis_mappe() {
 	global $sag_rettigheder;
 	global $db;
 	global $sprog_id;
+	global $charset;
 		
 	$mappe_id = if_isset($_GET['mappe_id']);
 		
@@ -568,10 +571,10 @@ function vis_mappe() {
 					$x++;
 					print "<tr id=\"order_$r[id]\">\n";
 					print "<td class=\"dragHandle\">&nbsp;</td>\n";
-					print "<td align=\"left\" style=\"#width:100%;\">".nl2br($r['beskrivelse'])."</td>\n";
-					print "<td align=\"left\" style=\"#width:100%;\">".$r['navn']."</td>\n";
+					print "<td align=\"left\" style=\"#width:100%;\">".nl2br(htmlspecialchars((string) $r['beskrivelse'], ENT_QUOTES, $charset))."</td>\n";
+					print "<td align=\"left\" style=\"#width:100%;\">".htmlspecialchars(html_entity_decode((string) $r['navn'], ENT_QUOTES, $charset), ENT_QUOTES, $charset)."</td>\n";
 					print "<td align=\"left\" style=\"#width:100%;\">".datotidTilTekst($r['datotid'], 'd-m-Y')."</td>\n";
-					print "<td align=\"left\" style=\"#width:100%;\">".$r['hvem']."</td>\n";
+					print "<td align=\"left\" style=\"#width:100%;\">".htmlspecialchars((string) $r['hvem'], ENT_QUOTES, $charset)."</td>\n";
 					print "<td class=\"alignRight\"><a href=\"../mappe/$db/$mappe_id/$r[id].$r[filtype]\" target=\"blank\" class=\"button blue small\">".findtekst('2087|Vis', $sprog_id)."</a></td>\n";
 					print "<td title=\"".findtekst('3113|Ret bilagstekst', $sprog_id)."\" align=\"right\"><a href=\"medarbejdermappe.php?funktion=ret_bilag&amp;mappe_id=$mappe_id&amp;bilag_id=$r[id]\"><span style=\"width:16px; display:block;\"><span class=\"checkmark\">&nbsp;</span></span></a></td>\n";
 					print "<td title=\"".findtekst('3117|Slet bilag', $sprog_id)."\" align=\"left\"><a href=\"medarbejdermappe.php?funktion=vis_mappe&amp;mappe_id=$mappe_id&amp;slet_bilag=$r[id]\" onclick=\"return confirm('" .findtekst('3118|Vil du slette dette bilag', $sprog_id). "!')\"><span style=\"width:16px; display:block;\"><span class=\"xmark\">&nbsp;</span></span></a></td>\n";
@@ -600,7 +603,7 @@ function vis_mappe() {
 				while ($r = db_fetch_array($q)) {
 					$x++;
 					print "<tr>\n";
-					print "<td align=\"left\" style=\"width:100%;\">".nl2br($r['beskrivelse'])."</td>\n";
+					print "<td align=\"left\" style=\"width:100%;\">".nl2br(htmlspecialchars((string) $r['beskrivelse'], ENT_QUOTES, $charset))."</td>\n";
 					print "<td class=\"alignRight\"><a href=\"../mappe/$db/$mappe_id/$r[id].$r[filtype]\" target=\"blank\" class=\"button blue small\">".findtekst('2087|Vis', $sprog_id)."</a></td>\n";
 					print "</tr>\n";
 				}
@@ -642,6 +645,7 @@ function medarbejdermappe() {
 		global $db;
 		global $ansat_id;
 		global $sprog_id;
+		global $charset;
 		
 		$ans_id = $_SESSION['ans_id'];
 		
@@ -760,7 +764,7 @@ function medarbejdermappe() {
 					$x++;
 					print "<tr id=\"order_$r[id]\">\n";
 					print "<td class=\"dragHandle\">&nbsp;</td>\n";
-					print "<td align=\"left\" style=\"width:100%;\">".nl2br($r['beskrivelse'])."</td>\n";
+					print "<td align=\"left\" style=\"width:100%;\">".nl2br(htmlspecialchars((string) $r['beskrivelse'], ENT_QUOTES, $charset))."</td>\n";
 					print "<td class=\"alignRight\"><a href=\"medarbejdermappe.php?funktion=vis_ansatmappe&amp;ansatmappe_id=$r[id]\" class=\"button blue small\">".findtekst('586|Vælg', $sprog_id)."</a></td>\n";
 					print "<td title=\"".findtekst('3106|Ret mappetekst', $sprog_id)."\" align=\"right\"><a href=\"medarbejdermappe.php?funktion=ret_ansatmappe&amp;ansatmappe_id=$r[id]\"><span style=\"width:16px; display:block;\"><span class=\"checkmark\">&nbsp;</span></span></a></td>\n";
 					print "<td title=\"".findtekst('3107|Slet mappe og al indhold', $sprog_id)."\" align=\"left\"><a href=\"medarbejdermappe.php?funktion=medarbejdermappe&amp;slet_ansatmappe=$r[id]\" onclick=\"return confirm('".str_replace("\n", "\\n", findtekst('3108|Vil du slette denne mappe? ADVARSEL! Al indhold i mappen vil også blive slettet', $sprog_id))."')\"><span style=\"width:16px; display:block;\"><span class=\"xmark\">&nbsp;</span></span></a></td>\n";
@@ -789,7 +793,7 @@ function medarbejdermappe() {
 				while ($r = db_fetch_array($q)) {
 					$x++;
 					print "<tr>\n";
-					print "<td align=\"left\" style=\"width:100%;\">".nl2br($r['beskrivelse'])."</td>\n";
+					print "<td align=\"left\" style=\"width:100%;\">".nl2br(htmlspecialchars((string) $r['beskrivelse'], ENT_QUOTES, $charset))."</td>\n";
 					print "<td class=\"alignRight\"><a href=\"medarbejdermappe.php?funktion=vis_ansatmappe&amp;ansatmappe_id=$r[id]\" class=\"button blue small\">".findtekst('586|Vælg', $sprog_id)."</a></td>\n";
 					print "</tr>\n";
 				}
@@ -972,6 +976,7 @@ function vis_ansatmappe() {
 	global $db;
 	global $ansat_id;
 	global $sprog_id;
+	global $charset;
 		
 	$ans_id        = $_SESSION['ans_id'];
 	$ansatmappe_id = if_isset($_GET['ansatmappe_id']);
@@ -1089,10 +1094,10 @@ function vis_ansatmappe() {
 					$x++;
 					print "<tr id=\"order_$r[id]\">\n";
 					print "<td class=\"dragHandle\">&nbsp;</td>\n";
-					print "<td align=\"left\" style=\"#width:100%;\">".nl2br($r['beskrivelse'])."</td>\n";
-					print "<td align=\"left\" style=\"#width:100%;\">".$r['navn']."</td>\n";
+					print "<td align=\"left\" style=\"#width:100%;\">".nl2br(htmlspecialchars((string) $r['beskrivelse'], ENT_QUOTES, $charset))."</td>\n";
+					print "<td align=\"left\" style=\"#width:100%;\">".htmlspecialchars(html_entity_decode((string) $r['navn'], ENT_QUOTES, $charset), ENT_QUOTES, $charset)."</td>\n";
 					print "<td align=\"left\" style=\"#width:100%;\">".datotidTilTekst($r['datotid'], 'd-m-Y')."</td>\n";
-					print "<td align=\"left\" style=\"#width:100%;\">".$r['hvem']."</td>\n";
+					print "<td align=\"left\" style=\"#width:100%;\">".htmlspecialchars((string) $r['hvem'], ENT_QUOTES, $charset)."</td>\n";
 					print "<td class=\"alignRight\"><a href=\"../ansatmappe/$db/$ans_id/$ansatmappe_id/$r[id].$r[filtype]\" target=\"blank\" class=\"button blue small\">".findtekst('2087|Vis', $sprog_id)."</a></td>\n";
 					print "<td title=\"".findtekst('3113|Ret bilagstekst', $sprog_id)."\" align=\"right\"><a href=\"medarbejdermappe.php?funktion=ret_ansatbilag&amp;ansatmappe_id=$ansatmappe_id&amp;ansatbilag_id=$r[id]\"><span style=\"width:16px; display:block;\"><span class=\"checkmark\">&nbsp;</span></span></a></td>\n";
 					print "<td title=\"".findtekst('3117|Slet bilag', $sprog_id)."\" align=\"left\"><a href=\"medarbejdermappe.php?funktion=vis_ansatmappe&amp;ansatmappe_id=$ansatmappe_id&amp;slet_ansatbilag=$r[id]\" onclick=\"return confirm('" .findtekst('3118|Vil du slette dette bilag', $sprog_id). "!')\"><span style=\"width:16px; display:block;\"><span class=\"xmark\">&nbsp;</span></span></a></td>\n";
@@ -1122,7 +1127,7 @@ function vis_ansatmappe() {
 				while ($r = db_fetch_array($q)) {
 					$x++;
 					print "<tr>\n";
-					print "<td align=\"left\" style=\"width:100%;\">".nl2br($r['beskrivelse'])."</td>\n";
+					print "<td align=\"left\" style=\"width:100%;\">".nl2br(htmlspecialchars((string) $r['beskrivelse'], ENT_QUOTES, $charset))."</td>\n";
 					print "<td class=\"alignRight\"><a href=\"../ansatmappe/$db/$ans_id/$ansatmappe_id/$r[id].$r[filtype]\" target=\"blank\" class=\"button blue small\">".findtekst('2087|Vis', $sprog_id)."</a></td>\n";
 					print "</tr>\n";
 				}

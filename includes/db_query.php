@@ -103,6 +103,8 @@
 // 20261130 CDX/NTR Give field metadata helper parameters descriptive names.
 // 20261130 CDX/NTR Honor opt-in query exceptions and allow metadata escaping without encoding conversion.
 // 20261201 CDX/NTR Preserve connection-aware input conversion alongside the explicit metadata encoding bypass.
+// 20261209 CL/SZ db_normalize_encoding(): db_escape_string()'s conversion to the connection encoding, on its own (MB-145).
+//                A caller that compares text with values read back can convert it once and escape it with false.
 // 20261215 CDX/NTR Clarify and clear the LIKE scanner's token context after quoted SQL operands.
 // 20261216 CL/MMR SST-1090 transaktion() returns whether the statement worked, so a caller can see a refused COMMIT.
 // 20261217 CL/MMR SST-1058 tbl_exists(): on PostgreSQL a missing table returns 0 without reading a field of the empty result (a refused POST printed a warning on an administration database without audit_log). Same line as SD-831 (PR #1139).
@@ -811,6 +813,30 @@ if (!function_exists('transaktion')) {
 	}
 }
 
+if (!function_exists('db_normalize_encoding')) {
+	/**
+	 * Convert application text to the encoding of the current connection, as db_escape_string() does before escaping.
+	 * @param string $qtext Text from a form, file or API.
+	 * @return string The same text in the connection encoding, as the database stores and returns it.
+	 */
+	function db_normalize_encoding($qtext) {
+		global $db_type, $db_encode, $connection;
+		if ($db_type == "mysql" || $db_type == "mysqli") {
+			$utf8Connection = ($db_encode == 'UTF8'); # db_connect() sets the MySQL charset from $db_encode
+		} else {
+			$utf8Connection = (pg_client_encoding($connection) == 'UTF8'); #20261113 the connection's real encoding, also when $db_encode is unset (MB-135)
+		}
+		if ($utf8Connection) {
+			if (!mb_check_encoding($qtext, 'UTF-8')) {
+				$qtext = mb_convert_encoding($qtext, 'UTF-8', 'Windows-1252');
+			}
+		} elseif (is_string($qtext) && preg_match('/[\x80-\xFF]/', $qtext) && mb_check_encoding($qtext, 'UTF-8')) { #20261109 LATIN9 connection: UTF-8 input becomes Windows-1252, like the browser posts (MB-135)
+			$qtext = mb_convert_encoding($qtext, 'Windows-1252', 'UTF-8');
+		}
+		return $qtext;
+	}
+}
+
 if (!function_exists('db_escape_string')) {
 	/**
 	 * Escape SQL string contents, normally normalizing application text to the connection encoding first.
@@ -824,18 +850,7 @@ if (!function_exists('db_escape_string')) {
 		global $db_encode;
 		$qtext = str_replace("\0", "", $qtext);
 		if ($normalizeEncoding) {
-			if ($db_type == "mysql" || $db_type == "mysqli") {
-				$utf8Connection = ($db_encode == 'UTF8'); # db_connect() sets the MySQL charset from $db_encode
-			} else {
-				$utf8Connection = (pg_client_encoding($connection) == 'UTF8'); #20261113 the connection's real encoding, also when $db_encode is unset (MB-135)
-			}
-			if ($utf8Connection) {
-				if (!mb_check_encoding($qtext, 'UTF-8')) {
-					$qtext = mb_convert_encoding($qtext, 'UTF-8', 'Windows-1252');
-				}
-			} elseif (is_string($qtext) && preg_match('/[\x80-\xFF]/', $qtext) && mb_check_encoding($qtext, 'UTF-8')) { #20261109 LATIN9 connection: UTF-8 input becomes Windows-1252, like the browser posts (MB-135)
-				$qtext = mb_convert_encoding($qtext, 'Windows-1252', 'UTF-8');
-			}
+			$qtext = db_normalize_encoding($qtext);
 		}
 		if ($db_type=="mysql" || $db_type=="mysqli") return mysqli_real_escape_string($connection, "$qtext"); #20261125 'mysql' has a mysqli connection too (db_connect())
 		else return pg_escape_string($connection, "$qtext");

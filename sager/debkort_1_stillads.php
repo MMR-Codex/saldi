@@ -70,7 +70,7 @@ elseif (!$betalingsdage) {$betalingsdage='Nul';}
 if ($betalingsdage){
  	if ($betalingsdage=='Nul') {$betalingsdage=0;}
  	print "</select>&nbsp;+&nbsp;<input class=\"textXSmall\" type=\"text\" style=\"text-align:right;\" name=\"betalingsdage\" value=\"$betalingsdage\" onchange=\"javascript:docChange = true;\"></div><div class=\"clear\"></div></div><!-- end of row -->\n";
-} else print "</select></div><div class=\"clear\"></div></div><!-- end of row -->\n";
+} else print "</select><input type=\"hidden\" name=\"betalingsdage\" value=\"0\"></div><div class=\"clear\"></div></div><!-- end of row -->\n"; // SST-978 the hidden field from debkort_load_stillads.php must not post the stored days
 //($bg==$bgcolor) ? $bg=$bgcolor5 : $bg=$bgcolor;
 print "<div class=\"row\"><div class=\"left\">".findtekst('374|Debitorgruppe', $sprog_id)."<!--tekst 374--></div>\n";
 if (!$gruppe) {

@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/loenIncludes/visListe.php --- ver 5.1.0 --- 2026-11-05 ---
+// --- sager/loenIncludes/visListe.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -29,6 +29,8 @@
 // 20260319 LOE Added $categorySum to calculate sum per category for use in ret_loen.php
 // 20261104 CL/MMR SST-943 The empty transport line is not deleted while a save that was stopped for a missing date is shown (new parameter $datoMangler, default false).
 // 20261105 CL/MMR SST-943 The item category clean-up (update varer) is also skipped while a stopped save is shown.
+// 20261221 CL/SZ SST-970 The sum per category only adds rows that have a slip line, and each category starts at 0, so an open slip raises no warning.
+//                The sums are only shown on a transferred slip, whose rows are its own lines.
 
 /**
  * Prints the piecework (akkord) lines of a wage slip for the chosen list type and works out their total.
@@ -331,7 +333,10 @@ function vis_liste($id,$listevalg,$afsluttet,$godkendt,$telt_antal,$datoMangler 
 				$teltsum+=$linjesum1[$x];
 			}
 			$sum1+=$linjesum1[$x];
-			$categorySum[$l_liste[$x]] += $linjesum1[$x];
+			if (isset($l_liste[$x])) { # 20261221 SST-970 an open slip lists every item of the type, so a row may have no slip line
+				if (!isset($categorySum[$l_liste[$x]])) $categorySum[$l_liste[$x]] = 0;
+				$categorySum[$l_liste[$x]] += $linjesum1[$x];
+			}
 			$sum+= $linjesum2[$x];
 			($linjebg == $bgcolor)?$linjebg=$bgcolor2:$linjebg=$bgcolor;
 			($op[$x])?$op[$x]           = str_replace(".",",",$op[$x]):$op[$x] = '';
