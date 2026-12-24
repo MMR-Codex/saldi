@@ -1,0 +1,297 @@
+<?php
+// tests/characterization/includes/ordrefunc/SerialReturnRestoreTest.test.php
+//
+// A serial number sold on an invoice line and marked for return (debitor/serienummer.php sets serienr.salgslinje_id
+// to minus the credited line) is put back in stock by levering(): a copy with salgslinje_id 0. Two faults:
+// - with batch control (the item group's box9) krediter(), called from linjeopdat(), put a second copy in stock,
+//   unescaped, so the serial number could be sold twice;
+// - the mark stayed after its copy was made, so a second credit note or return line of the same invoice line took
+//   the same serial number back again.
+// A serial number is now put back once, and a mark that already has its copy is not taken back again.
+//
+// Requires the docker-compose stack (or a local PostgreSQL through SALDI_CHAR_*) - skips cleanly otherwise.
+//
+// History:
+// 20261224 CL/MMR SST-1247 Created.
+
+require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
+
+use PHPUnit\Framework\Attributes\DataProvider;
+
+final class SerialReturnRestoreTest extends CharacterizationTestCase
+{
+    private static string $tempDir = '';
+    private static bool $madeTempDir = false;
+
+    /** An item group with stock and batch control, copied from the fixture's stock group. */
+    private static int $batchGroup = 0;
+
+    public static function setUpBeforeClass(): void
+    {
+        parent::setUpBeforeClass();
+        // levering() logs its writes to ../temp/<tenant db>/; the test makes that folder if it is missing, and removes it again.
+        self::$tempDir = dirname(__DIR__, 4) . '/temp/' . CharacterizationEnv::testDb();
+        self::$madeTempDir = !is_dir(self::$tempDir) && mkdir(self::$tempDir, 0700, true);
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        if (self::$madeTempDir) {
+            foreach (array_diff(scandir(self::$tempDir) ?: [], ['.', '..']) as $name) {
+                if (is_file(self::$tempDir . '/' . $name)) {
+                    unlink(self::$tempDir . '/' . $name);
+                }
+            }
+            rmdir(self::$tempDir);
+        }
+        self::$batchGroup = 0;
+        parent::tearDownAfterClass();
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function batchControl(): array
+    {
+        return ['without batch control' => [false], 'with batch control' => [true]];
+    }
+
+    /** A credited serial number is in stock once after the credit note, with or without batch control. */
+    #[DataProvider('batchControl')]
+    public function testACreditedSerialNumberIsBackInStockOnce(bool $batch): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem($batch);
+        $saleLine = $this->soldSerials($debtor, $item, ['SN-A']);
+        $note = $this->returnOrder($debtor, $item, [$saleLine], 'DK');
+        $this->markForReturn($item, ['SN-A'], $saleLine);
+
+        $res = $this->deliver($note, 'page');
+
+        self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
+        self::assertSame(['SN-A'], $this->inStock($item), 'the serial number must be in stock exactly once');
+    }
+
+    /** Two serial numbers on one return line are both put back, once each. */
+    #[DataProvider('batchControl')]
+    public function testTwoMarkedSerialNumbersAreEachBackInStockOnce(bool $batch): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem($batch);
+        $saleLine = $this->soldSerials($debtor, $item, ['SN-A', 'SN-B']);
+        $note = $this->returnOrder($debtor, $item, [$saleLine], 'DK', 2);
+        $this->markForReturn($item, ['SN-A', 'SN-B'], $saleLine);
+
+        $res = $this->deliver($note, 'page');
+
+        self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
+        self::assertSame(['SN-A', 'SN-B'], $this->inStock($item));
+    }
+
+    /** @return array<string, array{bool, string}> */
+    public static function secondReturns(): array
+    {
+        return [
+            'credit note, without batch control' => [false, 'DK'],
+            'credit note, with batch control'    => [true, 'DK'],
+            'order, without batch control'       => [false, 'DO'],
+            'order, with batch control'          => [true, 'DO'],
+        ];
+    }
+
+    /**
+     * After the serial number has been credited, a second credit note (or a return line on an order) of the same
+     * invoice line finds its mark again. The serial number is back already, so the return stops as one without a
+     * serial number, and nothing is put back a second time.
+     */
+    #[DataProvider('secondReturns')]
+    public function testASecondReturnOfTheSameLineDoesNotTakeTheSerialNumberBackAgain(bool $batch, string $art): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem($batch);
+        $saleLine = $this->soldSerials($debtor, $item, ['SN-A']);
+        $first = $this->returnOrder($debtor, $item, [$saleLine], 'DK');
+        $this->markForReturn($item, ['SN-A'], $saleLine);
+        self::assertSame('OK', $this->deliver($first, 'page')['returned']);
+        $marks = $this->serialRows($item);
+
+        $second = $this->returnOrder($debtor, $item, [$saleLine], $art);
+        $res = $this->deliver($second, 'page');
+
+        self::assertSame(['SN-A'], $this->inStock($item), 'the second return put the serial number back again: ' . json_encode($res));
+        self::assertTrue($res['exited'], 'the second return was delivered: ' . json_encode($res));
+        self::assertStringContainsString("alert('Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 1)')", $res['printed']);
+        self::assertSame($marks, $this->serialRows($item), 'serial numbers changed');
+    }
+
+    /** Two return lines of the same invoice line on one credit note, one serial number marked: the second line has none. */
+    #[DataProvider('batchControl')]
+    public function testASecondReturnLineOnTheSameCreditNoteFindsNoSerialNumber(bool $batch): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem($batch);
+        $saleLine = $this->soldSerials($debtor, $item, ['SN-A']);
+        $note = $this->returnOrder($debtor, $item, [$saleLine, $saleLine], 'DK');
+        $this->markForReturn($item, ['SN-A'], $saleLine);
+        $before = $this->serialRows($item);
+
+        $res = $this->deliver($note, 'page');
+
+        self::assertSame([], $this->inStock($item), 'the credit note put the serial number back: ' . json_encode($res));
+        self::assertTrue($res['exited'], 'the credit note was delivered: ' . json_encode($res));
+        self::assertStringContainsString("alert('Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 2)')", $res['printed']);
+        self::assertSame($before, $this->serialRows($item), 'serial numbers changed');
+    }
+
+    /**
+     * A serial number that came back, was sold again on another invoice line and is returned from that line goes
+     * back in stock: the mark of the first sale does not count for the second.
+     */
+    #[DataProvider('secondReturns')]
+    public function testASerialNumberSoldAgainAfterAReturnCanBeReturnedAgain(bool $batch, string $art): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem($batch);
+        $saleLine = $this->soldSerials($debtor, $item, ['SN-A']);
+        $first = $this->returnOrder($debtor, $item, [$saleLine], 'DK');
+        $this->markForReturn($item, ['SN-A'], $saleLine);
+        self::assertSame('OK', $this->deliver($first, 'page')['returned']);
+        // One copy in stock is sold on a new invoice line, as debitor/serienummer.php and linjeopdat() leave it.
+        $resale = self::$fx->order($debtor, [['item' => $item, 'antal' => 1]], ['status' => 3]);
+        $resaleLine = self::lineIds($resale['id'])[0];
+        self::rows("UPDATE ordrelinjer SET serienr = 'on' WHERE id = $1", [$resaleLine]);
+        self::rows(
+            'UPDATE serienr SET salgslinje_id = $1, batch_salg_id = 1 WHERE id = (SELECT min(id) FROM serienr WHERE vare_id = $2 AND salgslinje_id = 0)',
+            [$resaleLine, $item['id']]
+        );
+
+        $second = $this->returnOrder($debtor, $item, [$resaleLine], $art);
+        self::rows('UPDATE serienr SET salgslinje_id = $1 WHERE vare_id = $2 AND salgslinje_id = $3', [-$resaleLine, $item['id'], $resaleLine]);
+        $res = $this->deliver($second, 'page');
+
+        self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
+        self::assertSame(['SN-A'], $this->inStock($item));
+    }
+
+    /** @return array<string, array{string}> */
+    public static function posSerials(): array
+    {
+        return ['plain serial number' => ['SN-PO'], 'serial number with an apostrophe' => ["SN'PO"]];
+    }
+
+    /**
+     * A POS order (art PO) returning a serial number of an item with batch control: levering() does not check POS lines
+     * for serial numbers, so krediter() puts the serial number back, once, and escaped. A second return finds it back.
+     */
+    #[DataProvider('posSerials')]
+    public function testAPosReturnWithBatchControlPutsTheSerialNumberBackOnce(string $sn): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem(true);
+        $saleLine = $this->soldSerials($debtor, $item, [$sn]);
+        $pos = $this->returnOrder($debtor, $item, [$saleLine], 'PO');
+        $this->markForReturn($item, [$sn], $saleLine);
+
+        $res = $this->deliver($pos, 'page');
+
+        self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
+        self::assertSame([$sn], $this->inStock($item));
+
+        $again = $this->returnOrder($debtor, $item, [$saleLine], 'PO');
+        self::assertSame('OK', $this->deliver($again, 'page')['returned']);
+        self::assertSame([$sn], $this->inStock($item), 'a second POS return put the serial number back again');
+    }
+
+    /**
+     * A stock item with serial numbers, in an item group with batch control when asked.
+     *
+     * @return array{id:int, varenr:string, salgspris:float, kostpris:float, gruppe:int}
+     */
+    private function serialItem(bool $batch): array
+    {
+        $item = self::$fx->item(['salgspris' => 100, 'kostpris' => 50]);
+        self::rows("UPDATE varer SET serienr = 'on' WHERE id = $1", [$item['id']]);
+        if (!$batch) {
+            return $item;
+        }
+        if (self::$batchGroup === 0) {
+            $from = self::one("SELECT * FROM grupper WHERE art = 'VG' AND kodenr::text = $1 AND fiscal_year = $2", [(string)$item['gruppe'], self::$regnaar]);
+            unset($from['id']);
+            $from['kodenr'] = (string)(9340 + random_int(0, 99));
+            $from['beskrivelse'] = 'Batch-kontrol (test)';
+            $from['box9'] = 'on';
+            $cols = array_keys($from);
+            $marks = implode(', ', array_map(fn (int $i): string => '$' . ($i + 1), array_keys($cols)));
+            self::rows('INSERT INTO grupper (' . implode(', ', $cols) . ") VALUES ($marks)", array_values($from));
+            self::$batchGroup = (int)$from['kodenr'];
+        }
+        self::rows('UPDATE varer SET gruppe = $1 WHERE id = $2', [self::$batchGroup, $item['id']]);
+        $item['gruppe'] = self::$batchGroup;
+        return $item;
+    }
+
+    /**
+     * An invoiced sale of the serial numbers on one line, as debitor/serienummer.php and linjeopdat() leave it.
+     *
+     * @param list<string> $serials
+     * @return int The sale line.
+     */
+    private function soldSerials(array $debtor, array $item, array $serials): int
+    {
+        $sale = self::$fx->order($debtor, [['item' => $item, 'antal' => count($serials)]], ['status' => 3]);
+        $line = self::lineIds($sale['id'])[0];
+        self::rows("UPDATE ordrelinjer SET serienr = 'on', leveret = antal WHERE id = $1", [$line]);
+        foreach ($serials as $sn) {
+            self::rows(
+                'INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, $2, 0, 1, $3)',
+                [$item['id'], $line, $sn]
+            );
+        }
+        return $line;
+    }
+
+    /**
+     * A credit note (DK) or an order (DO) with one return line per credited line.
+     *
+     * @param list<int> $creditedLines
+     */
+    private function returnOrder(array $debtor, array $item, array $creditedLines, string $art, int $qty = 1): int
+    {
+        $lines = array_map(static fn (int $l): array => ['item' => $item, 'antal' => -$qty], $creditedLines);
+        $order = self::$fx->order($debtor, $lines, ['art' => $art]);
+        foreach (self::lineIds($order['id']) as $i => $line) {
+            self::rows("UPDATE ordrelinjer SET serienr = 'on', kred_linje_id = $1 WHERE id = $2", [$creditedLines[$i], $line]);
+        }
+        return $order['id'];
+    }
+
+    /** @param list<string> $serials Marked for return from the sale line, as debitor/serienummer.php does. */
+    private function markForReturn(array $item, array $serials, int $saleLine): void
+    {
+        foreach ($serials as $sn) {
+            self::rows('UPDATE serienr SET salgslinje_id = $1 WHERE vare_id = $2 AND serienr = $3 AND salgslinje_id = $4', [-$saleLine, $item['id'], $sn, $saleLine]);
+        }
+    }
+
+    /** @return list<int> */
+    private static function lineIds(int $orderId): array
+    {
+        return array_map(static fn (array $r): int => (int)$r['id'], self::rows('SELECT id FROM ordrelinjer WHERE ordre_id = $1 ORDER BY posnr, id', [$orderId]));
+    }
+
+    /** @return list<string> The item's serial numbers in stock (salgslinje_id 0), one entry per row. */
+    private function inStock(array $item): array
+    {
+        return array_map(static fn (array $r): string => $r['serienr'], self::rows('SELECT serienr FROM serienr WHERE vare_id = $1 AND salgslinje_id = 0 ORDER BY serienr, id', [$item['id']]));
+    }
+
+    /** @return list<array<string,string>> */
+    private function serialRows(array $item): array
+    {
+        return self::rows('SELECT id, kobslinje_id, salgslinje_id, batch_salg_id, serienr FROM serienr WHERE vare_id = $1 ORDER BY id', [$item['id']]);
+    }
+
+    /** @return array{returned: ?string, printed: string, exited: bool, writeFailed: bool} */
+    private function deliver(int $orderId, string $mode): array
+    {
+        return $this->runChildJson('run_levering_call.php', [$orderId, CharacterizationEnv::testDb(), $mode, 'quick', 'commit']);
+    }
+}
