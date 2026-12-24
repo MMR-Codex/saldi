@@ -217,12 +217,9 @@
 //                The surcharge is given to opret_ordrelinje() at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
 // 20261224 CL/MMR SST-1247 levering(): a serial number marked for return whose copy is already back in stock (serial_return_pending()) is not taken back again, so a second credit note or return line of the same invoice line no longer puts it in stock twice.
-//                 krediter() puts a returned serial number back only where levering() does not (a POS order, art PO, or a line flag of '0'); with batch control every other return got a second copy.
-//                 The POS copy (and the copy for a line flag of '0', which levering() skips) is escaped and skips a mark that is already back in stock.
-//                 A return line takes back only its credited sale line's marks of its item; without a credited line (empty, 0 or -1) it takes none and stops (Codex rounds 2-3).
-//                 In krediter() a POS line or a line flag of '0' without a credited line stops with the same alert instead of an SQL error (Codex round 4).
-//                 levering() checks every line before it writes: the serial copies are inserted after the checks, an earlier line's mark is not counted again, and the krediter() stop is checked there first (Codex round 5).
-//                 levering()'s serial copy escapes the serial number and casts the ids, so a serial number with an apostrophe is put back instead of an SQL error (Codex round 6).
+//                 A return line takes back only its credited sale line's marks of its item; without a credited line (empty, 0 or -1) it takes none and stops.
+//                 levering() checks every line before it writes: the serial copies are inserted after the checks (escaped, ids cast), and a mark an earlier line of the order took is not counted again.
+//                 levering() also takes the serial numbers back for a POS line and a line flag of '0' of an item with batch control, which krediter() did after the stock was written; krediter() no longer inserts serial numbers (with batch control every return got a second copy).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -549,18 +546,41 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 						}
 					}
 				}
-				# SST-1247 krediter() takes the serial numbers back for a POS line and for a line flag of '0' (read as not set
-				# above) of an item with batch control; without a credited sale line it has none to take back, so the return
-				# stops here, before anything is written, as it stops above for the other lines.
-				if ($leveres[$x] < 0 && (int) $kred_linje_id[$x] <= 0 && ($art == 'PO' ? ($serienr[$x] || $serienr[$x] === '0') : $serienr[$x] === '0')) {
+				# SST-1247 For a POS line, and a line flag of '0' (read as not set above), of an item with stock and batch control,
+				# krediter() used to take the serial numbers back after the stock was written. levering() does it here instead,
+				# before anything is written: without a credited sale line, or when the credited line has marks but not as many
+				# pending ones (not back yet, not taken by an earlier line of this order) as are returned, the return stops.
+				# A credited line without any marks (a POS return, which cannot choose serial numbers) is delivered as before.
+				if ($leveres[$x] < 0 && ($art == 'PO' ? ($serienr[$x] || $serienr[$x] === '0') : $serienr[$x] === '0')) {
 					$qtxt = "select grupper.box8, grupper.box9 from varer, grupper where varer.id = '" . (int) $vare_id[$x] . "' and grupper.art = 'VG'";
 					$qtxt .= " and grupper.kodenr = varer.gruppe and grupper.fiscal_year = '" . (int) $regnaar . "'";
 					$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 					if ($r && trim($r['box8']) == 'on' && trim($r['box9']) == 'on') {
 						$tmp = $leveres[$x] * -1;
-						print "<BODY onLoad=\"javascript:alert('Der er sat $tmp til returnering men valgt 0 serienumre (pos nr: $posnr[$x])')\">";
-						print "<meta http-equiv=\"refresh\" content=\"0;URL=" . ($art == 'PO' ? 'pos_ordre.php' : 'ordre.php') . "?id=$id\">";
-						exit;
+						$marks = 0;
+						$pending = array();
+						if ((int) $kred_linje_id[$x] > 0) {
+							$qtxt = "select serienr.*, case when " . serial_return_pending('serienr') . " then 1 else 0 end as sn_pending from serienr";
+							$qtxt .= " where salgslinje_id = " . ((int) $kred_linje_id[$x] * -1) . " and vare_id = " . (int) $vare_id[$x];
+							$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+							while ($row = db_fetch_array($q)) {
+								$marks++;
+								if ((int) $row['sn_pending'] && !in_array((int) $row['id'], $serial_marks_taken)) {
+									$pending[] = $row;
+								}
+							}
+						}
+						if ((int) $kred_linje_id[$x] <= 0 || ($marks && count($pending) != $tmp)) {
+							$valgt = count($pending);
+							print "<BODY onLoad=\"javascript:alert('Der er sat $tmp til returnering men valgt $valgt serienumre (pos nr: $posnr[$x])')\">";
+							print "<meta http-equiv=\"refresh\" content=\"0;URL=" . ($art == 'PO' ? 'pos_ordre.php' : 'ordre.php') . "?id=$id\">";
+							exit;
+						}
+						foreach ($pending as $row) {
+							$serial_marks_taken[] = (int) $row['id'];
+							$qserienr = db_escape_string($row['serienr'], false); # read from serienr: already in the connection encoding
+							$serial_copies[] = "insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('" . (int) $vare_id[$x] . "','" . (int) $kred_linje_id[$x] . "','0','0','0','$qserienr')";
+						}
 					}
 				}
 				if ($leveres[$x] < 0 && $art == 'DK') {
@@ -1130,30 +1150,8 @@ function krediter($id, $levdate, $beholdning, $vare_id, $antal, $pris, $linje_id
 	#	$q = db_select("select id from batch_kob where linje_id=$kred_linje_id",__FILE__ . " linje " . __LINE__);
 	#	$batch_kob_id=$r['id'];
 	lagerstatus($vare_id, $variant_id, $lager, -$antal);
-	// levering() puts a returned serial number back in stock when the order is not a POS order (art PO) and the line's
-	// serial flag is set; a second copy here let the serial number be sold twice. So this is only done for a POS order
-	// and for a flag of '0', which levering() reads as not set. Only a credited line has marks to take back; without
-	// one the return stops, as levering() stops it for the other lines.
-	$kred_linje_id = (int)$kred_linje_id;
-	if ($serienr || $serienr == '0') {
-		$r = db_fetch_array(db_select("select art from ordrer where id = '" . (int)$id . "'", __FILE__ . " linje " . __LINE__));
-		if ($r && ($r['art'] == 'PO' || !$serienr) && $kred_linje_id <= 0) {
-			// No credited sale line, so no serial number to take back. Before, the lookup here failed with an SQL error
-			// for -1 or no line, so the delivery was not saved; with 0 it took every unsold serial number of every item.
-			print "<BODY onLoad=\"javascript:alert('Der er sat $antal til returnering men valgt 0 serienumre (pos nr: $posnr)')\">";
-			print "<meta http-equiv=\"refresh\" content=\"0;URL=" . ($r['art'] == 'PO' ? 'pos_ordre.php' : 'ordre.php') . "?id=$id\">";
-			exit;
-		}
-		if ($r && ($r['art'] == 'PO' || !$serienr)) {
-			$qtxt = "select serienr from serienr where salgslinje_id = '" . ($kred_linje_id * -1) . "' and vare_id = '" . (int)$vare_id . "'";
-			$qtxt .= " and " . serial_return_pending('serienr');
-			$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
-			while ($r = db_fetch_array($q)) {
-				$qserienr = db_escape_string($r['serienr'], false); # read from serienr: already in the connection encoding
-				db_modify("insert into serienr (kobslinje_id, vare_id, batch_kob_id, serienr, batch_salg_id, salgslinje_id) values ('" . (int)$linje_id . "','" . (int)$vare_id . "', '0', '$qserienr','0','0')", __FILE__ . " linje " . __LINE__);
-			}
-		}
-	}
+	// SST-1247 levering() puts a returned serial number back in stock for every line, before anything is written; the
+	// second copy krediter() made here let the serial number be sold twice.
 	#xit;
 } # endfunc krediter
 
