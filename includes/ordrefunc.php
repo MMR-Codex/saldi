@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-22 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -216,6 +216,7 @@
 // 20261222 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped (live twin of #1568).
 //                The surcharge is given to opret_ordrelinje() at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
+// 20261224 CL/MMR SST-1238 opret_ordrelinje(): the item number and unit read from the item card are escaped with db_escape_string(..., false), so a LATIN9 ledger keeps their bytes on the order line.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -4487,8 +4488,8 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 	#	fwrite($log,__line__." Pris $pris\n");
 	if ($qtxt && $r = db_fetch_array(db_select("$qtxt", __FILE__ . " linje " . __LINE__))) {
 		$vare_id = $r['id'];
-		$varenr = db_escape_string($r['varenr']);
-		$enhed = db_escape_string($r['enhed']);
+		$varenr = db_escape_string($r['varenr'], false); # SST-1238 read from the database: already in the connection encoding
+		$enhed = db_escape_string($r['enhed'], false);
 		$folgevare = (int) $r['folgevare'];
 		$productPrice = $r['salgspris'];
 		$productCost = $r['kostpris'];
