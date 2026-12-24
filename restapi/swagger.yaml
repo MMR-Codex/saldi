@@ -5465,7 +5465,10 @@ components:
           example: false
         accounts:
           type: object
-          description: Associated account information
+          description: |
+            Associated account information, looked up in the chart of accounts of the group's own fiscal year.
+            An empty slot is null. A stored account number that year's chart of accounts does not hold is an
+            object with only `kontonr` (the stored number) set and every other field null.
           properties:
             buyAccount:
               type: object

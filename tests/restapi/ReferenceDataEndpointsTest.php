@@ -523,6 +523,87 @@ final class ReferenceDataEndpointsTest extends TestCase
         }
     }
 
+    /** An account slot as GET answers it for a stored number the group's fiscal year does not hold: kontonr set, every other key null. */
+    private function assertUnknownAccount(array $known, $account, int $number, string $message): void
+    {
+        $this->assertIsArray($account, $message);
+        $this->assertSame(array_keys($known), array_keys($account), "$message: same keys as an account");
+        $this->assertSame($number, $account['kontonr'], "$message: the stored number is shown");
+        unset($account['kontonr']);
+        $this->assertSame(array_fill_keys(array_keys($account), null), $account, "$message: nothing else is shown");
+    }
+
+    public function test_product_group_get_shows_a_stored_account_outside_the_chart_of_accounts(): void
+    {
+        $tenant = RestApiEnv::connect(RestApiEnv::testDb());
+        $year = $this->currentFiscalYear($tenant);
+        [$known] = array_map('intval', array_column(RestApiEnv::rows($tenant, "SELECT DISTINCT kontonr FROM kontoplan WHERE regnskabsaar = $1 AND kontotype IN ('D', 'S') ORDER BY kontonr LIMIT 1", [$year]), 'kontonr'));
+        [$unknown] = $this->unknownAccountNumbers($tenant, 1);
+
+        $post = RestApiEnv::http('POST', self::V1 . 'products/groups/', ['codeNo' => 9707, 'description' => 'REST unknown account GET test', 'sellAccount' => $known], RestApiEnv::authHeaders());
+        $this->assertSame(201, $post['status'], $post['body']);
+        $id = (int)$post['json']['data']['id'];
+        try {
+            RestApiEnv::rows($tenant, 'UPDATE grupper SET box14 = $1 WHERE id = $2', [(string)$unknown, $id]);
+
+            $get = $this->get("products/groups/?id=$id");
+            $this->assertSame(200, $get['status'], $get['body']);
+            $accounts = $get['json']['data']['accounts'];
+            $this->assertSame($known, $accounts['sellAccount']['kontonr']);
+            $this->assertNotNull($accounts['sellAccount']['id'], 'a known account is shown in full');
+            $this->assertUnknownAccount($accounts['sellAccount'], $accounts['sellOutsideEuAccount'], $unknown, 'GET by id');
+            $this->assertNull($accounts['buyAccount'], 'an empty slot is null');
+
+            $list = $this->get('products/groups/?field=codeNo&value=9707');
+            $this->assertSame(200, $list['status'], $list['body']);
+            $this->assertCount(1, $list['json']['data']);
+            $this->assertUnknownAccount($accounts['sellAccount'], $list['json']['data'][0]['accounts']['sellOutsideEuAccount'], $unknown, 'GET list');
+
+            $put = RestApiEnv::http('PUT', self::V1 . "products/groups/?id=$id", ['description' => 'REST unknown account GET renamed'], RestApiEnv::authHeaders());
+            $this->assertSame(200, $put['status'], $put['body']);
+            $this->assertUnknownAccount($accounts['sellAccount'], $put['json']['data']['accounts']['sellOutsideEuAccount'], $unknown, 'PUT response');
+            $this->assertSame($known, $put['json']['data']['accounts']['sellAccount']['kontonr']);
+        } finally {
+            RestApiEnv::rows($tenant, 'DELETE FROM grupper WHERE id = $1', [$id]);
+            pg_close($tenant);
+        }
+    }
+
+    public function test_product_group_get_shows_the_accounts_of_the_groups_own_fiscal_year(): void
+    {
+        $tenant = RestApiEnv::connect(RestApiEnv::testDb());
+        $year = $this->currentFiscalYear($tenant);
+        $otherYear = $year + 100;
+        [$currentOnly] = array_map('intval', array_column(RestApiEnv::rows($tenant, "SELECT DISTINCT kontonr FROM kontoplan WHERE regnskabsaar = $1 AND kontotype IN ('D', 'S') ORDER BY kontonr LIMIT 1", [$year]), 'kontonr'));
+        [$otherOnly, $both] = $this->unknownAccountNumbers($tenant, 2);
+        $accountIds = [];
+        foreach ([[$otherOnly, 'Other year only account', $otherYear], [$both, 'Both years, other year', $otherYear], [$both, 'Both years, current year', $year]] as [$number, $name, $accountYear]) {
+            $accountIds[] = (int)RestApiEnv::rows($tenant, "INSERT INTO kontoplan (kontonr, beskrivelse, kontotype, regnskabsaar) VALUES ($1, $2, 'D', $3) RETURNING id", [$number, $name, $accountYear])[0]['id'];
+        }
+        $id = (int)RestApiEnv::rows($tenant, "INSERT INTO grupper (art, kodenr, beskrivelse, fiscal_year, box3, box4, box11) VALUES ('VG', '9708', 'Other year GET group', $1, $2, $3, $4) RETURNING id", [$otherYear, (string)$currentOnly, (string)$otherOnly, (string)$both])[0]['id'];
+        try {
+            $get = $this->get("products/groups/?id=$id");
+            $this->assertSame(200, $get['status'], $get['body']);
+            $accounts = $get['json']['data']['accounts'];
+            $this->assertSame($accountIds[0], (int)$accounts['sellAccount']['id'], "an account only the group's fiscal year has is shown");
+            $this->assertSame('Other year only account', $accounts['sellAccount']['beskrivelse']);
+            $this->assertSame($accountIds[1], (int)$accounts['buyEuAccount']['id'], "the group's own year's account, not the current year's");
+            $this->assertSame('Both years, other year', $accounts['buyEuAccount']['beskrivelse']);
+            $this->assertUnknownAccount($accounts['sellAccount'], $accounts['buyAccount'], $currentOnly, "an account only the current year has is not in the group's year");
+
+            $put = RestApiEnv::http('PUT', self::V1 . "products/groups/?id=$id", ['sellEuAccount' => $both], RestApiEnv::authHeaders());
+            $this->assertSame(200, $put['status'], $put['body']);
+            $this->assertSame($accountIds[1], (int)$put['json']['data']['accounts']['sellEuAccount']['id'], "the PUT response shows the sent account of the group's year");
+            $this->assertSame($accountIds[0], (int)$put['json']['data']['accounts']['sellAccount']['id']);
+        } finally {
+            RestApiEnv::rows($tenant, 'DELETE FROM grupper WHERE id = $1', [$id]);
+            foreach ($accountIds as $accountId) {
+                RestApiEnv::rows($tenant, 'DELETE FROM kontoplan WHERE id = $1', [$accountId]);
+            }
+            pg_close($tenant);
+        }
+    }
+
     public function test_warehouse_list_holds_each_warehouse_once_preferring_the_current_year(): void
     {
         $tenant = RestApiEnv::connect(RestApiEnv::testDb());

@@ -55,7 +55,9 @@ docker-compose stack.
   and 404s on a `grupper` row that is not a product group, a PUT keeps the
   account slots it was not sent (also an account the chart of accounts lacks),
   and a sent account outside the group's fiscal year is refused with 400
-  (an interleaved save is driven by `support/run_product_group_save.php`); `vat-codes/`
+  (an interleaved save is driven by `support/run_product_group_save.php`), and GET
+  shows the accounts of the group's own fiscal year, a stored number that year
+  lacks as an account with only `kontonr`; `vat-codes/`
   lists that year's VAT codes (`grupper` art SM/KM/EM/YM, rate from box2);
   `inventory/warehouses/` lists warehouses across fiscal years, once per number, with
   their names, numbers and per-warehouse stock of a product.
