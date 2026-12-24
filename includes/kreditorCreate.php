@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/kreditorCreate.php --- ver 5.0.0 --- 2026-10-03 ---
+// --- includes/kreditorCreate.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -24,6 +24,50 @@
 // ----------------------------------------------------------------------
 // 20261003 CL/SZ SD-721 Created: the kreditor card's insert (kreditor/kreditorkort.php), moved here unchanged so the kreditor created from the CVR register is inserted the same way.
 //                kreditorNextKontonr() is the card's automatic numbering, kreditorInsert() its insert into adresser.
+// 20261224 CL/MMR SST-1211 kreditorFieldWidths() and kreditorFieldsTooLong(): the card checks its fields against the widths of adresser's columns before it saves.
+//                 A ledger created with includes/opretfunc.php has varchar(15) for e.g. bank_fi, where an updated ledger has varchar without a length.
+
+if (!function_exists('kreditorFieldWidths')) {
+	/**
+	 * The widths of adresser's columns that have one, as this ledger's database has them.
+	 * A column without a width (text, or varchar without a length) is not in the list.
+	 *
+	 * @return array<string, int> Width in characters by column name.
+	 */
+	function kreditorFieldWidths() {
+		static $widths = null;
+		if ($widths === null) {
+			$widths = array();
+			$qtxt = "select column_name as col, character_maximum_length as len from information_schema.columns ";
+			$qtxt .= "where table_name = 'adresser' and character_maximum_length is not null" . saldi_schema_filter();
+			$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+			while ($r = db_fetch_array($q)) {
+				$widths[strtolower((string)$r['col'])] = (int)$r['len'];
+			}
+		}
+		return $widths;
+	}
+}
+
+if (!function_exists('kreditorFieldsTooLong')) {
+	/**
+	 * The fields that are longer than their column in adresser, so a save would stop with "value too long".
+	 *
+	 * @param array<string, string> $values Values by column name as typed, not escaped for SQL.
+	 * @param array<string, int> $widths kreditorFieldWidths().
+	 * @param string $charset The page's charset (includes/online.php), for counting characters.
+	 * @return array<string, int> The width by column name of each field that is too long, in the order of $values.
+	 */
+	function kreditorFieldsTooLong(array $values, array $widths, $charset) {
+		$tooLong = array();
+		foreach ($values as $column => $value) {
+			if (isset($widths[$column]) && mb_strlen((string)$value, $charset) > $widths[$column]) {
+				$tooLong[$column] = $widths[$column];
+			}
+		}
+		return $tooLong;
+	}
+}
 
 if (!function_exists('kreditorNextKontonr')) {
 	/**
