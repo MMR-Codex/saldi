@@ -220,6 +220,7 @@
 //                 krediter() puts a returned serial number back only where levering() does not (a POS order, art PO, or a line flag of '0'); with batch control every other return got a second copy.
 //                 The POS copy (and the copy for a line flag of '0', which levering() skips) is escaped and skips a mark that is already back in stock.
 //                 A return line takes back only its credited sale line's marks of its item; without a credited line (empty, 0 or -1) it takes none and stops (Codex rounds 2-3).
+//                 In krediter() a POS line or a line flag of '0' without a credited line stops with the same alert instead of an SQL error (Codex round 4).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -1103,10 +1104,18 @@ function krediter($id, $levdate, $beholdning, $vare_id, $antal, $pris, $linje_id
 	lagerstatus($vare_id, $variant_id, $lager, -$antal);
 	// levering() puts a returned serial number back in stock when the order is not a POS order (art PO) and the line's
 	// serial flag is set; a second copy here let the serial number be sold twice. So this is only done for a POS order
-	// and for a flag of '0', which levering() reads as not set. Only a credited line has marks to take back.
+	// and for a flag of '0', which levering() reads as not set. Only a credited line has marks to take back; without
+	// one the return stops, as levering() stops it for the other lines.
 	$kred_linje_id = (int)$kred_linje_id;
-	if (($serienr || $serienr == '0') && $kred_linje_id > 0) {
+	if ($serienr || $serienr == '0') {
 		$r = db_fetch_array(db_select("select art from ordrer where id = '" . (int)$id . "'", __FILE__ . " linje " . __LINE__));
+		if ($r && ($r['art'] == 'PO' || !$serienr) && $kred_linje_id <= 0) {
+			// No credited sale line, so no serial number to take back. Before, the lookup here failed with an SQL error
+			// for -1 or no line, so the delivery was not saved; with 0 it took every unsold serial number of every item.
+			print "<BODY onLoad=\"javascript:alert('Der er sat $antal til returnering men valgt 0 serienumre (pos nr: $posnr)')\">";
+			print "<meta http-equiv=\"refresh\" content=\"0;URL=" . ($r['art'] == 'PO' ? 'pos_ordre.php' : 'ordre.php') . "?id=$id\">";
+			exit;
+		}
 		if ($r && ($r['art'] == 'PO' || !$serienr)) {
 			$qtxt = "select serienr from serienr where salgslinje_id = '" . ($kred_linje_id * -1) . "' and vare_id = '" . (int)$vare_id . "'";
 			$qtxt .= " and " . serial_return_pending('serienr');
