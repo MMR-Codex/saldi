@@ -5,7 +5,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/opretfunc.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- includes/opretfunc.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -45,6 +45,7 @@
 // 20261117 CL/ASR kassekladde gets ompost_id, the posted line a line written by Tilbagefør reverses, as includes/betweenUpdates.php adds it on existing accounts.
 // 20261214 CL/SS MB-222 varer.lukket defaults to '0', as includes/betweenUpdates.php sets it on existing accounts.
 // 20261211 CL/MMR SST-1088 Review (PR #1275): kostpriser gets kostpriser_vare_id_transdate_idx (item and date), as includes/betweenUpdates.php adds it on existing accounts.
+// 20261224 CL/MMR SST-1252 variant_varer.variant_type is varchar(100), as includes/opdat_4.0.php (4.1.0) makes it on updated accounts, so a variant with two or more variant types (ids joined by a tab) can be saved.
 
 /**
  * Create a new regnskab: a master `regnskab` row plus a full dedicated tenant
@@ -470,7 +471,7 @@ if ($db_type=="mysql" or $db_type=="mysqli") {
 	db_modify("CREATE TABLE shop_ordrer ($id_column,saldi_id integer,shop_id integer,PRIMARY KEY (id))",__FILE__ . " linje " . __LINE__);
 	db_modify("CREATE TABLE varianter ($id_column,beskrivelse text,shop_id integer,PRIMARY KEY (id))",__FILE__ . " linje " . __LINE__);
 	db_modify("CREATE TABLE variant_typer ($id_column,variant_id integer,shop_id integer,beskrivelse text,PRIMARY KEY (id))",__FILE__ . " linje " . __LINE__);
-	$qtxt = "CREATE TABLE variant_varer ($id_column,vare_id integer,variant_type integer,variant_beholdning $decimal_type(15,3),";
+	$qtxt = "CREATE TABLE variant_varer ($id_column,vare_id integer,variant_type varchar(100),variant_beholdning $decimal_type(15,3),";
 	$qtxt.= "variant_stregkode text,lager integer,variant_id int, variant_kostpris $decimal_type(15,3),variant_salgspris $decimal_type(15,3),";
 	$qtxt.= "variant_vejlpris $decimal_type(15,3),variant_text varchar(25),PRIMARY KEY (id))";
 	db_modify($qtxt, __FILE__ . " linje " . __LINE__);
