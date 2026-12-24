@@ -63,6 +63,9 @@
 //                 Gem now saves nothing, says which fields are too long and how many characters they may have, and draws the card again with what was typed.
 //                 An existing card keeps the version it was drawn with, so a colleague's save since then is still refused at the next Gem.
 //                 The contact persons come back in the posted order, with the posted Pos. values (a "-" too) and primary name, so the corrected Gem saves them (Codex r1).
+// 20261224 CL/MMR SST-1235 An apostrophe in E-mail, Telefon, Mobil, Hjemmeside, CVR-nr., Postnr, a bank field, betalingsbet/-dage or ERH stopped Gem with "Uforudset hændelse" (e.g. "Bank of St. John's").
+//                 These fields went into the insert and update as typed; they are now escaped like Navn and Adresse, and gruppe, id and the contact persons' ids are read as integers.
+//                 When no creditor was created (no name, or the number is taken), the card is drawn again with what was typed.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -115,32 +118,35 @@ if ($returside) {
 
 if ($_POST) {
 	$submit = trim($_POST['submit']);
-	$id = $_POST['id'];
+	$id = (int)$_POST['id'];
 	if ($submit != "Slet") {
-		$kontonr = $_POST['kontonr'];
+		$kontonr = db_escape_string($_POST['kontonr']);
 		$ny_kontonr = db_escape_string(trim($_POST['ny_kontonr']));
 		$firmanavn = db_escape_string(trim($_POST['firmanavn']));
 		$addr1 = db_escape_string(trim($_POST['addr1']));
 		$addr2 = db_escape_string(trim($_POST['addr2']));
-		$postnr = trim($_POST['postnr']);
+		$postnr = db_escape_string(trim($_POST['postnr']));
 		$bynavn = db_escape_string(trim($_POST['bynavn']));
 		$land = db_escape_string(trim($_POST['land']));
 		$kontakt = db_escape_string(trim(isset($_POST['kontakt']) ? $_POST['kontakt'] : NULL));
-		$tlf = trim($_POST['tlf']);
-		$mobile = trim($_POST['mobile']);
-		$email = trim($_POST['email']);
-		$web = trim($_POST['web']);
-		$betalingsbet = $_POST['betalingsbet'];
-		$cvrnr = trim($_POST['cvrnr']);
-		$betalingsdage = $_POST['betalingsdage'];
-		$bank_navn = trim($_POST['bank_navn']);
-		$bank_reg = trim($_POST['bank_reg']);
-		$bank_konto = trim($_POST['bank_konto']);
-		$bank_fi = trim($_POST['bank_fi']);
+		// SST-1235: these fields went into the SQL as typed, so an apostrophe ("Bank of St. John's") stopped Gem; they are escaped like Navn and Adresse
+		$tlf = db_escape_string(trim($_POST['tlf']));
+		$mobile = db_escape_string(trim($_POST['mobile']));
+		$email = db_escape_string(trim($_POST['email']));
+		$web = db_escape_string(trim($_POST['web']));
+		$betalingsbet = db_escape_string($_POST['betalingsbet']);
+		$cvrnr = db_escape_string(trim($_POST['cvrnr']));
+		$betalingsdage = db_escape_string($_POST['betalingsdage']);
+		$bank_navn = db_escape_string(trim($_POST['bank_navn']));
+		$bank_reg = db_escape_string(trim($_POST['bank_reg']));
+		$bank_konto = db_escape_string(trim($_POST['bank_konto']));
+		$bank_fi = db_escape_string(trim($_POST['bank_fi']));
 		list($erh) = explode(" = ", $_POST['erh']);
-		$swift = trim($_POST['swift']);
+		$erh = db_escape_string($erh);
+		$swift = db_escape_string(trim($_POST['swift']));
 		$kreditmax = usdecimal($_POST['kreditmax']);
 		list($gruppe) = explode(':', $_POST['gruppe']);
+		$gruppe = (int)$gruppe;
 		$notes = db_escape_string(trim($_POST['notes']));
 		$ordre_id = (int)$_POST['ordre_id'];
 		$returside = nav_sanitize_returside(ifset($_POST, 'returside', ''));
@@ -192,7 +198,10 @@ if ($_POST) {
 			$ny_kontonr = kreditorNextKontonr($id);
 			print "<BODY onLoad=\"javascript:alert('Kontonummer $ny_kontonr tildelt automatisk')\">\n";
 		}
-		if ($postnr && !$bynavn) $bynavn = bynavn($postnr);
+		if ($postnr && !$bynavn) {
+			$typedFields['bynavn'] = (string)bynavn($typedFields['postnr']); // shown as the city if the card is drawn again with what was typed
+			$bynavn = db_escape_string($typedFields['bynavn']);
+		}
 
 		############################
 		if (!$kreditmax) $kreditmax = 0;
@@ -241,11 +250,17 @@ if ($_POST) {
 			db_modify("update adresser set kontonr = '$kontonr',	firmanavn = '$firmanavn', addr1 = '$addr1', addr2 = '$addr2', postnr = '$postnr', bynavn = '$bynavn', land = '$land', kontakt = '$kontakt', tlf = '$tlf', mobile = '$mobile', email = '$email', web = '$web', betalingsdage= '$betalingsdage', kreditmax = '$kreditmax', betalingsbet = '$betalingsbet', cvrnr = '$cvrnr', notes = '$notes', gruppe = '$gruppe' ,bank_navn='$bank_navn',bank_reg='$bank_reg',bank_konto='$bank_konto',bank_fi='$bank_fi',erh='$erh',swift='$swift',felt_1='$felt_1',felt_2='$felt_2',felt_3='$felt_3',felt_4='$felt_4',felt_5='$felt_5',lukket='$lukket' where id = '$id'", __FILE__ . " linje " . __LINE__);
 			for ($x = 1; $x <= $ans_ant; $x++) {
 				$y = trim($posnr[$x]);
-				if ($y && is_numeric($y) && $ans_id[$x]) db_modify("update ansatte set posnr = '$y' where id = '$ans_id[$x]'", __FILE__ . " linje " . __LINE__);
-				elseif (($y == "-") && ($ans_id[$x])) db_modify("delete from ansatte	where id = '$ans_id[$x]'", __FILE__ . " linje " . __LINE__);
+				$ansId = (int)$ans_id[$x];
+				if ($y && is_numeric($y) && $ansId) db_modify("update ansatte set posnr = '$y' where id = '$ansId'", __FILE__ . " linje " . __LINE__);
+				elseif (($y == "-") && ($ansId)) db_modify("delete from ansatte	where id = '$ansId'", __FILE__ . " linje " . __LINE__);
 				else print "<BODY onLoad=\"javascript:alert('Hint!	Du skal s&aelig;tte et - (minus) som pos nr for at slette en kontaktperson')\">\n";
 			}
 			account_card_end_save();
+		}
+		if (!$id) {
+			// SST-1235: no creditor was created (no name, or the number is taken), so the card is drawn again with what was typed,
+			// not with the values escaped for SQL above (an apostrophe would come back doubled)
+			$keepTyped = true;
 		}
 	} else {
 		$id = (int)$id;
@@ -423,6 +438,7 @@ if ($id > 0) {
 $kontonrShown = $kontonr;
 if (!empty($keepTyped)) {
 	// SST-1211: the Gem was refused for a field that is too long, so the card shows what was typed, to be corrected.
+	// SST-1235: the same when no creditor was created (no name, or the number is taken).
 	// An existing card keeps the version it was drawn with (posted), so a colleague's save since then is still caught at the next Gem.
 	foreach ($typedFields as $field => $value) {
 		$$field = htmlspecialchars($value, ENT_QUOTES, $charset);
