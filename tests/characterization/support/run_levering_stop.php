@@ -12,10 +12,12 @@
 //   returned  levering()'s answer (null when it exited)
 //   printed   what levering() printed
 //   exited    true when levering() ended the request itself
+//   writeFailed  true when a write inside levering() failed ($db_modify_fejl)
 // The runner rolls its transaction back afterwards, as the API callers do on an answer other than OK.
 //
 // History:
 // 20261224 CL/MMR SST-1239 Created.
+// 20261224 CL/MMR SST-1239 Reports writeFailed, for the escaping cases (Codex).
 
 if ($argc < 5) {
     fwrite(STDERR, "usage: php run_levering_stop.php <ordre_id> <tenant_db> <webservice|page> <quick|lines>\n");
@@ -29,7 +31,7 @@ $quick = $argv[4] === 'quick' ? 'on' : null;
 require __DIR__ . '/bootstrap_ordrefunc.php';
 error_reporting(E_ALL);
 
-$out = ['returned' => null, 'printed' => '', 'exited' => true];
+$out = ['returned' => null, 'printed' => '', 'exited' => true, 'writeFailed' => false];
 $finished = false;
 register_shutdown_function(static function () use (&$out, &$finished): void {
     if ($finished) {
@@ -48,6 +50,7 @@ ob_start();
 $out['returned'] = levering($ordreId, $quick, null, $mode === 'webservice' ? 'on' : '');
 $out['printed'] = (string)ob_get_clean();
 $out['exited'] = false;
+$out['writeFailed'] = !empty($db_modify_fejl);
 transaktion('rollback');
 
 $finished = true;

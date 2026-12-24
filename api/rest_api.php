@@ -119,6 +119,7 @@
 //                A line without an identity (description only) is a text line as before. The "eksisterer ikke" log line names what the shop sent.
 // 20261224 CL/MMR SST-1239 fakturer_ordre(): fakturadate/levdate are written in the same transaction as levering(), so an order it turns down keeps no dates.
 //                 levering() now returns its reason (an item with serial numbers, say) to webservice callers, and the shop gets it as the JSON answer instead of an HTML alert.
+//                 Its include of ordrefunc.php is anchored to __DIR__ (Codex).
 
 
 date_default_timezone_set('Europe/Copenhagen');
@@ -937,7 +938,7 @@ function fakturer_ordre($saldi_id,$udskriv_til,$pos_betaling,$fakturadate = null
 	global $db_modify_fejl; #20260729 SZ (SD-595)
 	#return "$nettosum,$momssum";
 	
-	include("../includes/ordrefunc.php");
+	include(__DIR__ . "/../includes/ordrefunc.php");
 	
 	$log=fopen("../temp/$db/rest_api.log","a");
 	fwrite($log,__line__." ".date("Y-m-d H:i:s")."\n");
