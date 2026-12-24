@@ -67,6 +67,7 @@
 //                 Other saved filters and sorts are kept.
 // 20261224 CL/MMR SST-1149: The filter fields get their width in the old layout too (selectors without thead).
 //                 Tidspkt sorts on the last five characters of tidspkt, the HH:MM the page shows.
+//                 The last sale time of receipts without a time comes from one grouped lookup, reused by the repair.
 
 ob_start();
 @session_start();
@@ -591,19 +592,6 @@ function udskriv($fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fa
 	$sort_desc = (substr($sort, -5) == ' desc') ? ' desc' : '';
 	$sort_column = ($sort_desc) ? substr($sort, 0, -5) : $sort;
 	$sort_tiebreak = array('fakturadate' => array('tidspkt'), 'tidspkt' => array('fakturadate'), 'logdate' => array('logtime'));
-	// Tidspkt is sorted on the time the page shows: the last five characters of tidspkt (a stored date and time
-	// shows only its HH:MM). When those hold no time (debitor/pos_ordre.php stores Unix time until the receipt is
-	// finished) it is shown, and repaired further down, as the HH:MM of the last sale line (batch_salg.modtime). Read here without writing; the repair further down writes only the rows this query
-	// returns (at most 10000, in this order), as before.
-	$tidspkt_shown = "(CASE WHEN RIGHT(ordrer.tidspkt, 5) LIKE '_%:%' THEN RIGHT(ordrer.tidspkt, 5) ELSE COALESCE((SELECT SUBSTRING(CAST(MAX(batch_salg.modtime) AS CHAR(19)) FROM 12 FOR 5) FROM batch_salg WHERE batch_salg.ordre_id = ordrer.id), '') END)";
-	$sort_sql = array('tidspkt' => $tidspkt_shown);
-	$order_by = ifset($sort_sql, $sort_column, $sort_column) . $sort_desc;
-	foreach (if_array($sort_tiebreak, $sort_column) as $tiebreak_column) {
-		$order_by .= ", " . ifset($sort_sql, $tiebreak_column, $tiebreak_column) . $sort_desc;
-	}
-	if ($sort_column != 'id') {
-		$order_by .= ", id$sort_desc";
-	}
 
 	# Check if the old system is in use.
 	$r=db_fetch_array(db_select("select box7 from grupper where art = 'POS' and kodenr = '2' and fiscal_year = '$regnaar'",__FILE__ . " linje " . __LINE__));
@@ -646,15 +634,39 @@ function udskriv($fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fa
 	if (!$udvaelg) $udvaelg="where fakturadate = '".date("Y-m-d")."' and"; #20160929 Tilføjet alt efter where
 	else $udvaelg=$udvaelg." and";
 	$art_filter = ($vis_saet) ? "(art = 'PO' or art like 'D%')" : "(art = 'PO')";
+	// Tidspkt is sorted on the time the page shows: the last five characters of tidspkt (a stored date and time
+	// shows only its HH:MM). When those hold no time (debitor/pos_ordre.php stores Unix time until the receipt is
+	// finished) it is shown, and repaired further down, as the HH:MM of the last sale line (batch_salg.modtime).
+	// Only when the filter has such receipts, one grouped lookup gives the last sale of all of them at once; the
+	// repair further down reuses it and writes only the rows this query returns (at most 10000, in this order).
+	$ks_has_time = "COALESCE(RIGHT(ordrer.tidspkt, 5), '') LIKE '_%:%'";
+	$ks_join = '';
+	$ks_sale_time = "''";
+	if (db_fetch_array(db_select("select id from ordrer $udvaelg $art_filter and not ($ks_has_time) limit 1",__FILE__ . " linje " . __LINE__))) {
+		$ks_join = "left join (select batch_salg.ordre_id as ks_ordre_id, max(batch_salg.modtime) as ks_last_sale from batch_salg ";
+		$ks_join.= "where batch_salg.ordre_id in (select ordrer.id from ordrer $udvaelg $art_filter and not ($ks_has_time)) ";
+		$ks_join.= "group by batch_salg.ordre_id) ks_sale on ks_sale.ks_ordre_id = ordrer.id";
+		$ks_sale_time = "COALESCE(SUBSTRING(CAST(ks_sale.ks_last_sale AS CHAR(19)) FROM 12 FOR 5), '')";
+	}
+	$tidspkt_shown = "(CASE WHEN $ks_has_time THEN RIGHT(ordrer.tidspkt, 5) ELSE $ks_sale_time END)";
+	$sort_sql = array('tidspkt' => $tidspkt_shown);
+	$order_by = ifset($sort_sql, $sort_column, $sort_column) . $sort_desc;
+	foreach (if_array($sort_tiebreak, $sort_column) as $tiebreak_column) {
+		$order_by .= ", " . ifset($sort_sql, $tiebreak_column, $tiebreak_column) . $sort_desc;
+	}
+	if ($sort_column != 'id') {
+		$order_by .= ", ordrer.id$sort_desc";
+	}
 	$x=0;
 	$id=array();
-	$qtxt="select * from ordrer $udvaelg $art_filter order by $order_by limit 10000";
+	$qtxt="select ordrer.*, $tidspkt_shown as ks_tidspkt_shown from ordrer $ks_join $udvaelg $art_filter order by $order_by limit 10000";
 	$q = db_select("$qtxt",__FILE__ . " linje " . __LINE__);
 	while ($r=db_fetch_array($q)) {
 		$ordrestatus[$x]=$r['status'];
 		$id[$x]=$r['id'];
 		$fakturadato[$x]=dkdato($r['fakturadate']);
 		$tidspkt[$x]=substr($r['tidspkt'],-5);
+		$tidspkt_sale[$x]=(string)$r['ks_tidspkt_shown'];
 		$fakturanr[$x]=$r['fakturanr'];
 		$kasse[$x]=$r['felt_5'];
 		$bord[$x]=$r['nr'];
@@ -697,13 +709,10 @@ function udskriv($fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fa
 	}
 	for ($x=0;$x<count($id);$x++) {
 		if (!strpos($tidspkt[$x],":")) {
-			$qtxt = "SELECT MAX(modtime) AS modtime FROM batch_salg WHERE ordre_id = '" . (int)$id[$x] . "'";
-			if ($r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
-				$tidspkt[$x] = substr($r[0],11,5);
-				$qtxt = "UPDATE ordrer SET tidspkt = '" . db_escape_string((string)$tidspkt[$x]) . "' WHERE id = '" . (int)$id[$x] . "'";
-				db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-			}
-
+			// SST-1149: the HH:MM of the last sale line ('' without one) comes from the grouped lookup above.
+			$tidspkt[$x] = $tidspkt_sale[$x];
+			$qtxt = "UPDATE ordrer SET tidspkt = '" . db_escape_string((string)$tidspkt[$x]) . "' WHERE id = '" . (int)$id[$x] . "'";
+			db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 		}
 
 		$udskriv=1;

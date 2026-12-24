@@ -25,6 +25,7 @@
 // 20261218 CL/MMR SST-1149 Codex round 1: no write-back beyond the listed rows; the runner's warnings are checked, not swallowed.
 // 20261223 CL/MMR SST-1149 Review: a sort saved before the new default (old default, no format field) gives the new default.
 // 20261224 CL/MMR SST-1149 Review: filter field width in the old layout; Tidspkt sorts on the shown HH:MM of a stored date and time.
+// 20261224 CL/MMR SST-1149 Codex round 4: the last sale time is looked up once per list, not once per receipt, also on reloads.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -174,6 +175,79 @@ final class KassesporSortLayoutTest extends CharacterizationTestCase
             self::rows('DELETE FROM ordrelinjer WHERE ordre_id = ANY($1::int[])', [$ids]);
             self::rows('DELETE FROM ordrer WHERE id = ANY($1::int[])', [$ids]);
         }
+    }
+
+    /**
+     * Receipts without a shown time get the time of their last sale line. That time is looked up for all of them at
+     * once: a page load reads batch_salg at most twice (the page lists twice), however many such receipts the filter
+     * has, also on a reload where receipts without any sale line still have no time. origin/master read batch_salg
+     * once per such receipt and list.
+     */
+    public function testTheLastSaleTimeIsLookedUpOncePerListNotPerReceipt(): void
+    {
+        $item = self::$fx->item();
+        $debtor = self::$fx->debtor();
+        $added = [];
+        foreach (['unix_two_sales' => ['10:05:00', '14:20:00'], 'unix_no_sale_a' => [], 'unix_no_sale_b' => []] as $name => $sales) {
+            $order = self::$fx->order($debtor, [['item' => $item, 'pris' => 100]], ['art' => 'PO', 'status' => 3, 'ordredate' => '2026-10-29']);
+            self::rows("UPDATE ordrer SET fakturadate = '2026-10-29', tidspkt = $1, fakturanr = $2, felt_5 = '1', nr = NULL, ref = 'chartest' WHERE id = $3",
+                [self::UNIX_TIDSPKT, (string)(8000 + $order['id']), $order['id']]);
+            self::rows("INSERT INTO pos_betalinger (ordre_id, betalingstype, amount) VALUES ($1, 'Kontant', 125)", [$order['id']]);
+            foreach ($sales as $time) {
+                self::rows("INSERT INTO batch_salg (salgsdate, vare_id, ordre_id, pris, antal, modtime) VALUES ('2026-10-29', $1, $2, 100, 1, $3)",
+                    [$item['id'], $order['id'], "2026-10-29 $time"]);
+            }
+            self::$receipts[$name] = $added[$name] = $order['id'];
+        }
+        try {
+            $cookie = ';;291026:291026;;;;;;;;;;;;;;50;;;2'; // a Bondato filter on 29/10, no saved sort
+            $expected = ['old_1610_b', 'old_1610_a', 'unix_two_sales', 'old_unix_1230', 'old_1156', 'old_1126', 'unix_no_sale_b', 'unix_no_sale_a'];
+            foreach (['first load (four receipts without a time)', 'reload (two receipts without any sale line)'] as $load) {
+                $before = $this->batchSalgReads();
+                $this->assertSame($expected, $this->receiptOrder('', $cookie), "$load: the newest shown time first, no time last");
+                $reads = $this->batchSalgReads($before);
+                $this->assertGreaterThanOrEqual(1, $reads, "$load: the last sale times are looked up");
+                $this->assertLessThanOrEqual(2, $reads, "$load: batch_salg is read once per list, not once per receipt");
+            }
+            $this->assertSame('14:20', self::one('SELECT tidspkt FROM ordrer WHERE id = $1', [$added['unix_two_sales']])['tidspkt'], 'the last of two sale lines');
+            $this->assertSame('', self::one('SELECT tidspkt FROM ordrer WHERE id = $1', [$added['unix_no_sale_a']])['tidspkt'], 'no sale line: no time, as before');
+            // No receipt without a time in the filter: batch_salg is not read at all.
+            $before = $this->batchSalgReads();
+            $this->receiptOrder('', ';;301026:301026;;;;;;;;;;;;;;50;;;2');
+            $this->assertSame(0, $this->batchSalgReads($before), 'only receipts with a time: no lookup');
+        } finally {
+            foreach (array_keys($added) as $name) {
+                unset(self::$receipts[$name]);
+            }
+            $ids = '{' . implode(',', $added) . '}';
+            self::rows('DELETE FROM batch_salg WHERE ordre_id = ANY($1::int[])', [$ids]);
+            self::rows('DELETE FROM pos_betalinger WHERE ordre_id = ANY($1::int[])', [$ids]);
+            self::rows('DELETE FROM ordrelinjer WHERE ordre_id = ANY($1::int[])', [$ids]);
+            self::rows('DELETE FROM ordrer WHERE id = ANY($1::int[])', [$ids]);
+        }
+    }
+
+    /**
+     * The number of scans of batch_salg (sequential and index) so far, or since $since. The page's connection reports
+     * its statistics when it ends, so the count is read until it stops changing.
+     */
+    private function batchSalgReads(?int $since = null): int
+    {
+        $read = static function (): int {
+            self::rows('SELECT pg_stat_clear_snapshot()');
+            $r = self::one("SELECT COALESCE(seq_scan, 0) + COALESCE(idx_scan, 0) AS scans FROM pg_stat_user_tables WHERE relname = 'batch_salg' AND schemaname = current_schema()");
+            return (int)($r['scans'] ?? 0);
+        };
+        $count = $read();
+        for ($i = 0; $i < 20; $i++) {
+            usleep(250000);
+            $next = $read();
+            if ($next === $count && $i >= 3) {
+                break;
+            }
+            $count = $next;
+        }
+        return ($since === null) ? $count : $count - $since;
     }
 
     public function testASavedSortIsStillUsed(): void
