@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-22 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -216,6 +216,8 @@
 // 20261222 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped (live twin of #1568).
 //                The surcharge is given to opret_ordrelinje() at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
+// 20261224 CL/MMR SST-1248 batch_salg_lev() and krediter() take $webservice from levering() through linjeopdat(), and their stops (reserved quantity does not match, reserved purchase not found, credited sale delivered without a batch) return the text to an API caller instead of an alert and a redirect that end the request.
+//                 linjeopdat() passes the text on and levering() returns it; the caller rolls back. The order page is unchanged.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -549,7 +551,10 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 					exit;
 				}
 				if ($vare_id[$x] && $leveres[$x]) {
-					linjeopdat($id, $gruppe[$x], $linje_id[$x], $beholdning[$x], $vare_id[$x], $leveres[$x], $pris[$x], $nettopris[$x], $rabat[$x], $row['samlevare'], $x, $posnr[$x], $serienr[$x], $kred_linje_id[$x], $bogf_konto[$x], $variant_id[$x], $lager[$x], $webservice);
+					$stop = linjeopdat($id, $gruppe[$x], $linje_id[$x], $beholdning[$x], $vare_id[$x], $leveres[$x], $pris[$x], $nettopris[$x], $rabat[$x], $row['samlevare'], $x, $posnr[$x], $serienr[$x], $kred_linje_id[$x], $bogf_konto[$x], $variant_id[$x], $lager[$x], $webservice);
+					if ($webservice && $stop) { # a batch stop for an API caller; earlier lines are delivered, the caller's rollback undoes them
+						return $stop;
+					}
 					#				if (trim($row['samlevare'])=='on') {
 #					$q2 = db_select("select * from varer where id='$vare_id[$x]'",__FILE__ . " linje " . __LINE__);
 #					while($r2 =db_fetch_array($q2)) 
@@ -572,6 +577,12 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 } #endfunc levering
 
 #############################################################################################
+/**
+ * Posts one delivered or returned order line to stock, batches and the line's account (called from levering()).
+ *
+ * @param mixed $webservice Set by API callers: a stop in batch_salg_lev() or krediter() is returned as text.
+ * @return string '' when the line is posted, or with $webservice set the reason a batch function stopped.
+ */
 function linjeopdat($id, $gruppe, $linje_id, $beholdning, $vare_id, $antal, $pris, $nettopris, $rabat, $samlevare, $linje_nr, $posnr, $serienr, $kred_linje_id, $bogf_konto, $variant_id, $lager, $webservice = false)
 {
 
@@ -697,10 +708,14 @@ function linjeopdat($id, $gruppe, $linje_id, $beholdning, $vare_id, $antal, $pri
 			db_modify("update variant_varer set variant_beholdning=variant_beholdning+$tmp where id='$variant_id'", __FILE__ . " linje " . __LINE__);
 		}
 		if ($box9 == 'on') { # #box 9 angiver om vare(gruppen) er underlagt batchkontrol
-			if ($antal < 0)
-				krediter($id, $levdate, $beholdning, $vare_id, $antal * -1, $pris, $linje_id, $serienr, $kred_linje_id, $lager, $variant_id);
-			else
-				batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $antal, $pris, $nettopris, $linje_id, $linje_n, $posnr, $serienr, $lager, $variant_id);
+			if ($antal < 0) {
+				$stop = krediter($id, $levdate, $beholdning, $vare_id, $antal * -1, $pris, $linje_id, $serienr, $kred_linje_id, $lager, $variant_id, $webservice);
+			} else {
+				$stop = batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $antal, $pris, $nettopris, $linje_id, $linje_n, $posnr, $serienr, $lager, $variant_id, $webservice);
+			}
+			if ($webservice && $stop) { # the API caller gets the stop as levering()'s answer and rolls back
+				return $stop;
+			}
 		} else {
 			if ($bogf_konto)
 				$box4 = $bogf_konto;
@@ -867,6 +882,7 @@ function linjeopdat($id, $gruppe, $linje_id, $beholdning, $vare_id, $antal, $pri
 	// 20261027 CL/LH MB-73 (review): a NULL line starts from $deliveredBefore (read above), not from 0.
 	$qtxt = "update ordrelinjer set leveret = coalesce(leveret,$deliveredBefore)+$antal,leveres=0 where id='$linje_id'";
 	db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+	return '';
 } # endfunc linjeopdat
 
 #############################################################################################
@@ -906,7 +922,14 @@ function bogfor_levering($id, $gruppe, $linje_id, $antal, $box1, $box2, $box3, $
 	db_modify("insert into transaktioner (bilag,transdate,beskrivelse,kontonr,faktura,debet,kredit,kladde_id,afd,logdate,logtime,projekt,ansat,ordre_id) values ('0','$levdate','$beskrivelse','$konto2','--','$amount','0','0','$afd','$logdate','$logtime','$projekt','$ansat','$id')", __FILE__ . " linje " . __LINE__);
 } # endfunc bogfor_levering
 
-function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $antal, $pris, $nettopris, $linje_id, $linje_nr, $posnr, $serienr, $lager, $variant_id)
+/**
+ * Delivers a sale of an item with batch control from its reserved batches (linjeopdat() has already counted it in stock).
+ *
+ * @param mixed $webservice Set by API callers through levering() and linjeopdat(): a stop is returned as text instead
+ *                          of an alert and a redirect that end the request.
+ * @return string '' when the sale is recorded, or with $webservice set the reason it stopped.
+ */
+function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $antal, $pris, $nettopris, $linje_id, $linje_nr, $posnr, $serienr, $lager, $variant_id, $webservice = false)
 {
 
 	# Denne funktion bruges til ved levering af varer som er underlagt batchkontrol 
@@ -951,6 +974,9 @@ function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $ant
 			db_modify("update reservation set batch_salg_id='$batch_salg_lev_id' where batch_salg_id=$linje_id*-1", __FILE__ . " linje " . __LINE__);
 			lagerstatus($vare_id, $variant_id, $lager, $rest);
 		} else {
+			if ($webservice) { # an API caller gets the reason back instead of a page that ends the request
+				return "Reserveret antal stemmer ikke overens med antal til levering (pos nr: $posnr)";
+			}
 			print "<BODY onLoad=\"javascript:alert('Reserveret antal stemmer ikke overens med antal til levering (pos nr: $posnr)')\">";
 			$r2 = db_fetch_array(db_select("select art from ordrer where id = '$id'", __FILE__ . " linje " . __LINE__)); #20131105
 			if ($r2['art'] == 'PO')
@@ -989,11 +1015,15 @@ function batch_salg_lev($id, $levdate, $fakturadate, $beholdning, $vare_id, $ant
 			lagerstatus($vare_id, $variant_id, $lager, $rest);
 			$rest = 0;
 		} else {
+			if ($webservice) {
+				return "Indkøbsordre kan ikke findes - levering kan ikke foretages - Kontakt systemadministrator (pos nr: $posnr)";
+			}
 			print "<BODY onLoad=\"javascript:alert('Hmm - Indkbsordre kan ikke findes - levering kan ikke foretages - Kontakt systemadministrator')\">";
 			print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
 			exit;
 		}
 	}
+	return '';
 } # endfunc batch_salg_lev
 ###############################################################
 function lagerstatus($vare_id, $variant_id, $lager, $antal)
@@ -1023,7 +1053,13 @@ function lagerstatus($vare_id, $variant_id, $lager, $antal)
 	}
 }
 ###############################################################
-function krediter($id, $levdate, $beholdning, $vare_id, $antal, $pris, $linje_id, $serienr, $kred_linje_id, $lager, $variant_id)
+/**
+ * Puts a return on an item with batch control back on the batch the credited line sold from.
+ *
+ * @param mixed $webservice Set by API callers through levering() and linjeopdat(): a stop is returned as text.
+ * @return string '' when the return is recorded, or with $webservice set the reason it stopped.
+ */
+function krediter($id, $levdate, $beholdning, $vare_id, $antal, $pris, $linje_id, $serienr, $kred_linje_id, $lager, $variant_id, $webservice = false)
 {
 
 	global $sn_id;
@@ -1051,6 +1087,9 @@ function krediter($id, $levdate, $beholdning, $vare_id, $antal, $pris, $linje_id
 		if ($batch_kob_antal[$x] > $antal)
 			$batch_kob_antal[$x] = $antal;
 		if (!$batch_kob_id[$x]) {
+			if ($webservice) { # an API caller gets the reason back instead of a page that ends the request
+				return "Der er observeret en uoverensstemmelse mellem oprindelig ordre og denne (pos nr: $posnr). Rapporter venligst til udviklingsteamet.";
+			}
 			?>
 			<script language="Javascript">
 										<!--
@@ -1080,6 +1119,7 @@ function krediter($id, $levdate, $beholdning, $vare_id, $antal, $pris, $linje_id
 		}
 	}
 	#xit;
+	return '';
 } # endfunc krediter
 
 ###############################################################
