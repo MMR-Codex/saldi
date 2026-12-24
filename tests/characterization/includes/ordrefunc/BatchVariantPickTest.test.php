@@ -13,6 +13,7 @@
 // 20261219 CL/MMR SST-1174 Codex round 1: Gem with one unit of each variant, and with a later batch of the line's variant, then delivery.
 // 20261219 CL/MMR SST-1174 Codex round 2: stock another order reserved, an incoming purchase choice and the saved warehouse are kept.
 // 20261224 CL/MMR SST-1174 Codex round 3: a part delivery with a stale choice and an incoming purchase, next to the same with a valid choice.
+// 20261224 CL/MMR SST-1174 Codex round 4: too little free stock of the variant stops the delivery; a deleted or 0/-1 line's reservation holds nothing.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -321,6 +322,100 @@ final class BatchVariantPickTest extends CharacterizationTestCase
         // The rest has no choice left, so batch() takes it from A's stock, the same with a stale and a valid choice
         $this->assertEqualsWithDelta(2.0, self::rest($b['A']['batch']), 0.001, "A's batch after the last delivery");
         $this->assertSame([$b['A']['batch'], $b['A']['batch']], self::soldFrom($line), 'both deliveries from A');
+    }
+
+    /** @return array<string, array{0: float, 1: bool}> units of A's 5 another active order holds, whether the part delivery goes through */
+    public static function heldByAnotherOrder(): array
+    {
+        return [
+            '3 held: 2 free' => [3.0, true],
+            '4 held: 1 free' => [4.0, false],
+            '5 held: none free' => [5.0, false],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('heldByAnotherOrder')]
+    public function test_a_stale_choice_the_variant_cannot_cover_stops_instead_of_using_the_incoming_purchase(float $held, bool $delivered): void
+    {
+        $item = $this->stockItem(true);
+        $b = self::twoBatches($item);
+        $purchase = self::$fx->creditorOrder(self::$fx->creditor(), [['item' => $item, 'antal' => 5, 'pris' => 100.00]]);
+        $purchaseLine = self::lineId($purchase['id']);
+        [, $otherLine] = $this->order($item, $held, $b['A']['variant']);
+        $this->saveWindow($otherLine, $item['id'], $held, [$b['A']['batch'] => $held], [$b['A']['batch'] => 5]);
+        [$order, $line] = $this->order($item, 3, $b['A']['variant']);
+        $this->saveWindow($line, $item['id'], 3, [$b['B']['batch'] => 2], [$b['B']['batch'] => 4], [$purchaseLine => 1]);
+
+        self::runChild('run_order_lifecycle.php', ['deliver', $order, 2, CharacterizationEnv::testDb()]);
+
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001, "B's batch");
+        $this->assertSame(-$line, (int)self::one('SELECT batch_salg_id FROM reservation WHERE linje_id = $1', [$purchaseLine])['batch_salg_id'], 'the incoming purchase still waits for the line');
+        $this->assertSame('0', self::one('SELECT count(*) AS n FROM batch_salg WHERE linje_id = $1 AND COALESCE(batch_kob_id, 0) = 0', [$line])['n'], 'no unit is sold from the incoming purchase');
+        if ($delivered) {
+            $this->assertSame([$b['A']['batch']], self::soldFrom($line), 'the 2 free units of A');
+            $this->assertEqualsWithDelta(3.0, self::rest($b['A']['batch']), 0.001, "A's batch");
+        } else {
+            $this->assertSame([], self::soldFrom($line), 'not enough free A: the delivery stops, as for any batch item without stock');
+            $this->assertEqualsWithDelta(5.0, self::rest($b['A']['batch']), 0.001, "A's batch");
+            $this->assertSame('1', self::one('SELECT count(*) AS n FROM reservation WHERE linje_id = $1 AND batch_kob_id = $2', [$line, $b['B']['batch']])['n'], 'rolled back: the saved choice is still there');
+        }
+    }
+
+    public function test_a_stale_choice_without_any_stock_of_the_variant_stops_although_an_incoming_purchase_matches(): void
+    {
+        $item = $this->stockItem(true);
+        $b = self::twoBatches($item);
+        self::rows('UPDATE batch_kob SET rest = 0 WHERE id = $1', [$b['A']['batch']]);
+        $purchase = self::$fx->creditorOrder(self::$fx->creditor(), [['item' => $item, 'antal' => 5, 'pris' => 100.00]]);
+        $purchaseLine = self::lineId($purchase['id']);
+        [$order, $line] = $this->order($item, 2, $b['A']['variant']);
+        $this->saveWindow($line, $item['id'], 2, [$b['B']['batch'] => 1], [$b['B']['batch'] => 4], [$purchaseLine => 1]);
+
+        self::runChild('run_order_lifecycle.php', ['deliver', $order, 1, CharacterizationEnv::testDb()]);
+
+        $this->assertSame('0', self::one('SELECT count(*) AS n FROM batch_salg WHERE linje_id = $1', [$line])['n'], 'nothing is sold');
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001, "B's batch");
+        $this->assertSame(-$line, (int)self::one('SELECT batch_salg_id FROM reservation WHERE linje_id = $1', [$purchaseLine])['batch_salg_id'], 'the incoming purchase still waits for the line');
+    }
+
+    /** @return array<string, array{0: string}> what happened to the other order's line that reserved all of A */
+    public static function inactiveHolder(): array
+    {
+        return [
+            'its order is deleted' => ['deleted'],
+            'its quantity is 0' => ['zero'],
+            'its quantity is -1' => ['negative'],
+            'it is active (control)' => ['active'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('inactiveHolder')]
+    public function test_a_reservation_of_a_line_that_no_longer_wants_units_does_not_block_the_replacement(string $holder): void
+    {
+        $item = $this->stockItem(true);
+        $b = self::twoBatches($item);
+        [$other, $otherLine] = $this->order($item, 5, $b['A']['variant']);
+        $this->saveWindow($otherLine, $item['id'], 5, [$b['A']['batch'] => 5], [$b['A']['batch'] => 5]);
+        if ($holder === 'deleted') {
+            // slet_ordre() deletes the order and its lines but leaves their reservations behind
+            self::rows('DELETE FROM ordrelinjer WHERE ordre_id = $1', [$other]);
+            self::rows('DELETE FROM ordrer WHERE id = $1', [$other]);
+        } elseif ($holder !== 'active') {
+            self::rows('UPDATE ordrelinjer SET antal = $1 WHERE id = $2', [$holder === 'zero' ? 0 : -1, $otherLine]);
+        }
+        [$order, $line] = $this->order($item, 2, $b['A']['variant']);
+        $this->saveWindow($line, $item['id'], 2, [$b['B']['batch'] => 2], [$b['B']['batch'] => 4]);
+
+        self::runChild('run_order_lifecycle.php', ['deliver', $order, 2, CharacterizationEnv::testDb()]);
+
+        $this->assertEqualsWithDelta(4.0, self::rest($b['B']['batch']), 0.001, "B's batch");
+        if ($holder === 'active') {
+            $this->assertSame([], self::soldFrom($line), 'all of A is held by an active line: the delivery stops');
+            $this->assertEqualsWithDelta(5.0, self::rest($b['A']['batch']), 0.001, "A's batch");
+        } else {
+            $this->assertSame([$b['A']['batch']], self::soldFrom($line), 'the left-over reservation holds nothing');
+            $this->assertEqualsWithDelta(3.0, self::rest($b['A']['batch']), 0.001, "A's batch");
+        }
     }
 
     public function test_a_stale_choice_saved_for_a_warehouse_is_only_replaced_from_that_warehouse(): void
