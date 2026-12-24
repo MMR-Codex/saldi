@@ -326,6 +326,7 @@
 //                 Codex r6: the pick carries the variant itself (pick_variant0), so a 12-digit barcode beside its 0-padded twin on the same item saves the picked one.
 //                 A B2B customer's tier price (tier_price) comes before offers, as on Gem, and is shown as entered on an order incl. VAT.
 //                 Review: the product note (note_on_orderline) comes from the item Gem saves, the picked one when a variant was picked, so a barcode shared by two items no longer gives the picked item the other item's note.
+//                 CodeRabbit: a typed 0 on an order incl. VAT is no longer made a float 0 by the VAT exclusion, so it stays 0 for a B2B customer with a tier price, as on an order excl. VAT.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -2208,7 +2209,8 @@ if ($b_submit) {
 				#          db_modify("update ordrelinjer set kostpris='$kostpris[$x]' where id = '$linje_id[$x]'",__FILE__ . " linje " . __LINE__);
 				#        }
 			} else $pris[$x] = usdecimal($_POST[$y], 3);
-			if ($incl_moms && !$momsfri[$x] && !$omvbet[$x]) {
+			// SST-1176 a typed 0 keeps its text: afrund() made it a float 0, which opret_ordrelinje() reads as no price (a B2B tier price)
+			if ($incl_moms && !$momsfri[$x] && !$omvbet[$x] && (float)$pris[$x] != 0) {
 				$pris[$x] = afrund(($pris[$x] / (100 + $varemomssats[$x]) * 100), 3);
 			}
 		}

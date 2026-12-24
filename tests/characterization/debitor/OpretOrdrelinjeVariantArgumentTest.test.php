@@ -11,6 +11,7 @@
 //
 // History:
 // 20261224 CL/MMR SST-1176 Created (Saul Zayn's review of the live PR).
+// 20261224 CL/MMR SST-1176 CodeRabbit: the scanner also counts a fully qualified call (\opret_ordrelinje(), a T_NAME_FULLY_QUALIFIED token in PHP 8).
 
 namespace Saldi\Tests\OpretOrdrelinjeCallSites;
 
@@ -55,6 +56,17 @@ final class OpretOrdrelinjeVariantArgumentTest extends TestCase
         self::assertSame(['debitor/ordre.php $pickedVariantId'], $withVariant, 'only the new line\'s Gem passes the variant picked in the item lookup');
     }
 
+    public function test_the_scanner_counts_plain_and_fully_qualified_calls(): void
+    {
+        $args = implode(', ', range(1, 22));
+        $code = "<?php\nfunction opret_ordrelinje() {}\nopret_ordrelinje($args);\n\\opret_ordrelinje($args);\n\\OPRET_ORDRELINJE(1);\n";
+
+        $calls = $this->callsIn($code);
+
+        self::assertSame([3, 4, 5], array_column($calls, 'line'), 'the plain and the fully qualified calls, not the definition');
+        self::assertSame([22, 22, 1], array_map(static fn (array $call): int => count($call['args']), $calls));
+    }
+
     /** @return list<string> the parameter names of opret_ordrelinje() in includes/ordrefunc.php */
     private function parameters(): array
     {
@@ -80,11 +92,22 @@ final class OpretOrdrelinjeVariantArgumentTest extends TestCase
         if (stripos($code, 'opret_ordrelinje') === false) {
             return [];
         }
+
+        return $this->callsIn($code);
+    }
+
+    /**
+     * Every call of opret_ordrelinje() in PHP source, plain or fully qualified (\opret_ordrelinje), with its arguments.
+     *
+     * @return list<array{line: int, args: list<string>}>
+     */
+    private function callsIn(string $code): array
+    {
         $tokens = token_get_all($code);
         $count = count($tokens);
         $calls = [];
         for ($i = 0; $i < $count; $i++) {
-            if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_STRING || strtolower($tokens[$i][1]) !== 'opret_ordrelinje') {
+            if (!is_array($tokens[$i]) || !in_array($tokens[$i][0], [T_STRING, T_NAME_FULLY_QUALIFIED], true) || ltrim(strtolower($tokens[$i][1]), '\\') !== 'opret_ordrelinje') {
                 continue;
             }
             $before = $this->skipBlank($tokens, $i - 1, -1);

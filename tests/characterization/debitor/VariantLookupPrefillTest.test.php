@@ -23,6 +23,7 @@
 // 20261224 CL/MMR SST-1176 Codex r7: a B2B customer with tier price 0 and no offer gets the item's or variant's price on Gem, not 0; a typed 0 stays 0.
 // 20261224 CL/MMR SST-1176 Codex r8: a cost under 1 kr. on a VAT-liable item with a price is kept on Gem, and opret_ordrelinje() raises no warning.
 // 20261224 CL/MMR SST-1176 Review: two items with the same variant barcode, each with a note on the order line: the picked item gets its own note.
+// 20261224 CL/MMR SST-1176 CodeRabbit: a typed 0 stays 0 for a B2B customer with a tier price on an order incl. VAT.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -552,6 +553,37 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
             $this->assertCount(1, $lines);
             $this->assertSame((string)$item['variant_id'], (string)$lines[0]['variant_id']);
             $this->assertEqualsWithDelta($saved, (float)$lines[0]['pris'], 0.001, "typed $typed with tier price $tier");
+        }
+    }
+
+    /**
+     * A typed 0 stays 0 for a B2B customer with a nonzero tier price on an order incl. VAT too (CodeRabbit on #1526).
+     * The VAT was taken out of the typed 0 with afrund(), which gave a float 0 that opret_ordrelinje() read as no price,
+     * so the line got the tier price; on an order excl. VAT the typed 0 was kept.
+     */
+    public function test_a_typed_0_stays_0_with_a_tier_price_on_an_order_incl_vat(): void
+    {
+        $this->b2b(true);
+        self::pricesInclVat();
+        foreach ([true, false] as $variant) {
+            if ($variant) {
+                $item = $this->itemWithVariant();
+            } else {
+                $item = self::$fx->item(['beskrivelse' => 'SST1176 almindelig', 'salgspris' => 40.00]);
+                $this->items[] = (int)$item['id'];
+            }
+            self::rows('UPDATE varer SET tier_price = 40 WHERE id = $1', [$item['id']]);
+            $orderId = $this->emptyOrder();
+            $picked = $this->page("id=$orderId&vare_id={$item['id']}" . ($variant ? '&vsc=' . urlencode($item['barcode']) : ''));
+            $form = PageForm::fields($picked['html'], 'ordre');
+            $form['pris0'] = '0';
+            $form['save'] = 'Gem';
+            $this->page("id=$orderId", $form);
+
+            $label = $variant ? 'variant' : 'ordinary item';
+            $lines = self::lines($orderId);
+            $this->assertCount(1, $lines, "$label: Gem adds the line");
+            $this->assertEqualsWithDelta(0.0, (float)$lines[0]['pris'], 0.001, "$label: a typed 0 with tier price 40 on an order incl. VAT");
         }
     }
 
