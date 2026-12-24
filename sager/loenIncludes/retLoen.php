@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/loenIncludes/retLoen.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- sager/loenIncludes/retLoen.php --- ver 5.1.1 --- 2026-12-22 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -53,6 +53,14 @@
 // 20261218 LOE SST-937 The created/transferred/approved/rejected dates go through datotidTilDatoOgTid(), so a text value cannot stop the slip page with a date() TypeError.
 // 20261218 LOE SST-937 (review) The four slip dates are trimmed before the date rows are drawn, so a space-only value omits the row and does not hide the approved date.
 // 20261218 LOE SST-937 (review) The trimmed dates are display-only ($visOprettet, $visAfsluttet, $visGodkendt, $visAfvist), so the rest of the page still uses the stored values.
+// 20261221 CL/SZ SST-965 Overfør of an akkordafregning links its rows to Dyrtid slips through akkDyrtidPaaDatoSql(), which leaves rejected slips out.
+//                The real slip, not its rejected copy, is linked, so it is not counted again on the next akkordafregning.
+// 20261221 CL/SZ SST-970 The Sum row adds up the piecework share of each employee row, so its «Akkord» cell is no longer empty; both totals start at 0.
+// 20261221 CL/SZ SST-975 A saved slip opened from the list reads its task number (opg_nr), so Overfør is shown without pressing Gem first.
+// 20261221 CL/SZ SST-976 The open copy Afvis makes keeps the rejected slip's creator (oprettet_af), so «Oprettet: … af:» names them.
+//                The creator is read from the database and escaped without re-encoding, so a LATIN9 tenant keeps its bytes.
+// 20261221 CL/SZ SST-977 The S(L) and S(H) tooltips close their parenthesis: «Skur - lav sats (57,50)».
+// 20261222 CL/SZ SST-971 An akkordafregning no longer prints its SQL, slip ids and dates at the top of the page for the user «saldi» (debug lines removed).
 
 function ret_loen() {
 	global $brugernavn;
@@ -436,7 +444,7 @@ function ret_loen() {
 				db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 				for ($i=0;$i<count($ansat_id);$i++) {
 #cho __line__." $i $loen_date[$i] ".$loen_date[$i-1]." select * from loen where loendate='".usdate($loen_date[$i])."' and art = 'akktimer' and sag_id='$sag_id' and opg_id='$opg_id' and (master_id is NULL or master_id='0')<br>";
-					if ($loen_date[$i] && $r=db_fetch_array(db_select("select * from loen where loendate='".usdate($loen_date[$i])."' and art = 'akktimer' and sag_id='$sag_id' and opg_id='$opg_id' and (master_id is NULL or master_id='0')",__FILE__ . " linje " . __LINE__))) {
+					if ($loen_date[$i] && $r=db_fetch_array(db_select(akkDyrtidPaaDatoSql(usdate($loen_date[$i]), $sag_id, $opg_id),__FILE__ . " linje " . __LINE__))) { # 20261221 SST-965
 #cho __line__." $i|$r[id]<br>";
 #						if ($i<1 || $loen_date[$i]!=$loen_date[$i-1]) { 20151215
 							$t     = explode(chr(9),$timer);
@@ -478,9 +486,10 @@ function ret_loen() {
 				$r = db_fetch_array(db_select("select max(nummer) as nummer from loen",__FILE__ . " linje " . __LINE__));
 				$loen_nr     = $r['nummer']+1;
 			} else { #20131004-2
-				$qtxt = "select skur from loen where id='$afvis_id'";
+				$qtxt = "select skur, oprettet_af from loen where id='$afvis_id'"; # 20261221 SST-976
 				$r    = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 				$skur = $r['skur'];
+				$oprettet_af = db_escape_string((string)$r['oprettet_af'], false); // the copy keeps the slip's creator, as it keeps its created date; read from the database, so its bytes are kept
 			} // Har indsat 'afvist_pga' i insert, så man kan se årsagen til afvisningen på den nye seddel #20161031
 			$qtxt = "insert into loen (art,kategori,nummer,hvem,sag_nr,sag_id,oprettet,afsluttet,godkendt,afregnet,oprettet_af,ansatte,datoer,fordeling,loen,timer,t50pct,t100pct,mentor,skur,sum,loendate,tekst,korsel,opg_id,opg_nr,sag_ref,afvist,afvist_af,afvist_pga,feriefra,ferietil) values ('$loen_art','$listevalg','$loen_nr','','$sag_nr','$sag_id','$oprettet','','','','$oprettet_af','$ansatte','$datoer','$fordeling','$loen','$timer','$t50pct','$t100pct','$mentor','$skur','$sum','$loendate','$loen_tekst','$korsel','$opg_id','$opg_nr','$sag_ref','','','$afvist_pga','$feriefra','$ferietil')";
 			db_modify($qtxt,__FILE__ . " linje " . __LINE__);
@@ -672,6 +681,7 @@ function ret_loen() {
 		$hvem         = $r['hvem'];
 		$sag_id       = (int)$r['sag_id'];
 		$opg_id       = (int)$r['opg_id'];
+		$opg_nr       = (int)$r['opg_nr']; # 20261221 SST-975 the Overfør button asks for it
 		$sag_ref      = $r['sag_ref'];
 		$loendate     = $r['loendate'];
 		$oprettet     = $r['oprettet'];
@@ -774,11 +784,9 @@ function ret_loen() {
 #		else $qtxt="select * from loen where sag_id = '$sag_id' and kategori = '$listevalg' and art='akktimer' and afsluttet='' and afvist='' and  and id != '$id' order by loendate";
 		#20131003 tilføjet and opg_id='$opg_id'
 		$qtxt="select * from loen where sag_id = '$sag_id' and opg_id='$opg_id' and art='akktimer' and id != '$id' and (master_id='$id' or master_id='0' or master_id is NULL) order by loendate";
-if ($brugernavn == 'saldi') echo "$qtxt<br>";
 		$q=db_select($qtxt,__FILE__ . " linje " . __LINE__);
 		$y;
 		while ($r=db_fetch_array($q)) {
-if ($brugernavn == 'saldi') echo "ID $r[id]<br>";
 		#cho "(".!trim($r['afvist'])." and (".!trim($r['afsluttet'])," || ".$r['opg_id']."==$opg_id))";
 			if (!trim($r['afvist']) and ((!trim($r['afsluttet']) and $r['kategori']==$listevalg) || $r['opg_id']==$opg_id)) {	## 20130301 Query finder ikke afvist selvom afvist er '' - derfor dette.
 # 			if (!trim($r['afvist']) and !trim($r['afsluttet']) and $r['opg_id']==$opg_id)) {	## 20130301 Query finder ikke afvist selvom afvist er '' - derfor dette.
@@ -811,7 +819,6 @@ if ($brugernavn == 'saldi') echo "ID $r[id]<br>";
 					$km        = $k1;
 				}
 				for($x=0;$x<=substr_count($r['ansatte'],chr(9));$x++) {
-if ($brugernavn == 'saldi') echo "$r[loendate]<br>";
 					($ldate)?$ldate.=chr(9).$r['loendate']:$ldate=$r['loendate'];
 				}
 				$tmp = array(); #20131003 + næste 4 linjer
@@ -1279,8 +1286,8 @@ if ($brugernavn == 'saldi') echo "$r[loendate]<br>";
 						if ($loen_art=='akk_afr'||$loen_art=='akktimer'||$loen_art=='akkord'||$loen_art=='timer') {
 							print "<th>50%</th>
 							<th>100%</th>";
-							print "<th width='36' title='".findtekst('3047|Skur - lav sats', $sprog_id)." (".dkdecimal($skur_sats1)."'>S(L)</th>";
-							print "<th width='36' title='".findtekst('3048|Skur - høj sats', $sprog_id)." (".dkdecimal($skur_sats2)."'>S(H)</th>";
+							print "<th width='36' title='".findtekst('3047|Skur - lav sats', $sprog_id)." (".dkdecimal($skur_sats1).")'>S(L)</th>";
+							print "<th width='36' title='".findtekst('3048|Skur - høj sats', $sprog_id)." (".dkdecimal($skur_sats2).")'>S(H)</th>";
 							if ($loen_art!='timer') { //20231005
 								print "<th width='36' title='".findtekst('3049|Mentortillæg', $sprog_id)." (".dkdecimal($mentorRate).")'>".findtekst('2991|Mentor', $sprog_id)."</th>";
 								print "<th>".findtekst('2996|Km', $sprog_id)."</th>";
@@ -1314,6 +1321,8 @@ if ($brugernavn == 'saldi') echo "$r[loendate]<br>";
 				}
 				$f_sum = 0;
 				$t_sum = 0;
+				$t_sum_total  = 0; # 20261221 SST-970
+				$aa_sum_total = 0;
 				if ($loen_art!='aconto' && $loen_art!='regulering') $sum=0;
 				$aa = count($ansat_id);
 				if ($aa<1) $aa++;
@@ -1381,7 +1390,8 @@ if ($brugernavn == 'saldi') echo "$r[loendate]<br>";
 					$loen_skur1[$x]+
 					$loen_skur2[$x];
 					###
-					$t_sum_total += $t_belob[$x];
+					$t_sum_total  += $t_belob[$x];
+					$aa_sum_total += $aa_belob[$x]; # 20261221 SST-970
 					###
 					if ($loen_date[$x] && ($loen_km[$x] || $skur1[$x] || $skur2[$x])){ #20180117
 						$t_km = 0;
@@ -1888,6 +1898,26 @@ function akkDyrtidListeSql($id, $sag_id, $opg_id) {
 	$sag_id = (int)$sag_id;
 	$opg_id = (int)$opg_id;
 	return "sag_id='$sag_id' and opg_id='$opg_id' and art='akktimer' and id != '$id' and (master_id='$id' or master_id='0' or master_id is NULL)";
+}
+
+/**
+ * The query Overfør of an akkordafregning uses to find the Dyrtid slip for one of its rows (SST-965): an
+ * unlinked slip on the same case and task with the row's date, oldest first. A rejected slip is left out, as
+ * in the list: its new copy has the same number and date, and linking the rejected one left the real slip
+ * unlinked, so the next akkordafregning on the task counted it again.
+ *
+ * @param string $dato   The row's date as yyyy-mm-dd (usdate()).
+ * @param int    $sag_id The case (sager.id).
+ * @param int    $opg_id The task (opgaver.id); 0 = no task.
+ * @return string The select, values cast or escaped.
+ */
+function akkDyrtidPaaDatoSql($dato, $sag_id, $opg_id) {
+	$dato   = db_escape_string($dato);
+	$sag_id = (int)$sag_id;
+	$opg_id = (int)$opg_id;
+	$qtxt   = "select * from loen where loendate='$dato' and art='akktimer' and sag_id='$sag_id' and opg_id='$opg_id' ";
+	$qtxt  .= "and (master_id is NULL or master_id='0') and trim(coalesce(afvist,''))='' order by id";
+	return $qtxt;
 }
 
 /**
