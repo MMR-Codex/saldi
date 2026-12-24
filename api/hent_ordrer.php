@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ------------- api/hent_ordrer.php ---------- ver 5.1.1----2026.12.19-------
+// ------------- api/hent_ordrer.php ---------- ver 5.1.1----2026.12.24-------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -35,6 +35,10 @@
 //                 The order total is the sum of the lines: the total in the order file's first line no longer starts the sum, so the amount paid is not counted twice.
 //                 An order whose customer has no phone number (or one that is not a number) is imported instead of stopping, also as the first customer.
 //                 A shop order id from nye_ordrer must be digits (shop_ordrer.shop_id is an integer), and the file name given to wget is quoted for the shell.
+// 20261224 CL/MMR SST-1197 Review (PR #1545): bogfor() runs in the page's transaction (callerOwnsTransaction), so on MySQL a refused invoice no longer leaves the order delivered but not invoiced.
+//                 The stock the invoice moved is sent to the shops after the page's commit (shopSyncDrainQueue(), as api/rest_api.php does).
+//                 The closed shop log is no longer left in the global $fp, which linjeopdat() writes to when an item is sold from stock it does not have.
+//                 A new customer is stored with the order's phone number ($telefon was never set), wget gets -- before the address, and the refusal alert is escaped.
 @session_start();
 $s_id=session_id();
 $permission_key = 'any';
@@ -107,9 +111,11 @@ for ($x=0;$x<count($ordreliste);$x++){
 	if ($shop_fakt && $ordre_id[$x]) {
 		fwrite($fp,"overfører $ordre_id[$x]\n");
 		fclose($fp);
+		$fp=null; # linjeopdat() logs to the global $fp when it is set; a closed handle there is a TypeError
 		transaktion('begin');
 		if (fakturer_ordre($ordre_id[$x])) {
 			transaktion('commit');
+			if (empty($db_modify_fejl)) shopSyncDrainQueue(); # the stock levering() marked goes to the shops once it is committed, as in api/rest_api.php
 		} else {
 			transaktion('rollback');
 		}
@@ -158,7 +164,7 @@ function overfoer_data($shopurl,$shop_ordre_id){
 	$betalingsbet='Kontant';
 	$betalingsdage=0;
 	if (!$fp=fopen($filnavn,'r')) {
-		system("cd ../temp/$db\nwget --no-check-certificate ".escapeshellarg($filnavn));
+		system("cd ../temp/$db\nwget --no-check-certificate -- ".escapeshellarg($filnavn));
 		$tmparray=explode("/",$filnavn);
 		$tmp=$tmparray[count($tmparray)-1];
 		$filnavn="../temp/$db/$tmp";
@@ -281,7 +287,8 @@ function overfoer_data($shopurl,$shop_ordre_id){
 				$kontonr=1000;
 				while(in_array($kontonr,$ktonr)) $kontonr++;
 			}
-			$qtxt="insert into adresser(kontonr,firmanavn,addr1,postnr,bynavn,land,cvrnr,email,tlf,gruppe,art,betalingsbet,betalingsdage) values ('$kontonr','".db_escape_string($firmanavn)."','".db_escape_string($adresse)."','".db_escape_string($postnr)."','".db_escape_string($bynavn)."','".db_escape_string($land)."','".db_escape_string($cvrnr)."','".db_escape_string($email)."','".db_escape_string($telefon)."','$gruppe','D','$betalingsbet','$betalingsdage')";
+			# $tlf is the order file's phone, already escaped with its line in the read loop (as the lookup above uses it)
+			$qtxt="insert into adresser(kontonr,firmanavn,addr1,postnr,bynavn,land,cvrnr,email,tlf,gruppe,art,betalingsbet,betalingsdage) values ('$kontonr','".db_escape_string($firmanavn)."','".db_escape_string($adresse)."','".db_escape_string($postnr)."','".db_escape_string($bynavn)."','".db_escape_string($land)."','".db_escape_string($cvrnr)."','".db_escape_string($email)."','$tlf','$gruppe','D','$betalingsbet','$betalingsdage')";
 			db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 			$r=db_fetch_array(db_select("select id from adresser where kontonr='$kontonr' and art = 'D'",__FILE__ . " linje " . __LINE__));
 			$saldi_id=$r['id'];
@@ -433,11 +440,12 @@ function fakturer_ordre($saldi_id){
 	$qtxt="update ordrelinjer set leveres = antal where ordre_id='$saldi_id'";
 	db_modify($qtxt,__FILE__ . " linje " . __LINE__);	
 	$svar=levering($saldi_id,'on',NULL,'on');
-	if ($svar=='OK') $svar=bogfor($saldi_id,'on');
+	if ($svar=='OK') $svar=bogfor($saldi_id,'on',false,true); # the page owns the transaction: on MySQL a BEGIN of bogfor()'s own would commit the delivery above before a refusal
 	// bogfor() writes the payment row itself (an order with a card type in felt_1 and a till in felt_5 is posted as a till sale),
 	// as api/rest_api.php relies on; a second row here would count the payment twice.
 	if ($svar=='OK') return("$saldi_id");
-	print "<body onload=\"javascript:alert('$svar');window.close();\">";
+	$alert=htmlspecialchars(json_encode((string)$svar,JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE),ENT_QUOTES);
+	print "<body onload=\"javascript:alert($alert);window.close();\">";
 }
 #include_once('includes/bottom.php'); 
 #print "</body></html>"
