@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -152,6 +152,7 @@
 //                 It stopped the card with «Unsupported operand types» on PHP 8.
 //                 The total and the stock-change question count it with its current stock, and OK books nothing for it.
 // 20261223 CL/ASR With prices shown with VAT, Gem takes the VAT out with the rate of the fiscal year the card was shown in (hidden field vatYear), so a year switch in another tab does not change the stored price.
+// 20261224 CL/MMR SST-1242 A new variant's barcode is refused when any item's variant has it, as an existing variant's barcode already was, and both barcodes go into the SQL escaped, so an apostrophe no longer stops Gem with an SQL error.
 ob_start(); //Starts output buffering
 
 @session_start();
@@ -686,6 +687,7 @@ if ($saveItem || $submit = trim($submit)) {
     }
 */
     for ($x = 0; $x < count($variant_vare_id); $x++) {
+        $variant_vare_id[$x] = (int)$variant_vare_id[$x]; // SST-1242 a variant id goes into SQL
         if (!isset($variantVarerQty[$x])) {
             $variantVarerQty[$x] = array();
         }
@@ -695,17 +697,19 @@ if ($saveItem || $submit = trim($submit)) {
             }
             $variantVarerQty[$x][$l] = (float)usdecimal($variantVarerQty[$x][$l], 2);
             if ($variant_vare_stregkode[$x]) {
-                $qtxt = "select vare_id from variant_varer where variant_stregkode='$variant_vare_stregkode[$x]' and id !='$variant_vare_id[$x]'";
+                $qBarcode = db_escape_string((string)$variant_vare_stregkode[$x]); // SST-1242 the barcode is typed text
+                $qtxt = "select vare_id from variant_varer where variant_stregkode='$qBarcode' and id !='$variant_vare_id[$x]'";
                 if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
                     $qtxt = "select varenr,beskrivelse from varer where id = '$r[vare_id]'";
                     $r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
                     alert("Stregkode allerede er brugt i varenr: $r[varenr] $r[beskrivelse]");
                 } else {
-                    $qtxt = "update variant_varer set variant_stregkode='$variant_vare_stregkode[$x]' where id='$variant_vare_id[$x]'";
+                    $qtxt = "update variant_varer set variant_stregkode='$qBarcode' where id='$variant_vare_id[$x]'";
                     db_modify($qtxt, __FILE__ . " linje " . __LINE__);
                 }
-            } else
+            } else {
                 alert('Stregkode må ikke slettes');
+            }
             $qtxt = "select id,beholdning from lagerstatus where vare_id='$id' and variant_id='$variant_vare_id[$x]' and lager='$l'";
             $r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
             transaktion('begin');
@@ -726,9 +730,9 @@ if ($saveItem || $submit = trim($submit)) {
 
         // Process each variant type selection
         for ($x = 0; $x < count($_POST['var_type']); $x++) {
-            // Only include non-empty selections
+            // Only include non-empty selections; a variant type is an id (variant_typer.id)
             if (!empty($_POST['var_type'][$x])) {
-                $selected_types[] = $_POST['var_type'][$x];
+                $selected_types[] = (int)$_POST['var_type'][$x];
             }
         }
 
@@ -736,24 +740,25 @@ if ($saveItem || $submit = trim($submit)) {
         $ny_variant_type = implode(chr(9), $selected_types);
 
         // Get the barcode
-        $var_type_stregk = $_POST['var_type_stregk'];
+        $var_type_stregk = (string)$_POST['var_type_stregk'];
+        $qBarcode = db_escape_string($var_type_stregk); // SST-1242 the barcode is typed text
 
         // Only proceed if we have at least one variant type selected and a barcode
         if (!empty($ny_variant_type) && !empty($var_type_stregk)) {
-            // Check if this variant or barcode already exists
-            $qtxt = "select id from variant_varer where vare_id='$id' and (variant_type='$ny_variant_type' or variant_stregkode='$var_type_stregk')";
+            // The same item's variant type, or a barcode any item's variant has (the rule for an existing variant's barcode above), is refused. SST-1242
+            $qtxt = "select id from variant_varer where (vare_id='$id' and variant_type='$ny_variant_type') or variant_stregkode='$qBarcode'";
             if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-                alert("stregkode $var_type_stregk eller variant allerde allerede i brug.");
+                echo "<script type='text/javascript'>alert(" . jsString(array("stregkode $var_type_stregk eller variant allerde allerede i brug.")) . ");</script>";
             } else {
                 // Set initial inventory for this variant
                 ($variantsum) ? $var_type_beh = 0 : $var_type_beh = $beholdning * 1;
 
                 // Insert the new variant
-                $qtxt = "insert into variant_varer(vare_id,variant_type,variant_stregkode,variant_beholdning) values ('$id','$ny_variant_type','$var_type_stregk','0')";
+                $qtxt = "insert into variant_varer(vare_id,variant_type,variant_stregkode,variant_beholdning) values ('$id','$ny_variant_type','$qBarcode','0')";
                 db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 
                 // Get the newly created variant ID
-                $qtxt = "select id from variant_varer where vare_id='$id' and variant_type='$ny_variant_type' and variant_stregkode = '$var_type_stregk'";
+                $qtxt = "select id from variant_varer where vare_id='$id' and variant_type='$ny_variant_type' and variant_stregkode = '$qBarcode'";
                 $r = db_fetch_array($q = db_select($qtxt, __FILE__ . " linje " . __LINE__));
                 $ny_variant_id = $r['id'];
 
