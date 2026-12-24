@@ -22,6 +22,7 @@
 //                 A B2B customer's tier price comes before offers on the new line, as on Gem.
 // 20261224 CL/MMR SST-1176 Codex r7: a B2B customer with tier price 0 and no offer gets the item's or variant's price on Gem, not 0; a typed 0 stays 0.
 // 20261224 CL/MMR SST-1176 Codex r8: a cost under 1 kr. on a VAT-liable item with a price is kept on Gem, and opret_ordrelinje() raises no warning.
+// 20261224 CL/MMR SST-1176 Review: two items with the same variant barcode, each with a note on the order line: the picked item gets its own note.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -314,6 +315,33 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
             $this->assertSame((string)$item['id'], $lines[0]['vare_id'], "Gem saves the picked item ($text)");
             $this->assertSame((string)$item['variant_id'], (string)$lines[0]['variant_id'], 'and its variant');
             $this->assertSame($text, $lines[0]['beskrivelse']);
+            $this->assertEqualsWithDelta($price, (float)$lines[0]['pris'], 0.001);
+        }
+    }
+
+    /**
+     * Two items have a variant with the same barcode, and each has its own note on the order line (varekort «note on
+     * order line»). Gem saves the picked item with its variant's text, its price and its own note, whichever is picked
+     * (the note came from the first item with the barcode).
+     */
+    public function test_two_items_with_the_same_variant_barcode_get_the_picked_items_note(): void
+    {
+        self::rows('ALTER TABLE varer ADD COLUMN IF NOT EXISTS note_on_orderline boolean DEFAULT false');
+        $barcode = 'SST1176DUP' . random_int(1000, 9999);
+        $blouse = $this->itemWithVariant('Rød', 'SST1176 bluse', 40.00, 80.00, $barcode);
+        $jacket = $this->itemWithVariant('Blå', 'SST1176 jakke', 60.00, 120.00, $barcode);
+        self::rows('UPDATE varer SET notes = $2, note_on_orderline = true WHERE id = $1', [$blouse['id'], 'NOTE-BLUSE']);
+        self::rows('UPDATE varer SET notes = $2, note_on_orderline = true WHERE id = $1', [$jacket['id'], 'NOTE-JAKKE']);
+
+        foreach ([[$jacket, "SST1176 jakke Blå\nNOTE-JAKKE", 120.0], [$blouse, "SST1176 bluse Rød\nNOTE-BLUSE", 80.0]] as [$item, $text, $price]) {
+            $orderId = $this->emptyOrder();
+            $this->pickAndSave($orderId, $item);
+
+            $lines = self::lines($orderId);
+            $this->assertCount(1, $lines);
+            $this->assertSame((string)$item['id'], $lines[0]['vare_id'], 'Gem saves the picked item');
+            $this->assertSame((string)$item['variant_id'], (string)$lines[0]['variant_id'], 'and its variant');
+            $this->assertSame($text, $lines[0]['beskrivelse'], 'with its variant text and its own note');
             $this->assertEqualsWithDelta($price, (float)$lines[0]['pris'], 0.001);
         }
     }
