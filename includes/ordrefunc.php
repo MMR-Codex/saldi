@@ -219,6 +219,7 @@
 // 20261224 CL/MMR SST-1247 levering(): a serial number marked for return whose copy is already back in stock (serial_return_pending()) is not taken back again, so a second credit note or return line of the same invoice line no longer puts it in stock twice.
 //                 krediter() puts a returned serial number back only where levering() does not (a POS order, art PO, or a line flag of '0'); with batch control every other return got a second copy.
 //                 The POS copy (and the copy for a line flag of '0', which levering() skips) is escaped and skips a mark that is already back in stock.
+//                 A return line on another order type that credits a line takes only that line's marks of its item, as a credit note does (Codex round 2).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -514,11 +515,16 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 					if ($leveres[$x] < 0) {
 						$sn_antal[$x] = 0;
 						# A mark stays after its serial number is back in stock; serial_return_pending() leaves those out, so a
-						# second return of the same line does not put the serial number back again.
+						# second return of the same line does not put the serial number back again. A return line on another
+						# order type that credits a line takes only that line's marks of its item (debitor/serienummer.php marks
+						# no others), so another sale's pending mark is never taken. Without a credited line the lookup is as before.
 						if ($art == 'DK') {
 							$qtxt = "select * from serienr where salgslinje_id = $kred_linje_id[$x]*-1 and " . serial_return_pending('serienr');# 20121001 Rettet KO til DK
+						} elseif ((int) $kred_linje_id[$x] > 0) {
+							$qtxt = "select * from serienr where salgslinje_id = " . ((int) $kred_linje_id[$x] * -1) . " and vare_id = " . (int) $vare_id[$x];
+							$qtxt .= " and " . serial_return_pending('serienr');
 						} else {
-							$qtxt = "select * from serienr where salgslinje_id <0 and vare_id=$vare_id[$x] and " . serial_return_pending('serienr');
+							$qtxt = "select * from serienr where salgslinje_id <0 and vare_id=$vare_id[$x]";
 						}
 						$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 						while ($row = db_fetch_array($q)) {
