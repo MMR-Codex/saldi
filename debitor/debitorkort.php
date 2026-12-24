@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-21 ---
+// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -158,6 +158,8 @@
 //                 Only adding or renaming a status writes the statuses, on the stored ones (debitorkortStatusPairs/SaveStatusName()).
 //                 An ordinary Gem leaves them alone, and a new or renamed status is escaped once, where it is written.
 // 20261221 CL/MMR SST-1209 A new status that cannot be saved because one status has two names on the company's status rows gives a message (debtor.card.status_conflict).
+// 20261224 CL/MMR SST-1236 A double quote in Postnr., Hjemmeside, CVR-nr., Telefon, Mobilnummer, EAN-nr., a bank field, BS-nr. or the delivery address's Postnr. or Telefon cut the field off when the card was shown, and the next Gem saved what was left.
+//                 These fields are now encoded for the page where they are printed, like Navn and Adresse.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -1640,7 +1642,9 @@ print "<tr bgcolor=$bg><td>" . findtekst('362|Adresse 2', $sprog_id) . "<!--teks
 print "name='addr2' value=\"$addr2\" onchange=\"javascript:docChange = true;\"></td></tr>\n";
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
 print "<tr bgcolor=$bg><td>" . findtekst('363|Postnr./By', $sprog_id) . "<!--tekst 363--></td><td><input class='inputbox' type='text' size='3' ";
-print "name='postnr' value=\"$postnr\" onchange=\"javascript:docChange = true;\">\n";
+// SST-1236: Postnr., Hjemmeside, CVR-nr., Telefon, Mobilnummer, EAN-nr., the bank fields, BS-nr. and the delivery address's Postnr. and Telefon
+// are encoded where they are printed (the variables stay as saved, for the JavaScript further down); a double quote cut the field off
+print "name='postnr' value=\"" . htmlspecialchars((string)$postnr, ENT_QUOTES, $charset) . "\" onchange=\"javascript:docChange = true;\">\n";
 print "<input class='inputbox' type='text' size=16 name=bynavn value=\"$bynavn\" onchange=\"javascript:docChange = true;\"></td></tr>\n";
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
 print "<tr gcolor=$bg><td>" . findtekst('364|Land', $sprog_id) . "<!--tekst 364--></td><td><input class='inputbox' type='text' size='25' ";
@@ -1905,9 +1909,9 @@ EMAILJS;
 if ($kontotype == 'erhverv') {
 	($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
 	print "<tr bgcolor=$bg><td>" . findtekst('367|Hjemmeside', $sprog_id) . "<!--tekst 367--></td>";
-	print "<td><input class='inputbox' type='text' size='25' name='web' value=\"$web\" ";
+	print "<td><input class='inputbox' type='text' size='25' name='web' value=\"" . htmlspecialchars((string)$web, ENT_QUOTES, $charset) . "\" ";
 	print "onchange=\"javascript:docChange = true;\"></td></tr>\n";
-} else print "<input type = 'hidden' name = 'web' value = \"$web\">";
+} else print "<input type = 'hidden' name = 'web' value = \"" . htmlspecialchars((string)$web, ENT_QUOTES, $charset) . "\">";
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
 print "<tr bgcolor=$bg><td>" . findtekst('368|Betalingsbetingelse', $sprog_id) . "<!--tekst 368--></td>\n";
 print "<td><select class='inputbox' NAME=betalingsbet onchange=\"javascript:docChange = true;\" >\n";
@@ -1974,23 +1978,23 @@ print "<td valign=top><table border=0 width=100%><tbody>"; # TABEL 1.2.2 ->
 $bg = $bgcolor5;
 print "<tr bgcolor=$bg><td>Auto-lookup CVR nr.</td><td><input class='inputbox' type=\"checkbox\" name=\"auto_lookup_cvr\" $auto_lookup_cvr_checked onchange=\"javascript:docChange = true;\"></td></tr>\n";
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
-print "<tr bgcolor=$bg><td>" . findtekst('376|CVR-nr.', $sprog_id) . "<!--tekst 376--></td><td><input class=\"inputbox\" type='text' style='width:100px' name=cvrnr value=\"$cvrnr\" onchange=\"javascript:docChange = true;\" title=\"Tast CVR-nr. efterfulgt af *, +, eller / for automatisk opslag, eller marker 'Auto-lookup CVR nr.' for opslag ved 8 cifre (Data leveres af CVR API)\" style=\"background-image: url('../img/search-white.png'); background-repeat: no-repeat; background-position: right;\"></td></tr>\n";
+print "<tr bgcolor=$bg><td>" . findtekst('376|CVR-nr.', $sprog_id) . "<!--tekst 376--></td><td><input class=\"inputbox\" type='text' style='width:100px' name=cvrnr value=\"" . htmlspecialchars((string)$cvrnr, ENT_QUOTES, $charset) . "\" onchange=\"javascript:docChange = true;\" title=\"Tast CVR-nr. efterfulgt af *, +, eller / for automatisk opslag, eller marker 'Auto-lookup CVR nr.' for opslag ved 8 cifre (Data leveres af CVR API)\" style=\"background-image: url('../img/search-white.png'); background-repeat: no-repeat; background-position: right;\"></td></tr>\n";
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
 print "<tr bgcolor=$bg><td>" . findtekst('377|Telefon', $sprog_id) . "<!--tekst 377-->";
-print "</td><td><input class=\"inputbox\" type='text' style='width:100px' name=tlf value=\"$tlf\" onchange=\"javascript:docChange = true;\" title=\"Tast telefonnr. omsluttet af *, +, eller / for at importere data fra Erhvervsstyrelsen (Data leveres af CVR API)\" style=\"background-image: url('../img/search-white.png'); background-repeat: no-repeat; background-position: right;\"></td></tr>\n";
+print "</td><td><input class=\"inputbox\" type='text' style='width:100px' name=tlf value=\"" . htmlspecialchars((string)$tlf, ENT_QUOTES, $charset) . "\" onchange=\"javascript:docChange = true;\" title=\"Tast telefonnr. omsluttet af *, +, eller / for at importere data fra Erhvervsstyrelsen (Data leveres af CVR API)\" style=\"background-image: url('../img/search-white.png'); background-repeat: no-repeat; background-position: right;\"></td></tr>\n";
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
-print "<tr bgcolor=$bg><td>" . findtekst('5230|Mobilnummer', $sprog_id) . "<!--tekst 5230--></td><td><input class=\"inputbox\" type='text' style='width:100px' name=mobile value=\"$mobile\" onchange=\"javascript:docChange = true;\"></td></tr>\n";
+print "<tr bgcolor=$bg><td>" . findtekst('5230|Mobilnummer', $sprog_id) . "<!--tekst 5230--></td><td><input class=\"inputbox\" type='text' style='width:100px' name=mobile value=\"" . htmlspecialchars((string)$mobile, ENT_QUOTES, $charset) . "\" onchange=\"javascript:docChange = true;\"></td></tr>\n";
 if ($kontotype == 'erhverv') {
 	($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
 	print "<tr bgcolor=$bg><td>" . findtekst('379|EAN-nr.', $sprog_id) . "<!--tekst 379--></td>";
-	print "<td><input class=\"inputbox\" type='text' style='width:100px' name='ean' value=\"$ean\" ";
+	print "<td><input class=\"inputbox\" type='text' style='width:100px' name='ean' value=\"" . htmlspecialchars((string)$ean, ENT_QUOTES, $charset) . "\" ";
 	print "onchange=\"javascript:docChange = true;\"></td></tr>\n";
 	($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
 	print "<tr bgcolor=$bg><td>" . findtekst('380|Institutionsnr.', $sprog_id) . "<!--tekst 380--></td>";
 	print "<td><input class=\"inputbox\" type='text' style='width:100px' name='institution' value=\"$institution\" ";
 	print "onchange=\"javascript:docChange = true;\"></td></tr>\n";
 } else {
-	print "<input type = 'hidden' name = 'ean' value = \"$ean\">";
+	print "<input type = 'hidden' name = 'ean' value = \"" . htmlspecialchars((string)$ean, ENT_QUOTES, $charset) . "\">";
 	print "<input type = 'hidden' name = 'institution' value=\"$institution\">";
 }
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
@@ -1998,15 +2002,15 @@ print "<tr bgcolor=$bg><td>" . findtekst('381|Kreditmax', $sprog_id) . "<!--teks
 print "name='kreditmax' value=\"$kreditmax\"></td></tr>\n";
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
 print "<tr bgcolor=$bg><td>" . findtekst('382|Bank reg.', $sprog_id) . "<!--tekst 382--></td><td><input class='inputbox' type='text' style='width:100px' ";
-print "name=bank_reg value=\"$bank_reg\"></td></tr>\n";
+print "name=bank_reg value=\"" . htmlspecialchars((string)$bank_reg, ENT_QUOTES, $charset) . "\"></td></tr>\n";
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
-print "<tr bgcolor=$bg><td>" . findtekst('383|Bank konto', $sprog_id) . "<!--tekst 383--></td><td><input class='inputbox' type='text' style='width:100px' name=bank_konto value=\"$bank_konto\"></td></tr>\n";
-print "<tr bgcolor=$bg><td>" . findtekst('769|Bank BIC', $sprog_id) . "<!--tekst 769--></td><td><input class='inputbox' type='text' style='width:100px' name='swift' value=\"$swift\"></td></tr>\n";
+print "<tr bgcolor=$bg><td>" . findtekst('383|Bank konto', $sprog_id) . "<!--tekst 383--></td><td><input class='inputbox' type='text' style='width:100px' name=bank_konto value=\"" . htmlspecialchars((string)$bank_konto, ENT_QUOTES, $charset) . "\"></td></tr>\n";
+print "<tr bgcolor=$bg><td>" . findtekst('769|Bank BIC', $sprog_id) . "<!--tekst 769--></td><td><input class='inputbox' type='text' style='width:100px' name='swift' value=\"" . htmlspecialchars((string)$swift, ENT_QUOTES, $charset) . "\"></td></tr>\n";
 ##################### PBS ##################### 
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
 if (!isset($pbs)) $pbs = NULL;
 if ($pbs) {
-	print "<tr bgcolor=$bg><td height=25px>" . findtekst('384|BS-nr.', $sprog_id) . "<!--tekst 384--></td><td><input class='inputbox' type=checkbox name=pbs $pbs><input class='inputbox' size=\"8\" type=\"text\" name=\"pbs_nr\" value=\"$pbs_nr\"></td></tr>\n";
+	print "<tr bgcolor=$bg><td height=25px>" . findtekst('384|BS-nr.', $sprog_id) . "<!--tekst 384--></td><td><input class='inputbox' type=checkbox name=pbs $pbs><input class='inputbox' size=\"8\" type=\"text\" name=\"pbs_nr\" value=\"" . htmlspecialchars((string)$pbs_nr, ENT_QUOTES, $charset) . "\"></td></tr>\n";
 } else {
 	print "<tr bgcolor=$bg><td height=25px>" . findtekst('385|BS', $sprog_id) . "<!--tekst 385--></td><td><input class='inputbox' type=checkbox name=pbs $pbs></td></tr>\n";
 }
@@ -2091,14 +2095,14 @@ if ($vis_addr == "on") {
     ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
     print "<tr bgcolor=$bg><td>" . findtekst('362|Adresse 2', $sprog_id) . "</td><td><input class='inputbox' type='text' size='25' name=lev_addr2 value=\"$lev_addr2\" onchange=\"javascript:docChange = true;\"></td></tr>\n";
     ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
-    print "<tr bgcolor=$bg><td>" . findtekst('363|Postnr./By', $sprog_id) . "</td><td><input class='inputbox' type='text' size=3 name=lev_postnr value=\"$lev_postnr\" onchange=\"javascript:docChange = true;\">\n";
+    print "<tr bgcolor=$bg><td>" . findtekst('363|Postnr./By', $sprog_id) . "</td><td><input class='inputbox' type='text' size=3 name=lev_postnr value=\"" . htmlspecialchars((string)$lev_postnr, ENT_QUOTES, $charset) . "\" onchange=\"javascript:docChange = true;\">\n";
     print "<input class='inputbox' type='text' size=16 name=lev_bynavn value=\"$lev_bynavn\" onchange=\"javascript:docChange = true;\"></td></tr>\n";
     ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
     print "<tr bgcolor=$bg><td>" . findtekst('364|Land', $sprog_id) . "</td><td><input class='inputbox' type='text' size='25' name=lev_land value=\"$lev_land\" onchange=\"javascript:docChange = true;\"></td></tr>\n";
     ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
     print "<tr bgcolor=$bg><td height=\"25px\">" . findtekst('502|Kontakt', $sprog_id) . "</td><td height=\"25px\"><input class='inputbox' type='text' size=\"25px\" name=lev_kontakt value=\"$lev_kontakt\" onchange=\"javascript:docChange = true;\">\n";
     ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
-    print "<tr bgcolor=$bg><td>" . findtekst('377|Telefon', $sprog_id) . "</td><td><input class='inputbox' type='text' size='25' name=lev_tlf value=\"$lev_tlf\" onchange=\"javascript:docChange = true;\"></td></tr>\n";
+    print "<tr bgcolor=$bg><td>" . findtekst('377|Telefon', $sprog_id) . "</td><td><input class='inputbox' type='text' size='25' name=lev_tlf value=\"" . htmlspecialchars((string)$lev_tlf, ENT_QUOTES, $charset) . "\" onchange=\"javascript:docChange = true;\"></td></tr>\n";
 
 
     // Additional delivery addresses section
