@@ -4,18 +4,19 @@
 // Child-process runner for VareGruppeModel::save() with a write from another connection in between, which an
 // HTTP request cannot time: it loads a product group the way restapi/endpoints/v1/products/groups/ does
 // (includes/db_query.php, connect.php and std_func.php, the account database through db_connect() and
-// db_select_database(), global $db and $regnaar set), then a second connection commits box14 = argv 3,
-// then the loaded model gets the new description (argv 4) and is saved.
+// db_select_database(), global $db and $regnaar set), then a second connection commits the columns of argv 3,
+// then the loaded model gets the setter values of argv 4 and is saved.
 //
 // argv: 1 = tenant database
 //       2 = grupper id of the product group
-//       3 = box14 the second connection commits after the load
-//       4 = the description the model saves
+//       3 = JSON object of grupper columns the second connection commits after the load, e.g. {"box14": "1050"}
+//       4 = JSON object of model properties and the values their setters get, e.g. {"description": "Renamed"}
 //
-// Prints one JSON line on stdout: {"saved": <what save() returned>}.
+// Prints one JSON line on stdout: {"saved": <what save() returned>, "group": <toArray() after the save>}.
 //
 // History:
 // 20261224 CL/MMR SST-1229 Created for ReferenceDataEndpointsTest.
+// 20261224 CL/MMR SST-1229 Columns and setter values as JSON, and the model's toArray() after the save is printed.
 
 /**
  * Injected by ../../../includes/connect.php, included below:
@@ -30,8 +31,12 @@ if ($argc < 5) {
 }
 $tenantDb = $argv[1];
 $groupId = (int)$argv[2];
-$box14 = $argv[3];
-$description = $argv[4];
+$columns = json_decode($argv[3], true);
+$setters = json_decode($argv[4], true);
+if (!is_array($columns) || !is_array($setters)) {
+    fwrite(STDERR, "argv 3 and 4 must be JSON objects\n");
+    exit(2);
+}
 
 $_SERVER['REQUEST_METHOD'] = 'PUT';
 $_SERVER['REQUEST_URI'] = '/restapi/endpoints/v1/products/groups/?id=' . $groupId;
@@ -63,8 +68,22 @@ if (!$group->getId()) {
 }
 
 $other = TestDatabase::connect($tenantDb);
-TestDatabase::query($other, 'UPDATE grupper SET box14 = $1 WHERE id = $2', [$box14, $groupId]);
+foreach ($columns as $column => $value) {
+    if (!preg_match('/\A[a-z_][a-z0-9_]*\z/', (string)$column)) {
+        fwrite(STDERR, "bad column name\n");
+        exit(2);
+    }
+    TestDatabase::query($other, "UPDATE grupper SET $column = \$1 WHERE id = \$2", [$value, $groupId]);
+}
 pg_close($other);
 
-$group->setDescription($description);
-echo "\n" . json_encode(['saved' => $group->save()]) . "\n";
+foreach ($setters as $property => $value) {
+    $setter = 'set' . ucfirst((string)$property);
+    if (!method_exists($group, $setter)) {
+        fwrite(STDERR, "no setter for $property\n");
+        exit(2);
+    }
+    $group->$setter($value);
+}
+$saved = $group->save();
+echo "\n" . json_encode(['saved' => $saved, 'group' => $saved === true ? $group->toArray() : null]) . "\n";

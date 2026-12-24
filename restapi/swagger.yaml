@@ -5471,89 +5471,83 @@ components:
             object with only `kontonr` (the stored number) set and every other field null.
           properties:
             buyAccount:
-              type: object
-              nullable: true
-              description: Purchase account details
-              properties:
-                id:
-                  type: integer
-                  example: 1
-                kontonr:
-                  type: string
-                  example: "4000"
-                beskrivelse:
-                  type: string
-                  example: "Purchase Account"
+              $ref: '#/components/schemas/ProductGroupAccount'
             sellAccount:
-              type: object
-              nullable: true
-              description: Sales account details
-              properties:
-                id:
-                  type: integer
-                  example: 2
-                kontonr:
-                  type: string
-                  example: "1000"
-                beskrivelse:
-                  type: string
-                  example: "Sales Account"
+              $ref: '#/components/schemas/ProductGroupAccount'
             buyEuAccount:
-              type: object
-              nullable: true
-              description: EU purchase account details
-              properties:
-                id:
-                  type: integer
-                  example: 3
-                kontonr:
-                  type: string
-                  example: "4010"
-                beskrivelse:
-                  type: string
-                  example: "EU Purchase Account"
+              $ref: '#/components/schemas/ProductGroupAccount'
             sellEuAccount:
-              type: object
-              nullable: true
-              description: EU sales account details
-              properties:
-                id:
-                  type: integer
-                  example: 4
-                kontonr:
-                  type: string
-                  example: "1010"
-                beskrivelse:
-                  type: string
-                  example: "EU Sales Account"
+              $ref: '#/components/schemas/ProductGroupAccount'
             buyOutsideEuAccount:
-              type: object
-              nullable: true
-              description: Non-EU purchase account details
-              properties:
-                id:
-                  type: integer
-                  example: 5
-                kontonr:
-                  type: string
-                  example: "4020"
-                beskrivelse:
-                  type: string
-                  example: "Non-EU Purchase Account"
+              $ref: '#/components/schemas/ProductGroupAccount'
             sellOutsideEuAccount:
-              type: object
-              nullable: true
-              description: Non-EU sales account details
-              properties:
-                id:
-                  type: integer
-                  example: 6
-                kontonr:
-                  type: string
-                  example: "1020"
-                beskrivelse:
-                  type: string
-                  example: "Non-EU Sales Account"
+              $ref: '#/components/schemas/ProductGroupAccount'
+
+    ProductGroupAccount:
+      type: object
+      nullable: true
+      description: |
+        One account slot of a product group (purchase, sales, EU purchase, EU sales, non-EU purchase, non-EU sales).
+        null when the slot is empty. An account in the chart of accounts of the group's fiscal year has all fields.
+        A stored number that chart of accounts does not hold has only `kontonr` (the stored number; a stored value that
+        is not digits only is returned as the stored text) and every other field null.
+      properties:
+        id:
+          type: integer
+          nullable: true
+          example: 1
+        kontonr:
+          oneOf:
+            - type: integer
+            - type: string
+          nullable: true
+          example: 4000
+        beskrivelse:
+          type: string
+          nullable: true
+          example: "Purchase Account"
+        kontotype:
+          type: string
+          nullable: true
+        moms:
+          type: string
+          nullable: true
+        fra_kto:
+          type: integer
+          nullable: true
+        til_kto:
+          type: integer
+          nullable: true
+        lukket:
+          type: string
+          nullable: true
+        primo:
+          type: number
+          nullable: true
+        saldo:
+          type: number
+          nullable: true
+        genvej:
+          type: string
+          nullable: true
+        overfor_til:
+          type: string
+          nullable: true
+        anvendelse:
+          type: string
+          nullable: true
+        modkonto:
+          type: string
+          nullable: true
+        valuta:
+          type: string
+          nullable: true
+        valutakurs:
+          type: string
+          nullable: true
+        map_to:
+          type: string
+          nullable: true
 
     ProductGroupListResponse:
       type: object

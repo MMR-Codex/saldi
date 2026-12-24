@@ -42,10 +42,11 @@ class VareGruppeModel
     private $sentFields = array();
     // Account property => the value a setter was given
     private $sentAccounts = array();
-    // 20261224 CL/MMR SST-1229 GET showed an account the chart of accounts does not hold as an object of nulls, so the stored number was not shown,
-    //                 and the accounts were looked up in the global fiscal year, also for a group of another year.
+    // 20261224 CL/MMR SST-1229 GET showed an account the chart of accounts does not hold as an object of nulls, so the stored number was not shown.
+    //                 The accounts were also looked up in the global fiscal year, even for a group of another year.
     //                 The account objects are now loaded in the group's own fiscal year, and an account that year does not hold shows its stored number.
-    // Account property => the account number stored in its column (or just saved), for each filled slot
+    //                 An update validates the sent accounts in the fiscal year of the locked row, and a save answers with the row as stored.
+    // Account property => the account number stored in its column, for each filled slot
     private $accountNumbers = array();
 
     /**
@@ -137,7 +138,8 @@ class VareGruppeModel
     /**
      * Save/update the current item
      *
-     * An update writes only the columns a setter was given.
+     * An update writes only the columns a setter was given. After a successful write the model is loaded again from
+     * the stored row, so toArray() shows what was saved.
      *
      * @return bool|string true when saved, false when the write failed, or why the values were refused (nothing written)
      */
@@ -153,35 +155,53 @@ class VareGruppeModel
             }
             $this->fiscalYear = (int)$this->fiscalYear;
         }
-        $year = $this->id && (int)$this->fiscalYear ? (int)$this->fiscalYear : (int)$regnaar;
-        $accounts = $this->accountColumnsForSave($year);
-        if (is_string($accounts)) {
-            return $accounts;
-        }
 
         if ($this->id) {
-            // Update existing item: only the columns a setter was given
-            $set = array();
-            foreach (self::$plainColumns as $property => $column) {
-                if (isset($this->sentFields[$property])) {
-                    $set[] = $column . ' = ' . $this->plainValueSql($property);
+            // Update existing item: only the columns a setter was given, checked against the row as it is when locked,
+            // so a fiscal year another connection changed after the load is the one a sent account must exist in.
+            transaktion('begin');
+            try {
+                $qtxt = "SELECT fiscal_year FROM grupper WHERE id = " . (int)$this->id . " AND art = 'VG' FOR UPDATE";
+                $locked = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+                if (!$locked) {
+                    transaktion('rollback');
+                    return false;
                 }
+                $year = isset($this->sentFields['fiscalYear']) ? (int)$this->fiscalYear : (int)$locked['fiscal_year'];
+                $accounts = $this->accountColumnsForSave($year ? $year : (int)$regnaar);
+                if (is_string($accounts)) {
+                    transaktion('rollback');
+                    return $accounts;
+                }
+                $set = array();
+                foreach (self::$plainColumns as $property => $column) {
+                    if (isset($this->sentFields[$property])) {
+                        $set[] = $column . ' = ' . $this->plainValueSql($property);
+                    }
+                }
+                foreach ($accounts as $column => $value) {
+                    $set[] = "$column = '" . db_escape_string($value) . "'";
+                }
+                if ($set) {
+                    $qtxt = "UPDATE grupper SET " . implode(', ', $set) . " WHERE id = " . (int)$this->id;
+                    $q = db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+                    if (explode("\t", $q)[0] != "0") {
+                        transaktion('rollback');
+                        return false;
+                    }
+                }
+                transaktion('commit');
+            } catch (Throwable $e) {
+                transaktion('rollback');
+                throw $e;
             }
-            foreach ($accounts as $column => $value) {
-                $set[] = "$column = '" . db_escape_string($value) . "'";
-            }
-            if (!$set) {
-                return true;
-            }
-            $qtxt = "UPDATE grupper SET " . implode(', ', $set) . " WHERE id = " . (int)$this->id;
-            $q = db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-            if (explode("\t", $q)[0] != "0") {
-                return false;
-            }
-            $this->showAccounts($accounts, $year);
-            return true;
+            return $this->reloadAfterSave();
         } else {
             // Insert new item
+            $accounts = $this->accountColumnsForSave((int)$regnaar);
+            if (is_string($accounts)) {
+                return $accounts;
+            }
             $accounts += array_fill_keys(array_values(self::$accountColumns), '');
             $description = db_escape_string((string)$this->description);
             $code_no = db_escape_string((string)$this->codeNo);
@@ -243,9 +263,22 @@ class VareGruppeModel
             if (explode("\t", $q)[0] != "0") {
                 return false;
             }
-            $this->showAccounts($accounts, $fiscal_year);
-            return true;
+            return $this->reloadAfterSave();
         }
+    }
+
+    /**
+     * After a successful write: load the row as stored, so the response shows what was saved (its fiscal year and all
+     * six accounts, also a column another connection changed), and forget what the setters were given
+     *
+     * @return bool true
+     */
+    private function reloadAfterSave()
+    {
+        $this->sentFields = array();
+        $this->sentAccounts = array();
+        $this->loadFromId($this->id);
+        return true;
     }
 
     /**
@@ -256,36 +289,18 @@ class VareGruppeModel
      */
     private function loadAccounts($r)
     {
-        $stored = array();
-        foreach (self::$accountColumns as $column) {
-            $stored[$column] = (string)$r[$column];
-        }
-        $this->accountNumbers = array();
-        $this->showAccounts($stored, (int)$r['fiscal_year']);
-    }
-
-    /**
-     * Set the account properties GET and the save responses show from account numbers as they are stored
-     *
-     * @param array<string, string> $numbers grupper column => stored account number ('' for an empty slot); slots left out keep their number
-     * @param int $year Fiscal year of the group (0 means the global $regnaar)
-     * @return void
-     */
-    private function showAccounts($numbers, $year)
-    {
         global $regnaar;
 
-        foreach ($numbers as $column => $number) {
-            $property = array_search($column, self::$accountColumns, true);
-            if ((string)$number === '') {
-                unset($this->accountNumbers[$property]);
-            } else {
-                $this->accountNumbers[$property] = (string)$number;
-            }
-        }
-        $year = (int)$year ? (int)$year : (int)$regnaar;
+        $year = (int)$r['fiscal_year'] ? (int)$r['fiscal_year'] : (int)$regnaar;
+        $this->accountNumbers = array();
         foreach (self::$accountColumns as $property => $column) {
-            $this->$property = isset($this->accountNumbers[$property]) ? self::accountInYear($this->accountNumbers[$property], $year) : NULL;
+            $number = (string)$r[$column];
+            if ($number === '') {
+                $this->$property = NULL;
+                continue;
+            }
+            $this->accountNumbers[$property] = $number;
+            $this->$property = self::accountInYear($number, $year);
         }
     }
 
@@ -294,16 +309,21 @@ class VareGruppeModel
      *
      * @param string $number Account number as a grupper box stores it
      * @param int $year Fiscal year (kodenr of a grupper RA row)
-     * @return AccountModel|null null when the number is not digits only or the year has no such account
+     * @return AccountModel|null null when the year has no such account
      */
     private static function accountInYear($number, $year)
     {
         global $regnaar;
 
-        // AccountModel puts the number unquoted in SQL and looks it up in the global fiscal year
+        // AccountModel puts the number unquoted in SQL, so only a number the year holds (found with an escaped query) reaches it
         if (!preg_match('/\A[0-9]{1,15}\z/', $number)) {
             return NULL;
         }
+        $qtxt = "SELECT id FROM kontoplan WHERE kontonr = '" . db_escape_string($number) . "' AND regnskabsaar = " . (int)$year;
+        if (!db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+            return NULL;
+        }
+        // AccountModel looks the number up in the global fiscal year
         $globalYear = $regnaar;
         $regnaar = (int)$year;
         try {
@@ -318,8 +338,13 @@ class VareGruppeModel
      * An account slot as GET answers it
      *
      * @param string $property Key of self::$accountColumns
-     * @return array|null The account, or for a stored number its fiscal year does not hold every key of an account with
-     *                    kontonr set to that number and the rest null; null for an empty slot
+     * @return array{id: int|null, kontonr: int|string|null, beskrivelse: string|null, kontotype: string|null, moms: string|null,
+     *               fra_kto: int|null, til_kto: int|null, lukket: string|null, primo: float|null, saldo: float|null,
+     *               genvej: string|null, overfor_til: string|null, anvendelse: string|null, modkonto: string|null,
+     *               valuta: string|null, valutakurs: string|null, map_to: string|null}|null
+     *         The account (AccountModel::toArray()); for a stored number the group's fiscal year does not hold the same
+     *         keys with kontonr = that number (int when digits only, else the stored text) and every other value null;
+     *         null for an empty slot
      */
     private function accountArray($property)
     {
