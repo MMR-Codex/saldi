@@ -21,6 +21,7 @@
 // 20261224 CL/MMR SST-1247 A serial number with an apostrophe is put back once on a credit note or order line (Codex round 6).
 // 20261225 CL/MMR SST-1247 A second POS or '0'-flag return of a line whose serial number is back stops without saving; a POS return without marks is delivered as before (Codex round 7).
 // 20261225 CL/MMR SST-1247 With batch control the return line's $serienr text shows its serial numbers (Codex round 8).
+// 20261225 CL/MMR SST-1247 The sale line's $serienr text keeps its serial numbers after a return; partial returns show their own (Codex round 9).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -586,7 +587,8 @@ final class SerialReturnRestoreTest extends CharacterizationTestCase
 
     /**
      * With batch control the return line's text ($serienr, filled in by includes/var2str.php on the order page and the
-     * printed document) shows the serial numbers it took back, as it did when krediter() made the copy.
+     * printed document) shows the serial numbers it took back, as it did when krediter() made the copy, and the sale
+     * line keeps showing the serial numbers it sold.
      *
      * @param list<string> $serials
      */
@@ -599,11 +601,44 @@ final class SerialReturnRestoreTest extends CharacterizationTestCase
         $return = $this->returnOrder($debtor, $item, [$saleLine], $art, count($serials));
         $this->markForReturn($item, $serials, $saleLine);
 
+        $sale = (int)self::one('SELECT ordre_id FROM ordrelinjer WHERE id = $1', [$saleLine])['ordre_id'];
+        self::assertSame('Solgt ' . implode(', ', $serials), $this->lineText($sale, 'Solgt $serienr'));
+
         self::assertSame('OK', $this->deliver($return, 'page')['returned']);
 
-        $text = $this->runChildJson('run_var2str.php', [$return, 1, 'Returneret $serienr', CharacterizationEnv::testDb()])['text'];
-        self::assertSame('Returneret ' . implode(', ', $serials), $text);
+        self::assertSame('Returneret ' . implode(', ', $serials), $this->lineText($return, 'Returneret $serienr'));
+        self::assertSame('Solgt ' . implode(', ', $serials), $this->lineText($sale, 'Solgt $serienr'), 'the sale line lost its serial numbers');
         self::assertSame($serials, $this->inStock($item));
+    }
+
+    /**
+     * Two partial returns of one sale line: each return line's text shows the serial number it took back, the sale line
+     * keeps both. Without batch control the sale line keeps both and a return line shows none, as before.
+     */
+    #[DataProvider('batchControl')]
+    public function testPartialReturnsKeepTheirOwnSerialNumbersInTheText(bool $batch): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem($batch);
+        $saleLine = $this->soldSerials($debtor, $item, ['SN-A', 'SN-B']);
+        $sale = (int)self::one('SELECT ordre_id FROM ordrelinjer WHERE id = $1', [$saleLine])['ordre_id'];
+        $first = $this->returnOrder($debtor, $item, [$saleLine], 'DK');
+        $this->markForReturn($item, ['SN-A'], $saleLine);
+        self::assertSame('OK', $this->deliver($first, 'page')['returned']);
+        $second = $this->returnOrder($debtor, $item, [$saleLine], 'DK');
+        $this->markForReturn($item, ['SN-B'], $saleLine);
+        self::assertSame('OK', $this->deliver($second, 'page')['returned']);
+
+        self::assertSame('Solgt SN-A, SN-B', $this->lineText($sale, 'Solgt $serienr'));
+        self::assertSame($batch ? 'Retur SN-A' : 'Retur ', $this->lineText($first, 'Retur $serienr'));
+        self::assertSame($batch ? 'Retur SN-B' : 'Retur ', $this->lineText($second, 'Retur $serienr'));
+        self::assertSame(['SN-A', 'SN-B'], $this->inStock($item));
+    }
+
+    /** The text of the order's line 1 with its variables filled in by includes/var2str.php. */
+    private function lineText(int $orderId, string $text): string
+    {
+        return $this->runChildJson('run_var2str.php', [$orderId, 1, $text, CharacterizationEnv::testDb()])['text'];
     }
 
     /**
