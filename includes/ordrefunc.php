@@ -259,6 +259,7 @@
 // 20261224 CL/MMR SST-1247 levering(): a serial number marked for return whose copy is already back in stock (serial_return_pending()) is not taken back again, so a second credit note or return line of the same invoice line no longer puts it in stock twice.
 //                 A return line takes back only its credited sale line's marks of its item; without a credited line (empty, 0 or -1) it takes none and stops.
 //                 levering() checks every line before it writes: the serial copies are inserted after the checks (escaped, ids cast), and a mark an earlier line of the order took is not counted again.
+//                 With batch control a copy gets kobslinje_id = the return line, as krediter()'s copy had, so the line's $serienr text still shows it; otherwise the credited line, as before.
 //                 levering() also takes the serial numbers back for a POS line and a line flag of '0' of an item with batch control, which krediter() did after the stock was written; krediter() no longer inserts serial numbers (with batch control every return got a second copy).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
@@ -299,6 +300,24 @@ function serial_return_pending($alias)
 	$qtxt .= " where sn_back.vare_id = $alias.vare_id and sn_back.serienr = $alias.serienr and sn_back.id <> $alias.id";
 	$qtxt .= " and (sn_back.kobslinje_id = -$alias.salgslinje_id or sn_ret.kred_linje_id = -$alias.salgslinje_id)))";
 	return $qtxt;
+}
+
+/**
+ * Whether the item's group has stock and batch control (VG box8 and box9 'on'), the condition under which linjeopdat()
+ * posts a return through krediter(). A returned serial number of such an item is put back with kobslinje_id = the return
+ * line, as krediter() did, so includes/var2str.php shows it in the return line's text ($serienr); for other items it
+ * keeps kobslinje_id = the credited line, as levering() always did (SST-1247).
+ *
+ * @param int|string $vare_id varer.id
+ * @return bool
+ */
+function serial_item_batch_controlled($vare_id)
+{
+	global $regnaar;
+	$qtxt = "select grupper.box8, grupper.box9 from varer, grupper where varer.id = '" . (int) $vare_id . "' and grupper.art = 'VG'";
+	$qtxt .= " and grupper.kodenr = varer.gruppe and grupper.fiscal_year = '" . (int) $regnaar . "'";
+	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+	return $r && trim($r['box8']) == 'on' && trim($r['box9']) == 'on';
 }
 
 /**
@@ -570,13 +589,14 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 							$qtxt .= " and " . serial_return_pending('serienr');
 						}
 						$q = $qtxt ? db_select($qtxt, __FILE__ . " linje " . __LINE__) : false;
+						$copy_kobslinje = $q && serial_item_batch_controlled($vare_id[$x]) ? (int) $linje_id[$x] : (int) $kred_linje_id[$x];
 						while ($q && ($row = db_fetch_array($q))) {
 							if (in_array((int) $row['id'], $serial_marks_taken)) {
 								continue; # an earlier return line of this order takes this mark back
 							}
 							$serial_marks_taken[] = (int) $row['id'];
 							$qserienr = db_escape_string($row['serienr'], false); # read from serienr: already in the connection encoding
-							$serial_copies[] = "insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('" . (int) $vare_id[$x] . "','" . (int) $kred_linje_id[$x] . "','0','0','0','$qserienr')";
+							$serial_copies[] = "insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('" . (int) $vare_id[$x] . "','$copy_kobslinje','0','0','0','$qserienr')";
 							$sn_antal[$x]++;
 						}
 						if ($leveres[$x] + $sn_antal[$x] != 0) {
@@ -593,10 +613,7 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 				# pending ones (not back yet, not taken by an earlier line of this order) as are returned, the return stops.
 				# A credited line without any marks (a POS return, which cannot choose serial numbers) is delivered as before.
 				if ($leveres[$x] < 0 && ($art == 'PO' ? ($serienr[$x] || $serienr[$x] === '0') : $serienr[$x] === '0')) {
-					$qtxt = "select grupper.box8, grupper.box9 from varer, grupper where varer.id = '" . (int) $vare_id[$x] . "' and grupper.art = 'VG'";
-					$qtxt .= " and grupper.kodenr = varer.gruppe and grupper.fiscal_year = '" . (int) $regnaar . "'";
-					$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-					if ($r && trim($r['box8']) == 'on' && trim($r['box9']) == 'on') {
+					if (serial_item_batch_controlled($vare_id[$x])) {
 						$tmp = $leveres[$x] * -1;
 						$marks = 0;
 						$pending = array();
@@ -620,7 +637,7 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 						foreach ($pending as $row) {
 							$serial_marks_taken[] = (int) $row['id'];
 							$qserienr = db_escape_string($row['serienr'], false); # read from serienr: already in the connection encoding
-							$serial_copies[] = "insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('" . (int) $vare_id[$x] . "','" . (int) $kred_linje_id[$x] . "','0','0','0','$qserienr')";
+							$serial_copies[] = "insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('" . (int) $vare_id[$x] . "','" . (int) $linje_id[$x] . "','0','0','0','$qserienr')";
 						}
 					}
 				}
