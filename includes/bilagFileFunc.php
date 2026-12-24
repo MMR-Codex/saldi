@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/bilagFileFunc.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- includes/bilagFileFunc.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -47,7 +47,7 @@
 // 20261223 CL/MMR SST-1085 Codex round 3: Ghostscript draws image data that stops early without a word, so the pdf check also decodes every stream to its end (bilagPdfDataComplete()).
 //                 convert gets -compress (JPEG for a jpg, Zip otherwise), so the image data is Flate (zlib to its end and checksum, exactly width x height) or baseline JPEG (every block decoded, EOI last).
 //                 Every page must name only images from the table; any other encoding or colour space is not trusted and the image is kept.
-//                 Codex round 4: each page's content is read token by token and must draw one of its checked images inside the page (bilagPdfContentDrawsImage()); only labels may stand beside it.
+// 20261224 CL/MMR SST-1085 Codex round 4: each page's content is read token by token and must draw one of its checked images inside the page (bilagPdfContentDrawsImage()); only labels may stand beside it.
 //                 Codex round 5: the image must lie inside the part a reader shows (MediaBox cut to the page's CropBox); an inherited CropBox, annotations, /ImageMask, /Mask, /OC, /Alternates and a flattening /Decode are not trusted.
 //                 A label is accepted only before the first Do, as ImageMagick writes it, so no text can be painted over the image.
 

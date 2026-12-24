@@ -166,7 +166,7 @@ namespace {
 	 * 20261223 CL/MMR Codex round 3: convert gets -compress (JPEG for a jpg, Zip otherwise); image data that stops early (Flate or JPEG, also with fitted /Length,
 	 *                 zero padding or an EOI after the cut), an encoding or colour space the check does not decode, an inline image and an image outside the
 	 *                 table keep the image; whole Flate and JPEG data still convert; the JPEG and ASCII85 decoders and ICC profiles are checked directly (SST-1085).
-	 *                 Codex round 4: a page that draws only a text label (also on the second page), a draw turned into a comment, a box painted over the image or an image
+	 * 20261224 CL/MMR Codex round 4: a page that draws only a text label (also on the second page), a draw turned into a comment, a box painted over the image or an image
 	 *                 shrunk to a dot keeps the image; the page content is read token by token (testThePageContentMustDrawAnImage) (SST-1085).
 	 *                 Codex round 5: a crop box that hides the image (also on page 2 only, or inherited from the tree), an annotation, optional content, a flattening
 	 *                 /Decode and a colour-key mask keep the image (SST-1085).
