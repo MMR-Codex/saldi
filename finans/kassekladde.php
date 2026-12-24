@@ -293,6 +293,7 @@
 //                 A line deleted with Bilag "-" and a line's exchange rate are written after the check, and only when the last Finansopslag comes back (kassekladde_includes/heldJournalWrites.php); a refused save drops them.
 //                 The lookup's way back escapes the line's values once and casts the ids before the staged line is updated and kontroller() runs.
 //                 The Opslag button's Finansopslag gets the line's values as staged, not the SQL-escaped form values, so an apostrophe is not doubled on the way back.
+//                 Bilagstekst is shown as stored: two apostrophes in a row are no longer made one (20130731), which shortened the text on every save.
 
 
 require_once __DIR__ . '/kassekladde_includes/journalHistory.php';
@@ -1999,7 +2000,7 @@ if ($_POST) {
 					} else {
 						// SST-1212 the line's values as staged, not the SQL-escaped form values: they go into the links back
 						kkFinanceLookupForStagedRow($kladde_id, $opslag_id, $find, 'kontonr', $fokus);
-						include('kassekladde_includes/financeLookup.php');
+						include(__DIR__ . '/kassekladde_includes/financeLookup.php');
 						financeLookup($find, 'kontonr', $fokus, $opslag_id, $id[$opslag_id], $kladde_id, $bilag[$opslag_id], $dato[$opslag_id], $beskrivelse[$opslag_id], $d_type[$opslag_id], $debet[$opslag_id], $k_type[$opslag_id], $kredit[$opslag_id], $faktura[$opslag_id], $belob[$opslag_id], $momsfri[$opslag_id], $afd[$opslag_id], $projekt[$opslag_id], $ansat[$opslag_id], $valuta[$opslag_id], $forfaldsdato[$opslag_id], $betal_id[$opslag_id], $opslag_id);
 					}
 				}
@@ -2014,7 +2015,7 @@ if ($_POST) {
 					} else {
 						// SST-1212 the line's values as staged, not the SQL-escaped form values: they go into the links back
 						kkFinanceLookupForStagedRow($kladde_id, $opslag_id, $find, 'kontonr', $fokus);
-						include('kassekladde_includes/financeLookup.php');
+						include(__DIR__ . '/kassekladde_includes/financeLookup.php');
 						financeLookup($find, 'kontonr', $fokus, $opslag_id, $id[$opslag_id], $kladde_id, $bilag[$opslag_id], $dato[$opslag_id], $beskrivelse[$opslag_id], $d_type[$opslag_id], $debet[$opslag_id], $k_type[$opslag_id], $kredit[$opslag_id], $faktura[$opslag_id], $belob[$opslag_id], $momsfri[$opslag_id], $afd[$opslag_id], $projekt[$opslag_id], $ansat[$opslag_id], $valuta[$opslag_id], $forfaldsdato[$opslag_id], $betal_id[$opslag_id], $opslag_id);
 					}
 				}
@@ -3771,10 +3772,9 @@ if ($kladde_id) {
 			$amount[$x] = $row['amount'];
 		}
 		#		$beskrivelse[$x]=htmlentities($row['beskrivelse'],ENT_QUOTES,$charset);
-		$beskrivelse[$x] = $row['beskrivelse'];
-		while (strpos($beskrivelse[$x], "''"))
-			$beskrivelse[$x] = str_replace("''", "'", $beskrivelse[$x]); #20130731
-		$beskrivelse[$x] = htmlentities($beskrivelse[$x], ENT_QUOTES, $charset);
+		// SST-1212 shown as stored: two apostrophes in a row were made one here (20130731), so every save shortened the
+		// text, and a lookup's way back, which now saves the lines, did the same without an edit
+		$beskrivelse[$x] = htmlentities((string)$row['beskrivelse'], ENT_QUOTES, $charset);
 		$dokument[$x] = $row['dokument']; # ligger allerede med htmlentities i tabellen;
 		$d_type[$x] = trim($row['d_type']);
 		$debet[$x] = $row['debet'];

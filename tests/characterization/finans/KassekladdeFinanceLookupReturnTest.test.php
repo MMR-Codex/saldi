@@ -507,14 +507,18 @@ final class KassekladdeFinanceLookupReturnTest extends CharacterizationTestCase
     {
         $this->setMenu($menu);
         $kladdeId = $this->journal(4);
-        self::rows("UPDATE kassekladde SET beskrivelse = 'O''Brien & Søns', faktura = 'INV''42' WHERE kladde_id = $1 AND bilag = 4", [$kladdeId]);
+        // Saved texts with one apostrophe and a genuine pair
+        $saved = ["O'Brien ''& Søns", "INV'42''"];
+        self::rows('UPDATE kassekladde SET beskrivelse = $1, faktura = $2 WHERE kladde_id = $3 AND bilag = 4', [$saved[0], $saved[1], $kladdeId]);
 
         // Nothing edited: Opslag in voucher 4's empty Debet, then Tilbage
         $fields = $this->typedForm($kladdeId, []);
-        $fields['fokus'] = 'debe' . self::rowOf($fields, 4);
+        $row4 = self::rowOf($fields, 4);
+        $this->assertSame($saved, [$fields['besk' . $row4] ?? null, $fields['fakt' . $row4] ?? null], 'the reopened form shows the saved texts as stored');
+        $fields['fokus'] = 'debe' . $row4;
         $fields['lookup'] = 'Opslag';
         $this->get(self::backLink($this->post($fields)));
-        $this->assertSame(["O'Brien & Søns", "INV'42"], $this->texts($kladdeId)[4], 'Tilbage leaves the saved texts as they were');
+        $this->assertSame($saved, $this->texts($kladdeId)[4], 'Tilbage leaves the saved texts as they were');
 
         // New texts with an apostrophe and a genuine pair typed on voucher 3, then an account picked for voucher 4
         $fields = $this->typedForm($kladdeId, []);
@@ -527,7 +531,16 @@ final class KassekladdeFinanceLookupReturnTest extends CharacterizationTestCase
 
         $texts = $this->texts($kladdeId);
         $this->assertSame(["Kunde's \"gave\" ''x''", "F'1''2"], $texts[3], 'the typed texts are saved exactly as typed');
-        $this->assertSame(["O'Brien & Søns", "INV'42"], $texts[4], 'the line the account was picked for keeps its texts');
+        $this->assertSame($saved, $texts[4], 'the line the account was picked for keeps its texts');
         $this->assertSame(self::ACCOUNT_A, $this->lines($kladdeId)[4][0], 'and gets the account');
+
+        // Reopened, both lines show what is stored, and a plain Gem keeps it
+        $fields = $this->typedForm($kladdeId, []);
+        $this->assertSame($saved, [$fields['besk' . self::rowOf($fields, 4)] ?? null, $fields['fakt' . self::rowOf($fields, 4)] ?? null], 'voucher 4 is shown as stored');
+        $fields['save'] = 'Gem';
+        $this->post($fields);
+        $texts = $this->texts($kladdeId);
+        $this->assertSame(["Kunde's \"gave\" ''x''", "F'1''2"], $texts[3], 'a plain Gem keeps voucher 3 as stored');
+        $this->assertSame($saved, $texts[4], 'and voucher 4');
     }
 }
