@@ -26,6 +26,7 @@
 // 20260720 NTR Guard against direct access; relies on scope from save_receipt.php
 // 20261218 CL/MMR SST-1143 Flatpay card receipt: Total is the sale plus the card fee, both in øre (the fee in øre was added to the sale in kroner).
 //                 A response without amountSurcharge prints no fee lines and no longer warns.
+// 20261224 CL/MMR SST-1143 Review: the comment marks amount-without-fee as an assumption and names its basis.
 //
 // This file is only ever include()d from save_receipt.php and relies on its
 // scope ($type, $filename, $directory, $db, ...). Refuse direct HTTP access.
@@ -116,7 +117,11 @@ if ($type == 'flatpay') {
     $bon.= "DKK ".number_format($data['amount']/100, 2, ',', '.')."\n";
     
     // added surcharge functionality
-    // Flatpay sends both amounts in øre: amount is the sale (the DKK line above) and amountSurcharge the card fee on top.
+    // Flatpay sends both amounts in øre. ASSUMPTION, not yet confirmed with a real response that has a fee: amount is
+    // the sale (the DKK line above) and amountSurcharge the card fee on top. Basis: Flatpay's Socket API spec
+    // (debitor/payments/flatpay.json, removed in e432dfa38) shows a transaction with amount 1995, the same as the
+    // requested sale, and amountSurcharge 100; flatpay.php sends the sale as amount and the till books that sale.
+    // If a real response shows amount already includes the fee, the DKK line and Total here must change.
     // A response without the key (no surcharge on the contract) prints no fee lines.
     $surcharge = (int) ifset($data, 'amountSurcharge', 0);
     if ($surcharge) {

@@ -1,5 +1,6 @@
 <?php
 // 20261218 CL/MMR SST-1143 The Flatpay card receipt shows Total = sale + card fee, and no fee lines or warnings without a fee.
+// 20261224 CL/MMR SST-1143 Review: the amount-without-fee reading is marked as an assumption; test with Flatpay's spec example.
 
 declare(strict_types=1);
 
@@ -7,7 +8,9 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * debitor/payments/print_receipt.php prints the card part of a Flatpay receipt from the terminal's response.
- * Flatpay sends amounts in øre: amount is the sale and amountSurcharge the card fee on top of it.
+ * Flatpay sends amounts in øre. The tests ASSUME amount is the sale and amountSurcharge the card fee on top of it,
+ * as in the example in Flatpay's Socket API spec (removed from the repo in e432dfa38); this is not yet confirmed
+ * with a real Flatpay response that has a fee, so the tests cannot prove that part.
  * The tests run the real file in a child PHP process (support/run_flatpay_receipt.php) on made-up responses.
  */
 final class FlatpaySurchargeReceiptTest extends TestCase
@@ -79,6 +82,15 @@ final class FlatpaySurchargeReceiptTest extends TestCase
         $result = $this->receipt(['amount' => 123456, 'amountSurcharge' => 1999]);
 
         $this->assertStringContainsString("DKK 1.234,56\nKort gebyr: 19,99\nTotal: 1.254,55\n", $result['bon']);
+    }
+
+    public function testFlatpaySpecExampleTransaction(): void
+    {
+        // GetTransactionApiModel example in Flatpay's Socket API spec: amount 1995 (the requested sale) and amountSurcharge 100.
+        $result = $this->receipt(['amount' => 1995, 'amountSurcharge' => 100]);
+
+        $this->assertStringContainsString("DKK 19,95\nKort gebyr: 1,00\nTotal: 20,95\n", $result['bon']);
+        $this->assertSame([], $result['warnings']);
     }
 
     public function testResponseWithoutSurchargeKeyPrintsNoFeeLinesAndNoWarning(): void
