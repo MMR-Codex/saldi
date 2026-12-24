@@ -1,5 +1,5 @@
 <?php
-// ----------sager/bilag_ansatmappe.php------------ver 5.1.1-----2026.12.11-----------
+// ----------sager/bilag_ansatmappe.php------------ver 5.1.1-----2026.12.21-----------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -29,6 +29,10 @@
 //                 The insert casts the id and escapes the uploader's name (sagerBilagUploader()).
 //                 The id comes from sagerBilagIndsaet(); when the insert fails (id 0) no file is stored and no row is deleted.
 //                 The upload error redraws the form with the description too (upload() takes nine arguments; eight stopped the page).
+// 20261217 LOE SST-941 upload() is called with all nine arguments on the "Nyt bilag" page, and ret_bilag() reads ansatmappebilag and saves back to this page.
+// 20261217 LOE SST-941 (review) Escape the form values and the voucher iframe URL, cast the ids as they are read, and handle the edit POST before the form is drawn.
+// 20261221 CDX/NTR SST-941 Use keyed ifset() for voucher request values and brace the upload form fallback.
+// 20261221 LOE SST-941 (review) The edit, the new attachment, the folder name and the edit form only use the selected employee's own folder (ansatmappe.ans_id = $ans_id) and its rows (assign_to='sager', assign_id=$kilde_id), and another folder shows Ingen adgang; the edit form's request values are read with ifset(), upload() uses the folder id it was passed, and the session and employee reads are guarded.
 @session_start();
 $s_id=session_id();
 
@@ -61,10 +65,10 @@ include_once(__DIR__ . '/sagerIncludes/bilagUpload.php');
 		global $ansat_navn;
 		global $ansat_id;
 		
-		$ans_id        = $_SESSION['ans_id'];
-		$ansatmappe_id = if_isset($_GET['ansatmappe_id']);
+		$ans_id        = (int) ifset($_SESSION, 'ans_id', 0);
+		$ansatmappe_id = (int) ifset($_GET, 'ansatmappe_id', 0);
 		
-		if(!$ans_id) $ans_id=$ansat_id;
+		if(!$ans_id) $ans_id=(int)$ansat_id;
 	
 		
 		/*
@@ -76,8 +80,8 @@ include_once(__DIR__ . '/sagerIncludes/bilagUpload.php');
 		$udf_bynavn=htmlspecialchars($r['udf_bynavn']);
 		*/
 		
-		$r=db_fetch_array(db_select("select * from ansatmappe where id='$ansatmappe_id'",__FILE__ . " linje " . __LINE__));
-		$ansatmappebeskrivelse=htmlspecialchars($r['beskrivelse']);
+		$r=db_fetch_array(db_select("select * from ansatmappe where id='" . (int) $ansatmappe_id . "' and ans_id='" . (int) $ans_id . "'",__FILE__ . " linje " . __LINE__));
+		$ansatmappebeskrivelse=htmlspecialchars((string) ($r['beskrivelse'] ?? ''), ENT_QUOTES, $charset);
 		
 		include_once '../includes/top_header_sager_small.php';
 		include_once '../includes/sagsmenu.php';
@@ -105,37 +109,51 @@ include_once(__DIR__ . '/sagerIncludes/bilagUpload.php');
 
 $filnavn = NULL;
 
-if(($_GET['kilde_id'])||($_POST['kilde_id'])) {
-	if ($_GET['kilde_id']) {
-		$kilde_id    = if_isset($_GET['kilde_id']);
-		$kilde       = if_isset($_GET['kilde']);
-		$bilag_id    = if_isset($_GET['bilag_id']);
-		$bilag       = if_isset($_GET['bilag']);
-		$fokus       = if_isset($_GET['fokus']);
-		$ny          = if_isset($_GET['ny']);
-		$vis         = if_isset($_GET['vis']);
-		$filnavn     = if_isset($_GET['filnavn']);
-		$fase        = if_isset($_GET['fase']);
+$getKildeId = ifset($_GET, 'kilde_id', 0);
+$postKildeId = ifset($_POST, 'kilde_id', 0);
+if ($getKildeId || $postKildeId) {
+	if ($getKildeId) {
+		$kilde_id    = (int) $getKildeId;
+		$kilde       = ifset($_GET, 'kilde');
+		$bilag_id    = (int) ifset($_GET, 'bilag_id', 0);
+		$bilag       = ifset($_GET, 'bilag');
+		$fokus       = ifset($_GET, 'fokus');
+		$ny          = ifset($_GET, 'ny');
+		$vis         = ifset($_GET, 'vis');
+		$filnavn     = ifset($_GET, 'filnavn');
+		$fase        = ifset($_GET, 'fase');
 	} else {
-		$submit      = $_POST['submit'];
-		$kilde_id    = $_POST['kilde_id'];
-		$kilde       = $_POST['kilde'];
-		$bilag_id    = $_POST['bilag_id'];
-		$bilag       = $_POST['bilag'];
-		$fokus       = $_POST['fokus'];
-		$kategori    = trim(if_isset($_POST['ny_kategori']));
-		if (!$kategori) $kategori = if_isset($_POST['kategori']);
-		$beskrivelse = if_isset($_POST['beskrivelse']);
-		$fase        = if_isset($_POST['fase']);
-		$bilag_fase  = if_isset($_POST['bilag_fase']);
+		$kilde_id    = (int) $postKildeId;
+		$kilde       = ifset($_POST, 'kilde');
+		$bilag_id    = (int) ifset($_POST, 'bilag_id', 0);
+		$bilag       = ifset($_POST, 'bilag');
+		$fokus       = ifset($_POST, 'fokus');
+		$kategori    = trim((string) ifset($_POST, 'ny_kategori', ''));
+		if (!$kategori) $kategori = ifset($_POST, 'kategori');
+		$beskrivelse = ifset($_POST, 'beskrivelse');
+		$fase        = ifset($_POST, 'fase');
+		$bilag_fase  = ifset($_POST, 'bilag_fase');
 	} 
 	
 	
-	if ($bilag_id) {
-		ret_bilag($bilag_id);
+	// SST-941 (review) The actions below only touch the selected employee's own folder.
+	$mappe_ejer = ($kilde_id && $ans_id) ? (bool) db_fetch_array(db_select("select id from ansatmappe where id='" . (int) $kilde_id . "' and ans_id='" . (int) $ans_id . "'", __FILE__ . " linje " . __LINE__)) : false;
+
+	if (!$mappe_ejer) {
+		// SST-941 (review) No form or action for a folder that is not the selected employee's own.
+		print "<div class=\"maincontentLargeHolder\"><p role=\"alert\">" . htmlspecialchars(findtekst('5546|Ingen adgang', $sprog_id), ENT_QUOTES, $charset) . "</p>";
+		print "<p><a href=\"medarbejdermappe.php?funktion=medarbejdermappe\">" . htmlspecialchars(findtekst('30|Tilbage', $sprog_id), ENT_QUOTES, $charset) . "</a></p></div>";
+	} elseif (isset($_POST['ret_bilag']) && $bilag_id) {
+		if ($mappe_ejer && isset($_POST['beskrivelse'])) {
+			$bilag_beskrivelse=db_escape_string($_POST['beskrivelse']);
+			db_modify("update ansatmappebilag set beskrivelse='$bilag_beskrivelse' where id = '" . (int) $bilag_id . "' and assign_to = 'sager' and assign_id = '" . (int) $kilde_id . "'",__FILE__ . " linje " . __LINE__);
+		}
+		print "<meta http-equiv=\"refresh\" content=\"0;URL=medarbejdermappe.php?funktion=vis_ansatmappe&amp;ansatmappe_id=$kilde_id\">";
+	} elseif ($bilag_id) {
+		ret_bilag();
 	} elseif ($filnavn) { 
 		vis_bilag($kilde_id,$kilde,$bilag_id,$fokus,$filnavn);
-	} elseif (if_isset($_FILES['uploadedfile']['name'])) { 
+	} elseif ($mappe_ejer && ifset($_FILES, array('uploadedfile', 'name'))) {
 	
 		//$filnavn=basename($_FILES['uploadedfile']['name']);
 		//$filnavn=htmlentities($filnavn,ENT_COMPAT,$charset);
@@ -221,18 +239,10 @@ if(($_GET['kilde_id'])||($_POST['kilde_id'])) {
 				}
 			}// her slutter løkke til opload 
 		}
-	} else upload($kilde_id,$kilde,$bilag_id,$bilag,$fokus,$filnavn,$fase);
-}
-// Her updateres fase, kategori og bilag til bilag
-if (isset($_POST['ret_bilag']) && $bilag_id) {
-		$bilag_beskrivelse=db_escape_string($_POST['beskrivelse']);
-		/*$bilag_fase=db_escape_string($_POST['bilag_fase']);
-		$bilag_kategori=trim(if_isset($_POST['ny_kategori']));
-		if (!$bilag_kategori) $bilag_kategori=if_isset($_POST['kategori']);
-		*/
-		db_modify("update ansatmappebilag set beskrivelse='$bilag_beskrivelse' where id = '$bilag_id'",__FILE__ . " linje " . __LINE__);
-				print "<meta http-equiv=\"refresh\" content=\"0;URL=medarbejdermappe.php?funktion=vis_ansatmappe&amp;ansatmappe_id=$kilde_id\">";
+	} else {
+		upload($kilde_id,$kilde,$bilag_id,$bilag,$fokus,$filnavn,$fase,'','');
 	}
+}
 ################################################################################################################
 function upload($kilde_id,$kilde,$bilag_id,$bilag,$fokus,$filnavn,$fase,$messages,$beskrivelse){
 
@@ -240,19 +250,21 @@ function upload($kilde_id,$kilde,$bilag_id,$bilag,$fokus,$filnavn,$fase,$message
 	global $ansat_id;
 	global $sprog_id;
 		
-	$ans_id = $_SESSION['ans_id'];
-	$ansatmappe_id=if_isset($_GET['ansatmappe_id']);
+	$ans_id = (int) ifset($_SESSION, 'ans_id', 0);
 	
-	if(!$ans_id) $ans_id=$ansat_id;
+	if(!$ans_id) $ans_id=(int)$ansat_id;
+	$ans_ini = $ans_navn = '';
 	
-	$r=db_fetch_array(db_select("select * from ansatmappe where id='$ansatmappe_id'",__FILE__ . " linje " . __LINE__));
-	$ansatmappebeskrivelse=htmlspecialchars($r['beskrivelse']);
+	$r=db_fetch_array(db_select("select * from ansatmappe where id='" . (int) $kilde_id . "' and ans_id='" . (int) $ans_id . "'",__FILE__ . " linje " . __LINE__));
+	$ansatmappebeskrivelse=htmlspecialchars((string) ($r['beskrivelse'] ?? ''), ENT_QUOTES, $charset);
 	
 	if ($ans_id) {
-		$r=db_fetch_array(db_select("SELECT id, navn, initialer FROM ansatte WHERE konto_id = 1 AND id='$ans_id'",__FILE__ . " linje " . __LINE__));
-		$ans_id=$r['id'];
-		$ans_navn=$r['navn'];
-		$ans_ini=$r['initialer'];
+		$r=db_fetch_array(db_select("SELECT id, navn, initialer FROM ansatte WHERE konto_id = 1 AND id='" . (int) $ans_id . "'",__FILE__ . " linje " . __LINE__));
+		if ($r) {
+			$ans_id=$r['id'];
+			$ans_navn=$r['navn'];
+			$ans_ini=$r['initialer'];
+		}
 	}
 /*
 if ($kilde=='sager') {
@@ -285,7 +297,7 @@ print "<form enctype=\"multipart/form-data\" action=\"bilag_ansatmappe.php?ansat
 print "<table border=\"0\" cellspacing=\"0\" id=\"dataTable\" class=\"dataTable\">\n";
 print "<tbody><tr><td>\n";
 print "<table cellpadding=\"0\" cellspacing=\"0\" border=\"0\" align=\"center\" style=\"width:100%;\">\n";
-print "<tbody><tr><td align=\"center\" style=\"color: green;\"><h3>($ans_ini) $ans_navn</h3></td></tr></tbody>\n";
+print "<tbody><tr><td align=\"center\" style=\"color: green;\"><h3>(" . htmlspecialchars((string) $ans_ini, ENT_QUOTES, $charset) . ") " . htmlspecialchars((string) $ans_navn, ENT_QUOTES, $charset) . "</h3></td></tr></tbody>\n";
 print "<tbody>\n";
 print "<tr><td width=\"100%\" align=\"center\">\n";
 print "<table width=\"500\" border=\"0\" cellspacing=\"0\" cellpadding=\"0\" style=\"border: 3px solid lightgray; #padding: 0pt 0pt 1px;\">\n";
@@ -295,15 +307,15 @@ print "<tr><td colspan=\"2\" width=\"100%\" align=center><br>\n";
 
 print "<input type=\"hidden\" name=\"MAX_FILE_SIZE\" value=\"100000000\">\n";
 print "<input type=\"hidden\" name=\"kilde_id\" value=\"$kilde_id\">\n";
-print "<input type=\"hidden\" name=\"kilde\" value=\"$kilde\">\n";
+print "<input type=\"hidden\" name=\"kilde\" value=\"" . htmlspecialchars((string) $kilde, ENT_QUOTES, $charset) . "\">\n";
 print "<input type=\"hidden\" name=\"bilag_id\" value=\"$bilag_id\">\n";
-print "<input type=\"hidden\" name=\"bilag\" value=\"$bilag\">\n";
-print "<input type=\"hidden\" name=\"fokus\" value=\"$fokus\">\n";
-print "<input type=\"hidden\" name=\"fase\" value=\"$fase\">\n";
+print "<input type=\"hidden\" name=\"bilag\" value=\"" . htmlspecialchars((string) $bilag, ENT_QUOTES, $charset) . "\">\n";
+print "<input type=\"hidden\" name=\"fokus\" value=\"" . htmlspecialchars((string) $fokus, ENT_QUOTES, $charset) . "\">\n";
+print "<input type=\"hidden\" name=\"fase\" value=\"" . htmlspecialchars((string) $fase, ENT_QUOTES, $charset) . "\">\n";
 
 print "</td></tr>\n";
 print "<tr><td>".findtekst('3121|Mappenavn', $sprog_id).":</td><td><b>$ansatmappebeskrivelse</b></td></tr>\n";
-print "<tr><td>".findtekst('914|Beskrivelse', $sprog_id).":</td><td><input style=\"width:380px\" type=\"text\" name=\"beskrivelse\" value=\"$beskrivelse\"></td></tr>\n";
+print "<tr><td>".findtekst('914|Beskrivelse', $sprog_id).":</td><td><input style=\"width:380px\" type=\"text\" name=\"beskrivelse\" value=\"" . htmlspecialchars((string) $beskrivelse, ENT_QUOTES, $charset) . "\"></td></tr>\n";
 /*
 print "<tr><td>Fase</td><td><select style=\"width:400px\" name=\"bilag_fase\">\n";
 for($y=0;$y<=count($tjek_id);$y++) {
@@ -429,16 +441,20 @@ function vis_bilag($kilde_id,$kilde,$bilag_id,$fokus,$filnavn){
 	if (file_exists("../temp/$db/$ftpfilnavn")) {
 		rename("../temp/$db/$ftpfilnavn", "../temp/$db/$filnavn");
 	}
-	print "<tr><td width=100% height=100% align=\"center\" valign=\"middle\"><iframe frameborder=\"no\" width=\"100%\" height=\"100%\" scrolling=\"auto\" src=\"vis_bilag.php?filnavn=$filnavn&db=$db&bilag_id=$bilag_id&kilde_id=$kilde_id&kilde=$kilde\"></iframe></td></tr>";
+	print "<tr><td width=100% height=100% align=\"center\" valign=\"middle\"><iframe frameborder=\"no\" width=\"100%\" height=\"100%\" scrolling=\"auto\" src=\"vis_bilag.php?filnavn=" . htmlspecialchars(rawurlencode((string) $filnavn), ENT_QUOTES, $charset) . "&db=$db&bilag_id=$bilag_id&kilde_id=$kilde_id&kilde=" . htmlspecialchars(rawurlencode((string) $kilde), ENT_QUOTES, $charset) . "\"></iframe></td></tr>";
 }
 
 function ret_bilag() {
 	global $charset;
 	global $sprog_id;
 	
-	$bilag_id=if_isset($_GET['bilag_id']);
-	$kilde=if_isset($_GET['kilde']);
-	$kilde_id=if_isset($_GET['kilde_id']);
+	$bilag_id=(int)ifset($_GET, 'bilag_id', 0);
+	$kilde=ifset($_GET, 'kilde');
+	$kilde_id=(int)ifset($_GET, 'kilde_id', 0);
+	// SST-941 (review) Read only a row of the selected employee's own folder.
+	$ans_id=(int)ifset($_SESSION, 'ans_id', 0);
+	if (!$ans_id) $ans_id=(int)($GLOBALS['ansat_id'] ?? 0);
+	$mappe_ejer=($ans_id && $kilde_id) ? (bool) db_fetch_array(db_select("select id from ansatmappe where id='" . (int) $kilde_id . "' and ans_id='" . (int) $ans_id . "'", __FILE__ . " linje " . __LINE__)) : false;
 	/*
 // Query til kategori
 	if ($kilde=='sager') {
@@ -465,13 +481,13 @@ if ($kilde=='sager') {
 	}
 }
 */
-$r=db_fetch_array(db_select("select * from mappebilag where id='$bilag_id'",__FILE__ . " linje " . __LINE__));
-	$bilag_beskrivelse=$r['beskrivelse'];
+$r=$mappe_ejer ? db_fetch_array(db_select("select * from ansatmappebilag where id='" . (int) $bilag_id . "' and assign_to = 'sager' and assign_id = '" . (int) $kilde_id . "'",__FILE__ . " linje " . __LINE__)) : false;
+	$bilag_beskrivelse=$r['beskrivelse'] ?? '';
 	//$bilag_fase=$r['bilag_fase'];
 	//$bilag_kategori=$r['kategori'];
 	
 print "<div class=\"maincontentLargeHolder\">\n";
-print "<form method=\"post\" action=\"bilag_mappe.php?mappe_id=$kilde_id&amp;bilag_id=$bilag_id\">\n";
+print "<form method=\"post\" action=\"bilag_ansatmappe.php?ansatmappe_id=$kilde_id&amp;kilde=" . htmlspecialchars(rawurlencode((string) $kilde), ENT_QUOTES, $charset) . "&amp;kilde_id=$kilde_id&amp;bilag_id=$bilag_id\">\n";
 print "<table border=\"0\" cellspacing=\"0\" id=\"dataTable\" class=\"dataTable\">\n";
 print "<tbody>\n";
 print "<tr><td width=\"100%\" align=\"center\">\n";
@@ -481,12 +497,12 @@ print "<tr><td colspan=\"2\" width=\"100%\" align=\"center\">".findtekst('3151|R
 print "<tr><td colspan=\"2\" width=\"100%\" align=center><br>\n";
 
 print "<input type=\"hidden\" name=\"kilde_id\" value=\"$kilde_id\">\n";
-print "<input type=\"hidden\" name=\"kilde\" value=\"$kilde\">\n";
+print "<input type=\"hidden\" name=\"kilde\" value=\"" . htmlspecialchars((string) $kilde, ENT_QUOTES, $charset) . "\">\n";
 print "<input type=\"hidden\" name=\"bilag_id\" value=\"$bilag_id\">\n";
 
 print "</td></tr>\n";
 if ($kilde=='sager') {
-	print "<tr><td>".findtekst('914|Beskrivelse', $sprog_id)."</td><td><input style=\"width:400px\" type=\"text\" name=\"beskrivelse\" value=\"$bilag_beskrivelse\"></td></tr>\n";
+	print "<tr><td>".findtekst('914|Beskrivelse', $sprog_id)."</td><td><input style=\"width:400px\" type=\"text\" name=\"beskrivelse\" value=\"".htmlspecialchars($bilag_beskrivelse, ENT_QUOTES, $charset)."\"></td></tr>\n";
 	//print "<tr><td>Beskrivelse</td><td><b>$bilag_beskrivelse</b></td></tr>\n";
 	/*
 	print "<tr><td>Fase</td><td><select style=\"width:400px\" name=\"bilag_fase\">\n";
