@@ -1,5 +1,5 @@
 <?php
-// ----/systemdata/exporter_variantvarer.php-----ver 5.1.1 ----2026-11-13--
+// ----/systemdata/exporter_variantvarer.php-----ver 5.1.1 ----2026-12-25--
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -37,6 +37,9 @@
 //                 The left menu of Finans with Import & eksport marked, Tilbage above the title back to Import & eksport, the breadcrumb Indstillinger / Finans / Import & eksport / this page.
 //                 The page's own Tilbage and page_bar title are gone; its form and steps are unchanged.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261225 CL/MMR SST-1253 The export no longer checks for and adds the columns variant_salgspris, variant_kostpris and variant_vejlpris.
+//                 It looked them up by the table's relfilenode instead of its oid, so on a ledger where variant_varer had been rewritten (includes/opdat_4.0.php, 4.1.0) it added a column that exists and stopped with an SQL error.
+//                 Every ledger has the three columns (includes/opretfunc.php, includes/opdat_4.0.php).
 @session_start();
 $s_id=session_id();
 $title="Eksporter variantvarer";
@@ -53,21 +56,6 @@ $filnavn="../temp/variantvarer.csv";
 (isset($_GET['start']))?$start=$_GET['start']:$start=1;
 $slut=$start+999;
 $x=0;
-
-$r=db_fetch_array(db_select("SELECT relfilenode FROM pg_class WHERE relname = 'variant_varer'",__FILE__ . " linje " . __LINE__)) ;
-$relfilenode=$r['relfilenode']*1;
-$r=db_fetch_array(db_select("SELECT * FROM pg_attribute WHERE attrelid= '$relfilenode' and attname = 'variant_salgspris'",__FILE__ . " linje " . __LINE__));
-if ($r['attisdropped']!='f' || !$r['attname']) {
-	db_modify("alter TABLE variant_varer ADD variant_salgspris numeric(15,3)",__FILE__ . " linje " . __LINE__);
-}
-$r=db_fetch_array(db_select("SELECT * FROM pg_attribute WHERE attrelid= '$relfilenode' and attname = 'variant_kostpris'",__FILE__ . " linje " . __LINE__));
-if ($r['attisdropped']!='f' || !$r['attname']) {
-	db_modify("alter TABLE variant_varer ADD variant_kostpris numeric(15,3)",__FILE__ . " linje " . __LINE__);
-}
-$r=db_fetch_array(db_select("SELECT * FROM pg_attribute WHERE attrelid= '$relfilenode' and attname = 'variant_vejlpris'",__FILE__ . " linje " . __LINE__));
-if ($r['attisdropped']!='f' || !$r['attname']) {
-	db_modify("alter TABLE variant_varer ADD variant_vejlpris numeric(15,3)",__FILE__ . " linje " . __LINE__);
-}
 
 $varianter_id=$varianter_beskrivelse=$varianter_shop_id=array(); // 20261102 CL/ASR count() below needs an array also when there are no variants
 $q=db_select("select * from varianter",__FILE__ . " linje " . __LINE__);
