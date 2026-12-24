@@ -20,6 +20,7 @@
 //                 The new line shows the timed offer or campaign price that Gem saves.
 // 20261224 CL/MMR SST-1176 Codex r6: a 12-digit barcode beside its 0-padded twin on the same item saves the picked variant, in both insertion orders.
 //                 A B2B customer's tier price comes before offers on the new line, as on Gem.
+// 20261224 CL/MMR SST-1176 Codex r7: a B2B customer with tier price 0 and no offer gets the item's or variant's price on Gem, not 0; a typed 0 stays 0.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -448,6 +449,14 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
             'variant, B2B, tier 40 over campaign 30'          => [true, true, 40.0, 'campaign', false, '40,00', 40.0],
             'variant, not B2B, campaign 30'                   => [true, false, 40.0, 'campaign', false, '30,00', 30.0],
             'ordinary, B2B, tier 40 incl. VAT, as entered'    => [false, true, 40.0, 'campaign', true, '40,00', 32.0],
+            'ordinary, B2B, tier 0, no offer'                 => [false, true, 0.0, 'none', false, '40,00', 40.0],
+            'ordinary, B2B, tier 0, no offer, incl. VAT'      => [false, true, 0.0, 'none', true, '50,00', 40.0],
+            'ordinary, B2B, tier 0, campaign ended'           => [false, true, 0.0, 'expired', false, '40,00', 40.0],
+            'ordinary, B2B, tier 0, percent campaign'         => [false, true, 0.0, 'percent', false, '40,00', 40.0],
+            'variant, B2B, tier 0, no offer'                  => [true, true, 0.0, 'none', false, '80,00', 80.0],
+            'variant, B2B, tier 0, no offer, incl. VAT'       => [true, true, 0.0, 'none', true, '100,00', 80.0],
+            'variant, B2B, tier 0, campaign ended'            => [true, true, 0.0, 'expired', false, '80,00', 80.0],
+            'variant, B2B, tier 0, percent campaign'          => [true, true, 0.0, 'percent', false, '80,00', 80.0],
         ];
     }
 
@@ -466,7 +475,13 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
             $this->items[] = (int)$item['id'];
         }
         self::rows('UPDATE varer SET tier_price = $2 WHERE id = $1', [$item['id'], $tier]);
-        $offer === 'timed' ? self::timedOffer($item['id'], 30.00) : self::campaign($item['id'], 30.00);
+        match ($offer) {
+            'timed'    => self::timedOffer($item['id'], 30.00),
+            'campaign' => self::campaign($item['id'], 30.00),
+            'expired'  => self::campaign($item['id'], 30.00, false),
+            'percent'  => self::campaign($item['id'], 10.00, true, 'percent'),
+            'none'     => null,
+        };
         $orderId = $this->emptyOrder();
 
         $query = "id=$orderId&vare_id={$item['id']}" . ($variant ? '&vsc=' . urlencode($item['barcode']) : '');
@@ -480,5 +495,34 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
         $lines = self::lines($orderId);
         $this->assertCount(1, $lines);
         $this->assertEqualsWithDelta($saved, (float)$lines[0]['pris'], 0.001, 'Gem saves this net price');
+        $this->assertSame((string)$item['id'], $lines[0]['vare_id']);
+        if ($variant) {
+            $this->assertSame((string)$item['variant_id'], (string)$lines[0]['variant_id'], 'the picked variant');
+        }
+        if ($offer === 'percent') {
+            $rabat = self::one('SELECT rabat::float8 AS rabat FROM ordrelinjer WHERE ordre_id = $1 AND posnr > 0', [$orderId]);
+            $this->assertEqualsWithDelta(10.0, (float)$rabat['rabat'], 0.001, 'the percent campaign is the line\'s discount');
+        }
+    }
+
+    /** A typed price wins for a B2B customer: a typed 0 stays 0 with tier price 0, and a typed 93 is kept over tier price 40. */
+    public function test_a_typed_price_wins_for_a_b2b_customer(): void
+    {
+        $this->b2b(true);
+        foreach ([[0.0, '0', 0.0], [40.0, '93', 93.0]] as [$tier, $typed, $saved]) {
+            $item = $this->itemWithVariant();
+            self::rows('UPDATE varer SET tier_price = $2 WHERE id = $1', [$item['id'], $tier]);
+            $orderId = $this->emptyOrder();
+            $picked = $this->page("id=$orderId&vare_id={$item['id']}&vsc=" . urlencode($item['barcode']));
+            $form = PageForm::fields($picked['html'], 'ordre');
+            $form['pris0'] = $typed;
+            $form['save'] = 'Gem';
+            $this->page("id=$orderId", $form);
+
+            $lines = self::lines($orderId);
+            $this->assertCount(1, $lines);
+            $this->assertSame((string)$item['variant_id'], (string)$lines[0]['variant_id']);
+            $this->assertEqualsWithDelta($saved, (float)$lines[0]['pris'], 0.001, "typed $typed with tier price $tier");
+        }
     }
 }
