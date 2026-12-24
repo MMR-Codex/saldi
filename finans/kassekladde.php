@@ -289,6 +289,9 @@
 // 20261224 CL/MMR SST-1212 A name in Debet or Kredit that matches more than one account opens Finansopslag after the save has checked every line, not in the middle of it (kassekladde_includes/financeNameSearch.php).
 //                 The way back (an account, or Tilbage) saves the typed lines; a second name gets its own Finansopslag first, and a refused save opens none and shows the names as typed.
 //                 A name still in the field when a lookup comes back is stored as its one account, or as the account the line had, not as 0.
+//                 Debet and Kredit are looked up each on its own (Kredit was skipped when Debet held a name), through kkFinanceNameMatches().
+//                 A line deleted with Bilag "-" and a line's exchange rate are written after the check, and only when the last Finansopslag comes back (kassekladde_includes/heldJournalWrites.php); a refused save drops them.
+//                 The lookup's way back escapes the line's values once and casts the ids before the staged line is updated and kontroller() runs.
 
 
 require_once __DIR__ . '/kassekladde_includes/journalHistory.php';
@@ -300,6 +303,7 @@ require_once __DIR__ . '/kassekladde_includes/printText.php';
 require_once __DIR__ . '/kassekladde_includes/journalSaveLock.php';
 require_once __DIR__ . '/kassekladde_includes/sorting.php';
 require_once __DIR__ . '/kassekladde_includes/financeNameSearch.php';
+require_once __DIR__ . '/kassekladde_includes/heldJournalWrites.php';
 require_once __DIR__ . '/bogfor_includes/postingRules.php';
 require_once __DIR__ . '/../includes/stdFunc/ordersWaitingForHent.php';
 
@@ -1159,21 +1163,41 @@ if ($_GET) {
 			// MB-81 Back from a lookup, this request updates the staged lines and may save them (opdater()), so it takes
 			// the journal lock first; the render below keeps using it
 			kkJournalLock($kladde_id);
+			// SST-1212 The line's values come from the URL: they are escaped once here, as the save escapes the form's, because
+			// both the update below and kontroller() write them into SQL as they come (forfaldsdato and betal_id are escaped
+			// where they are read). The ids are cast.
+			$beskrivelse[$x] = db_escape_string((string)$beskrivelse[$x]);
+			$dato[$x]        = db_escape_string((string)$dato[$x]);
+			$d_type[$x]      = db_escape_string((string)$d_type[$x]);
+			$debet[$x]       = db_escape_string((string)$debet[$x]);
+			$k_type[$x]      = db_escape_string((string)$k_type[$x]);
+			$kredit[$x]      = db_escape_string((string)$kredit[$x]);
+			$faktura[$x]     = db_escape_string((string)$faktura[$x]);
+			$belob[$x]       = db_escape_string((string)$belob[$x]);
+			$debetvat[$x]    = db_escape_string((string)$debetvat[$x]);
+			$kreditvat[$x]   = db_escape_string((string)$kreditvat[$x]);
+			$momsfri[$x]     = db_escape_string((string)$momsfri[$x]);
+			$afd[$x]         = db_escape_string((string)$afd[$x]);
+			$projekt[$x]     = db_escape_string((string)$projekt[$x]);
+			$ansat[$x]       = db_escape_string((string)$ansat[$x]);
+			$valuta[$x]      = db_escape_string((string)$valuta[$x]);
+			$kkLineId        = (int)$id[$x];
+			$kkLineRow       = (int)$lobenr[$x];
 			if ($id[$x]) {
-				$qtxt = "update tmpkassekl set beskrivelse='" . db_escape_string($beskrivelse[$x]) . "',d_type='$d_type[$x]', ";
-				$qtxt.= "debet='$debet[$x]', k_type='$k_type[$x]', kredit='$kredit[$x]', faktura='" . db_escape_string($faktura[$x]) . "',";
+				$qtxt = "update tmpkassekl set beskrivelse='$beskrivelse[$x]',d_type='$d_type[$x]', ";
+				$qtxt.= "debet='$debet[$x]', k_type='$k_type[$x]', kredit='$kredit[$x]', faktura='$faktura[$x]',";
 				$qtxt.= "amount='$belob[$x]', debetvat='$debetvat[$x]', kreditvat='$kreditvat[$x]', momsfri='$momsfri[$x]', afd='$afd[$x]', projekt='$projekt[$x]', ansat='$ansat[$x]',";
 				$qtxt.= "valuta='$valuta[$x]',forfaldsdate='$forfaldsdato[$x]',betal_id='$betal_id[$x]' ";
-				$qtxt.= "where id='$id[$x]' and kladde_id='$kladde_id'";
+				$qtxt.= "where id='$kkLineId' and kladde_id='$kladde_id'";
 			} elseif ($lobenr[$x]) {
-				$qtxt = "update tmpkassekl set bilag='$bilag[$x]',beskrivelse='" . db_escape_string($beskrivelse[$x]) . "',d_type='$d_type[$x]',";
-				$qtxt.= "debet='$debet[$x]', k_type='$k_type[$x]', kredit='$kredit[$x]', faktura='" . db_escape_string($faktura[$x]) . "',";
+				$qtxt = "update tmpkassekl set bilag='$bilag[$x]',beskrivelse='$beskrivelse[$x]',d_type='$d_type[$x]',";
+				$qtxt.= "debet='$debet[$x]', k_type='$k_type[$x]', kredit='$kredit[$x]', faktura='$faktura[$x]',";
 				$qtxt.= "amount='$belob[$x]', debetvat='$debetvat[$x]', kreditvat='$kreditvat[$x]', momsfri='$momsfri[$x]', afd='$afd[$x]', projekt='$projekt[$x]', ansat='$ansat[$x]',";
 				$qtxt.= "valuta='$valuta[$x]',forfaldsdate='$forfaldsdato[$x]',betal_id='$betal_id[$x]' ";
-				$qtxt.= "where lobenr='$lobenr[$x]' and kladde_id='$kladde_id'";
+				$qtxt.= "where lobenr='$kkLineRow' and kladde_id='$kladde_id'";
 			} else {
 				$qtxt = "update tmpkassekl set bilag='$bilag[$x]',d_type='$d_type[$x]', debet='$debet[$x]', k_type='$k_type[$x]', ";
-				$qtxt.= "kredit='$kredit[$x]', faktura='" . db_escape_string($faktura[$x]) . "', amount='$belob[$x]', debetvat='$debetvat[$x]', kreditvat='$kreditvat[$x]', momsfri='$momsfri[$x]',";
+				$qtxt.= "kredit='$kredit[$x]', faktura='$faktura[$x]', amount='$belob[$x]', debetvat='$debetvat[$x]', kreditvat='$kreditvat[$x]', momsfri='$momsfri[$x]',";
 				$qtxt.= "afd='$afd[$x]', projekt='$projekt[$x]', ansat='$ansat[$x]', valuta='$valuta[$x]',forfaldsdate='$forfaldsdato[$x]',";
 				$qtxt.= "betal_id='$betal_id[$x]' where lobenr='$x' and kladde_id='$kladde_id'";
 			}
@@ -1183,14 +1207,22 @@ if ($_GET) {
 			// this line was checked just above, so this GET may move them into the journal like a save.
 			if (!empty($_SESSION['kk_lookup_staged'][$kladde_id])) $kkStaged = true;
 			// SST-1212 Another line of the same save had a name that matched more than one account: its Finansopslag opens
-			// first, and the lines are saved when the last one comes back
+			// first, and the lines are saved when the last one comes back. The deletions that save held back run now, just
+			// before the lines are saved; a refused line drops them, so the next Gem checks and makes them again.
 			if (!empty($kkStaged) && kkFinanceLookupQueued($kladde_id)) {
-				if ($fejl) kkFinanceLookupQueueRestore($kladde_id);
-				else kkOpenNextFinanceLookup($kladde_id);
+				if ($fejl) {
+					kkFinanceLookupQueueRestore($kladde_id);
+				} else {
+					kkOpenNextFinanceLookup($kladde_id);
+				}
+			}
+			if (!empty($kkStaged)) {
+				kkRunHeldJournalWrites($kladde_id, !$fejl);
 			}
 		}
-		if ($fejl)
+		if ($fejl) {
 			$submit = 'save';
+		}
 	}
 	if ($r = db_fetch_array(db_select("select * from grupper where ART = 'KASKL' and kode='1' and kodenr='$bruger_id'", __FILE__ . " linje " . __LINE__))) {
 		if (!$kksort) $kksort = $r['box1'];
@@ -1258,7 +1290,7 @@ if ($_POST) {
 			// This request stages the lines itself, so opdater() below may move them into the journal
 			$kkStaged = true;
 			// A lookup page opened before this request no longer returns to the lines it replaces (see 'lookup' below)
-			unset($_SESSION['kk_lookup_staged'][$kladde_id], $_SESSION['kk_lookup_queue'][$kladde_id]);
+			unset($_SESSION['kk_lookup_staged'][$kladde_id], $_SESSION['kk_lookup_queue'][$kladde_id], $_SESSION['kk_lookup_writes'][$kladde_id]);
 		}
 		if (isset($_POST['cancelSimulation']) && $_POST['cancelSimulation']) {
 			db_modify("delete from simulering where kladde_id=$kladde_id", __FILE__ . " linje " . __LINE__);
@@ -1767,6 +1799,8 @@ if ($_POST) {
 			#cho __line__." dato[$x] $dato[$x]<br>";
 			$beskrivelse[$x] = db_escape_string(if_isset($beskrivelse[$x], ''));
 			$d_type[$x] = db_escape_string(if_isset($d_type[$x], ''));
+			// SST-1212 the account fields as typed, for a name whose Finansopslag a refused save gives back (kkQueueFinanceLookup())
+			$GLOBALS['kk_typed_accounts'][$x] = array('debe' => (string)if_isset($debet[$x], ''), 'kred' => (string)if_isset($kredit[$x], ''));
 			$debet[$x] = db_escape_string(if_isset($debet[$x], ''));
 			$k_type[$x] = db_escape_string(if_isset($k_type[$x], ''));
 			$kredit[$x] = db_escape_string(if_isset($kredit[$x], ''));
@@ -1867,6 +1901,8 @@ if ($_POST) {
 			elseif ($kladde_id) {
 				$row = db_fetch_array(db_select("select bogfort from kladdeliste where id = $kladde_id", __FILE__ . " linje " . __LINE__));
 				if ($row['bogfort'] == '-') {
+					// SST-1212 a deletion or rate update kontroller() makes waits until the save knows whether it opens Finansopslag
+					$GLOBALS['kk_hold_journal_writes'] = true;
 					for ($x = 0; $x <= $antal_ny; $x++) {
 						if (!isset($bilag[$x]))
 							$bilag[$x] = NULL;
@@ -1900,16 +1936,27 @@ if ($_POST) {
 							kontroller($id[$x], $bilag[$x], $dato[$x], $beskrivelse[$x], $d_type[$x], $debet[$x], $k_type[$x], $kredit[$x], $faktura[$x], $belob[$x], $momsfri[$x], $debetvat[$x], $kreditvat[$x], $kladde_id, $afd[$x], $projekt[$x], $ansat[$x], $valuta[$x], $forfaldsdato[$x], $betal_id[$x], $x);
 						}
 					}
+					$GLOBALS['kk_hold_journal_writes'] = false;
 					#cho __line__." $submit $debet[$x] $fokus $x<br>";
-					if ($fejl)
+					if ($fejl) {
 						$submit = 'save';
+					}
 				}
 			}
 			// SST-1212 A name in Debet or Kredit matched more than one account: every line is checked now, so Finansopslag
-			// opens for it, and its way back saves the lines. A refused save opens nothing and shows the names as typed.
+			// opens for it, and its way back saves the lines and makes the deletions held back above. A refused save opens
+			// nothing, shows the names as typed and drops what was held back. Without a lookup, what was held back is made
+			// now, as kontroller() always made it.
 			if ($kladde_id && kkFinanceLookupQueued($kladde_id)) {
-				if ($fejl) kkFinanceLookupQueueRestore($kladde_id);
-				elseif ($submit !== 'lookup') kkOpenNextFinanceLookup($kladde_id);
+				if ($fejl) {
+					kkFinanceLookupQueueRestore($kladde_id);
+					kkRunHeldJournalWrites($kladde_id, false);
+				} elseif ($submit !== 'lookup') {
+					kkOpenNextFinanceLookup($kladde_id);
+				}
+			}
+			if ($kladde_id && !kkFinanceLookupQueued($kladde_id)) {
+				kkRunHeldJournalWrites($kladde_id, true);
 			}
 			if ($submit === 'lookup') {
 				// Every other line was staged and checked above (a refused one never gets here), and the lookup page comes
@@ -2081,7 +2128,7 @@ if (!$fejl && $kladde_id) {
 				db_modify("delete from tmpkassekl where kladde_id=$kladde_id and lobenr not in (" . implode(',', $kk_refused) . ")", __FILE__ . " linje " . __LINE__);
 			} else {
 				db_modify("delete from tmpkassekl where kladde_id=$kladde_id", __FILE__ . " linje " . __LINE__);
-				unset($_SESSION['kk_lookup_staged'][$kladde_id], $_SESSION['kk_lookup_queue'][$kladde_id]);
+				unset($_SESSION['kk_lookup_staged'][$kladde_id], $_SESSION['kk_lookup_queue'][$kladde_id], $_SESSION['kk_lookup_writes'][$kladde_id]);
 			}
 		} else {
 			initializePositions($kladde_id);
@@ -2096,12 +2143,12 @@ if (!$fejl && $kladde_id) {
 			// SST-888 (review) the staged rows live for this request only: keeping them for later page
 			// loads hid the journal's own lines from the form and handed another session their contents
 			db_modify("delete from tmpkassekl where kladde_id=$kladde_id", __FILE__ . " linje " . __LINE__);
-			unset($_SESSION['kk_lookup_staged'][$kladde_id], $_SESSION['kk_lookup_queue'][$kladde_id]);
+			unset($_SESSION['kk_lookup_staged'][$kladde_id], $_SESSION['kk_lookup_queue'][$kladde_id], $_SESSION['kk_lookup_writes'][$kladde_id]);
 		}
 	} else {
 		# SST-888 (review) an exact resend leaves the staging table alone: it still holds the lines a refused
 		# save kept for the form, and this request has staged nothing of its own.
-		unset($_SESSION['kk_lookup_staged'][$kladde_id], $_SESSION['kk_lookup_queue'][$kladde_id]);
+		unset($_SESSION['kk_lookup_staged'][$kladde_id], $_SESSION['kk_lookup_queue'][$kladde_id], $_SESSION['kk_lookup_writes'][$kladde_id]);
 	}
 	// SD-716: the save came from the paper-clip of a line without a document, so open the pool for that line now.
 	// A clip dropped on the new line comes here too, with kkLinkFrom set.
@@ -4643,10 +4690,12 @@ if (($bogfort && $bogfort != '-') || $udskriv) {
 				$md2 = trim($row['box3']);
 				$year2 = trim($row['box4']);
 				if (strlen($md1) < 2 || strlen($md2) < 2) {
-					if (strlen($md1) < 2)
+					if (strlen($md1) < 2) {
 						$md1 = '0' . $md1;
-					if (strlen($md2) < 2)
+					}
+					if (strlen($md2) < 2) {
 						$md2 = '0' . $md2;
+					}
 					db_modify("update grupper set box1='$md1',box3='$md2' where art='RA' and kodenr='$regnaar'", __FILE__ . " linje " . __LINE__);
 				}
 				$aarstart = $year1 . $md1;
@@ -4712,57 +4761,29 @@ if (($bogfort && $bogfort != '-') || $udskriv) {
 				}
 			}
 			#cho __line__." $submit $debet[$x] $fokus $x<br>";
-			if (($d_type == "F" && strlen($debet) > 1 && !is_numeric($debet))) {
-				$i = 0;
-				$d = $debet;
-				$ld = strtolower($debet);
-				$ud = strtoupper($debet);
-				$qtxt = "select beskrivelse,kontonr from kontoplan where (kontotype = 'D' or kontotype = 'S') and ";
-				$qtxt .= "regnskabsaar='$regnaar' and lukket != 'on' order by beskrivelse";
-				$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
-				while ($r = db_fetch_array($q)) {
-					$t = $r['beskrivelse'];
-					$lt = strtolower($t);
-					$ut = strtoupper($t);
-					if (strstr($t, $d) || strstr($lt, $ld) || strstr($ut, $ud)) {
-						$findarray[$i] = $r['kontonr'];
-						$i++;
-					}
-				}
-				if ($i == 1) {
+			// SST-1212 A name in Debet and one in Kredit are looked up each on its own (Kredit was skipped when Debet held a
+			// name). One match is the account; more than one queue Finansopslag, which opens once the save has checked every
+			// line, and the line is checked with the account it had meanwhile.
+			if ($d_type == "F" && strlen($debet) > 1 && !is_numeric($debet)) {
+				$findarray = kkFinanceNameMatches($debet, $regnaar);
+				if (count($findarray) == 1) {
 					$debet = $findarray[0];
-				} elseif ($i > 1 && kkQueueFinanceLookup($kladde_id, $lobenr, 'debe', $findarray)) {
-					// SST-1212 Finansopslag opens once the save has checked every line; this line is checked with its saved account
+				} elseif (count($findarray) > 1 && kkQueueFinanceLookup($kladde_id, $lobenr, 'debe', $findarray, ifset($GLOBALS, array('kk_typed_accounts', $lobenr, 'debe'), $debet))) {
 					$debet = kkSavedAccount($kladde_id, $id, 'debet');
 					if (!$debet) $debet = 0;
-				} elseif ($i > 1) {
+				} elseif (count($findarray) > 1) {
 					include(__DIR__ . '/kassekladde_includes/financeLookup.php');
 					financeLookup($findarray, 'firmanavn', $fokus, $opslag_id, $id, $kladde_id, $bilag, $dato, $beskrivelse, $d_type, $debet, $k_type, $kredit, $faktura, $belob, $momsfri, $afd, $projekt, $ansat, $valuta, $forfaldsdato, $betal_id, $lobenr);
 				}
-			} elseif (($k_type == "F") && (strlen($kredit) > 1) && (!is_numeric($kredit))) {
-				$i = 0;
-				$k = $kredit;
-				$lk = strtolower($kredit);
-				$uk = strtoupper($kredit);
-				$qtxt = "select beskrivelse,kontonr from kontoplan where (kontotype = 'D' or kontotype = 'S') and ";
-				$qtxt .= "regnskabsaar='$regnaar' and lukket != 'on' order by beskrivelse";
-				$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
-				while ($r = db_fetch_array($q)) {
-					$t = $r['beskrivelse'];
-					$lt = strtolower($t);
-					$ut = strtoupper($t);
-					if (strstr($t, $k) || strstr($lt, $lk) || strstr($ut, $uk)) {
-						$findarray[$i] = $r['kontonr'];
-						$i++;
-					}
-				}
-				if ($i == 1) {
+			}
+			if ($k_type == "F" && strlen($kredit) > 1 && !is_numeric($kredit)) {
+				$findarray = kkFinanceNameMatches($kredit, $regnaar);
+				if (count($findarray) == 1) {
 					$kredit = $findarray[0]; //20240523
-				} elseif ($i > 1 && kkQueueFinanceLookup($kladde_id, $lobenr, 'kred', $findarray)) {
-					// SST-1212 as for Debet above
+				} elseif (count($findarray) > 1 && kkQueueFinanceLookup($kladde_id, $lobenr, 'kred', $findarray, ifset($GLOBALS, array('kk_typed_accounts', $lobenr, 'kred'), $kredit))) {
 					$kredit = kkSavedAccount($kladde_id, $id, 'kredit');
 					if (!$kredit) $kredit = 0;
-				} elseif ($i > 1) {
+				} elseif (count($findarray) > 1) {
 					include(__DIR__ . '/kassekladde_includes/financeLookup.php');
 					financeLookup($findarray, 'firmanavn', $fokus, $opslag_id, $id, $kladde_id, $bilag, $dato, $beskrivelse, $d_type, $debet, $k_type, $kredit, $faktura, $belob, $momsfri, $afd, $projekt, $ansat, $valuta, $forfaldsdato, $betal_id, $lobenr);
 				}
@@ -4983,7 +5004,10 @@ if (($bogfort && $bogfort != '-') || $udskriv) {
 				$valdate = usdate($dato);
 				$qtxt = "select kurs from valuta where gruppe='$valutakode' and valdate <= '$valdate' order by valdate desc limit 1";
 				if ($id && !$fejl && $row = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-					db_modify("update kassekladde set valutakurs = '$row[kurs]' where id = '$id'", __FILE__ . " linje " . __LINE__);
+					// SST-1212 held back while this save may still open Finansopslag (kkHoldJournalWrite())
+					if (!kkHoldJournalWrite($kladde_id, 'valutakurs', $id, $row['kurs'])) {
+						kkJournalLineRate($id, $row['kurs']);
+					}
 				}
 			}
 			if ($lobenr) {
@@ -4991,41 +5015,20 @@ if (($bogfort && $bogfort != '-') || $udskriv) {
 					$bilagscount = str_replace('r', '', $bilag); #20160909 fjern * fra bilagsnummeret
 					$bilagsrenum = true; #20160909 ja, der skal renummereres bilag
 				}
+				// The line's values reach kontroller() escaped (the save's form and the lookup's way back escape them once)
 				if ($bilagsrenum == true) { #20160909 denne bliver loopet igennem for hvert eneste efterfølgende bilag - vi overskriver bilagsunmmeret
-					$qtxt = "update tmpkassekl set bilag = '$bilagscount', transdate = '$dato', beskrivelse = '$beskrivelse', d_type = '$d_type', debet = '$debet', k_type = '$k_type', kredit = '$kredit', debetvat = '$debetvat', kreditvat = '$kreditvat', faktura = '$faktura', amount = '$belob', momsfri = '$momsfri', afd= '$afd', projekt= '$projekt', valuta= '$valuta',forfaldsdate='$forfaldsdato',betal_id='$betal_id' where lobenr = '$lobenr' and kladde_id='$kladde_id'";
+					$qtxt = "update tmpkassekl set bilag = '$bilagscount', transdate = '$dato', beskrivelse = '$beskrivelse', d_type = '$d_type', debet = '$debet', k_type = '$k_type', kredit = '$kredit', debetvat = '$debetvat', kreditvat = '$kreditvat', faktura = '$faktura', amount = '$belob', momsfri = '$momsfri', afd= '$afd', projekt= '$projekt', valuta= '$valuta',forfaldsdate='$forfaldsdato',betal_id='$betal_id' where lobenr = '" . (int)$lobenr . "' and kladde_id = '" . (int)$kladde_id . "'";
 					$bilagscount++; #20160909 og her øger vi bilagsnummeret med 1 inden loop
 				} else {
-					$qtxt = "update tmpkassekl set bilag = '$bilag', transdate = '$dato', beskrivelse = '$beskrivelse', d_type = '$d_type', debet = '$debet', k_type = '$k_type', kredit = '$kredit', debetvat = '$debetvat', kreditvat = '$kreditvat', faktura = '$faktura', amount = '$belob', momsfri = '$momsfri', afd= '$afd', projekt= '$projekt', valuta= '$valuta',forfaldsdate='$forfaldsdato',betal_id='$betal_id' where lobenr = '$lobenr' and kladde_id='$kladde_id'";
+					$qtxt = "update tmpkassekl set bilag = '$bilag', transdate = '$dato', beskrivelse = '$beskrivelse', d_type = '$d_type', debet = '$debet', k_type = '$k_type', kredit = '$kredit', debetvat = '$debetvat', kreditvat = '$kreditvat', faktura = '$faktura', amount = '$belob', momsfri = '$momsfri', afd= '$afd', projekt= '$projekt', valuta= '$valuta',forfaldsdate='$forfaldsdato',betal_id='$betal_id' where lobenr = '" . (int)$lobenr . "' and kladde_id = '" . (int)$kladde_id . "'";
 				}
 
 				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 			}
 		} elseif ($id && $bilag === "-") {
-			$qtxt = "select id from documents where source = 'kassekladde' and source_id = '$id'";
-			if(db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-				alert('Fjern vedhæftet bilag før du sletter linjen');
-			} else {
-				$id = (int)$id;
-				$r = db_fetch_array(db_select("select ordre_id from kassekladde where id = $id", __FILE__ . " linje " . __LINE__));
-				$qtxt = "delete from kassekladde where id = $id";
-				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-				// 20261117 Hent ordrer (finans/hentordrer.php) sets an invoice to status 4 when it moves it here. When its last
-				// journal line is deleted and nothing of it is in the ledger, it goes back to status 3, so it can be fetched again.
-				$hentetOrdre = $r ? (int)$r['ordre_id'] : 0;
-				if ($hentetOrdre) {
-					$tilbage = "where id = $hentetOrdre and status = 4 ";
-					$tilbage.= "and not exists (select 1 from kassekladde where ordre_id = $hentetOrdre) ";
-					$tilbage.= "and not exists (select 1 from transaktioner where ordre_id = $hentetOrdre)";
-					$ro = db_fetch_array(db_select("select fakturanr from ordrer $tilbage", __FILE__ . " linje " . __LINE__));
-					// 20261207 The move deleted the invoice's stock lines (posnr < 0) from the order, so a second move would post it
-					// without its stock value and cost of sales: such an invoice stays moved, as before 20261117.
-					if ($ro && hent_order_may_have_lost_stock_lines($hentetOrdre)) {
-						$fakturanr = preg_replace('/[^0-9A-Za-z_-]/', '', (string)$ro['fakturanr']);   // goes into an inline script
-						alert("Faktura $fakturanr har lagerposteringer, som Hent ordrer ikke kan danne igen, så den kan ikke hentes igen. Fakturaen er ikke bogført: indtast dens posteringer, også lagerposteringerne, i kassekladden.");
-					} elseif ($ro) {
-						db_modify("update ordrer set status = 3 $tilbage", __FILE__ . " linje " . __LINE__);
-					}
-				}
+			// SST-1212 held back while this save may still open Finansopslag, so a refused or abandoned save deletes nothing
+			if (!kkHoldJournalWrite($kladde_id, 'delete', $id)) {
+				kkDeleteJournalLine($id);
 			}
 		}
 		$prebilag = $bilag;
