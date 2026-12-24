@@ -23,6 +23,7 @@
 // 20261028 CDX/MJ SST-876 Drain deferred webshop updates only after the caller commits successfully.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261224 CL/MMR SST-1239 A delivery levering() turns down (e.g. an item with serial numbers) is rolled back before the error answer, now that levering() returns instead of ending the request.
+//                 An order id that is not a positive whole number is refused before any query (the unused $table split of it is gone), and the includes are anchored to __DIR__ (Codex).
 ini_set("soap.wsdl_cache_enabled", "0");
 
 function invoice($string) {
@@ -33,12 +34,12 @@ function invoice($string) {
 	list($s_id,$tmp)=explode(chr(9),$string);
 	if (!$s_id) return('1'.chr(9)."Missing session ID");
 #	include("../includes/select.php");
-	include ("../includes/connect.php");
+	include (__DIR__ . "/../includes/connect.php");
 	$permission_key = 'any';
-	include ("../includes/online.php");
-	include ("../includes/std_func.php");
-	include ("../includes/ordrefunc.php");
-	include ("../includes/formfunk.php");
+	include (__DIR__ . "/../includes/online.php");
+	include (__DIR__ . "/../includes/std_func.php");
+	include (__DIR__ . "/../includes/ordrefunc.php");
+	include (__DIR__ . "/../includes/formfunk.php");
 
 	$linje=NULL;
 	$ordre_id=str_replace($s_id,"",$string);
@@ -47,8 +48,11 @@ function invoice($string) {
 	$ordre_id=str_replace(chr(13),"",$ordre_id);
 #	$ordre_id=str_replace(" ","",$ordre_id);
 	$ordre_id=strtolower($ordre_id);
-	list($table,$tmp)=explode("set",$ordre_id,2);
-	$table=trim($table);
+	if (!preg_match('/^[1-9][0-9]*$/', trim($ordre_id))) { # SST-1239 the order id goes into every query below
+		fclose($fp);
+		return('1'.chr(9)."Invalid order ID");
+	}
+	$ordre_id=(int)trim($ordre_id);
 	$r=db_fetch_array(db_select("select momssats from ordrer where id = '$ordre_id'",__FILE__ . " linje " . __LINE__));
 	$momssats=$r['momssats']*1;
 	$x=0;

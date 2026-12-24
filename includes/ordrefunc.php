@@ -217,7 +217,8 @@
 //                The surcharge is given to opret_ordrelinje() at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
 // 20261224 CL/MMR SST-1239 levering(): with $webservice set, the stops for serial numbers (delivery and return), an item variant, too much to deliver and an item without varegruppe return their text to the caller instead of printing an alert and a redirect and ending the request, as the missing delivery date already did.
-//                 The order page is unchanged. Braces added to the brace-less bodies in the two delivery loops.
+//                 The order page is unchanged. Braces added to the brace-less bodies in levering().
+//                 The order id is cast, and the order's ref and a returned serial number are escaped before they go into SQL (Codex).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -305,6 +306,7 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 	$fejl=0;
 
 	$lager = array();
+	$id = (int) $id; # SST-1239 every caller passes an order id; it goes into the queries below
 	#$fp=fopen("../temp/ordrelev.log","a");
 	$r = db_fetch_array(db_select("select afd,art,ref from ordrer where id = $id", __FILE__ . " linje " . __LINE__));
 	$afd = $r['afd'];
@@ -331,10 +333,11 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 
 	if ($afd == '') {
 		if ($ref) {
-			$r = db_fetch_array(db_select("select ansatte.afd from ansatte where navn='$ref'", __FILE__ . " linje " . __LINE__));
+			$qref = db_escape_string($ref, false); # read from the order: already in the connection encoding
+			$r = db_fetch_array(db_select("select ansatte.afd from ansatte where navn='$qref'", __FILE__ . " linje " . __LINE__));
 			$afd = $r['afd'] * 1;
 			if ($afd == '') {
-				$r = db_fetch_array(db_select("select ansat_id from brugere where brugernavn='$ref'", __FILE__ . " linje " . __LINE__));
+				$r = db_fetch_array(db_select("select ansat_id from brugere where brugernavn='$qref'", __FILE__ . " linje " . __LINE__));
 				$ansat_id = $r['ansat_id'] * 1;
 				$r = db_fetch_array(db_select("select afd from ansatte where id='$ansat_id'", __FILE__ . " linje " . __LINE__));
 				$afd = $r['afd'] * 1;
@@ -344,11 +347,11 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 		}
 	}
 	if ($afd) { #20161022
-		$qtxt = "select box1 from grupper where kodenr='$afd' and art = 'AFD'";
+		$qafd = db_escape_string($afd, false); # SST-1239 read from the order or the POS settings
+		$qtxt = "select box1 from grupper where kodenr='$qafd' and art = 'AFD'";
 		($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) ? $afd_lager = (int) $r['box1'] : $afd_lager = 0;
-		;
 		if (!$afd_lager) {
-			$qtxt = "select kodenr from grupper where box1='$afd' and art = 'LG'";
+			$qtxt = "select kodenr from grupper where box1='$qafd' and art = 'LG'";
 			($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) ? $afd_lager = (int) $r['kodenr'] : $afd_lager = 0;
 		}
 	}
@@ -361,8 +364,9 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 			$lev_nr = $r['lev_nr'] + 1;
 		}
 	}
-	if (!$lev_nr)
+	if (!$lev_nr) {
 		$lev_nr = 1;
+	}
 
 	$x = 0;
 
@@ -410,10 +414,11 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 	}
 	$r = db_fetch_array(db_select("select * from ordrer where id = '$id'", __FILE__ . " linje " . __LINE__));
 	if (!$r['levdate']) {
-		if ($webservice)
+		if ($webservice) {
 			return ('Manglende leveringsdato');
-		else
+		} else {
 			print "<BODY onLoad=\"javascript:alert('Leveringsdato SKAL udfyldes')\">";
+		}
 		exit;
 	} else {
 		$effektiv_art = order_becomes_credit_note($id, $art) ? 'DK' : $art;
@@ -459,11 +464,13 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 					$posnr[$x] = $row['posnr'];
 					$bogf_konto[$x] = $row['bogf_konto'];
 					$variant_id[$x] = (int) $row['variant_id'];
-					if ($hurtigfakt == 'on')
+					if ($hurtigfakt == 'on') {
 						$leveres[$x] = $antal[$x];
+					}
 					$lager[$x] = $row['lager'] * 1;
-					if (!$lager[$x])
+					if (!$lager[$x]) {
 						$lager[$x] = 1;
+					}
 				}
 			}
 			$linjeantal = $x;
@@ -516,13 +523,14 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 					if ($leveres[$x] < 0) {
 						$sn_antal[$x] = 0;
 						if ($art == 'DK') {
-							$qtxt = "select * from serienr where salgslinje_id = $kred_linje_id[$x]*-1";# 20121001 Rettet KO til DK 
+							$qtxt = "select * from serienr where salgslinje_id = " . ((int) $kred_linje_id[$x] * -1);# 20121001 Rettet KO til DK
 						} else {
-							$qtxt = "select * from serienr where salgslinje_id <0 and vare_id=$vare_id[$x]";
+							$qtxt = "select * from serienr where salgslinje_id <0 and vare_id=" . (int) $vare_id[$x];
 						}
 						$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 						while ($row = db_fetch_array($q)) {
-							db_modify("insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('$vare_id[$x]','$kred_linje_id[$x]','0','0','0','$row[serienr]')", __FILE__ . " linje " . __LINE__);
+							$qserienr = db_escape_string($row['serienr'], false); # SST-1239 read from serienr: already in the connection encoding
+							db_modify("insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('" . (int) $vare_id[$x] . "','" . (int) $kred_linje_id[$x] . "','0','0','0','$qserienr')", __FILE__ . " linje " . __LINE__);
 							$sn_antal[$x]++;
 						}
 						if ($leveres[$x] + $sn_antal[$x] != 0) {

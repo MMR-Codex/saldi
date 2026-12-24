@@ -11,6 +11,7 @@
 //
 // History:
 // 20261224 CL/MMR SST-1239 Created.
+// 20261224 CL/MMR SST-1239 The order's ref and a returned serial number with an apostrophe reach SQL escaped (Codex).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -69,6 +70,7 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
         self::assertFalse($res['exited'], "levering() ended the request:\n" . $res['printed']);
         self::assertSame(str_replace('%varenr%', $varenr, $text), $res['returned']);
         self::assertSame('', $res['printed'], 'levering() printed a page to an API caller');
+        self::assertFalse($res['writeFailed'], 'a write in levering() failed');
         $this->assertNothingDelivered($orderId, $items);
     }
 
@@ -96,8 +98,35 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
 
             $res = $this->deliver($order['id'], $mode, 'quick');
 
-            self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false], $res, $mode);
+            self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res, $mode);
         }
+    }
+
+    /** The order's ref (the employee who made it) went into the department lookup as stored; an apostrophe broke it. */
+    public function testAReferenceWithAnApostropheIsLookedUp(): void
+    {
+        $item = self::$fx->item(['salgspris' => 100]);
+        $order = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => 1]]);
+        self::rows("UPDATE ordrer SET afd = NULL, ref = $1 WHERE id = $2", [Fixtures::TAG . " O'Brien", $order['id']]);
+
+        $res = $this->deliver($order['id'], 'webservice', 'quick');
+
+        self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
+    }
+
+    /** A return takes the item's returned serial number back; its text went into the insert as stored. */
+    public function testAReturnedSerialNumberWithAnApostropheIsTakenBack(): void
+    {
+        [$orderId, , $items] = $this->orderFor('serial-return');
+        self::rows(
+            "INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, -1, 0, 0, $2)",
+            [$items[0], "SN'1239"]
+        );
+
+        $res = $this->deliver($orderId, 'webservice', 'quick');
+
+        self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
+        self::rows('DELETE FROM serienr WHERE vare_id = $1', [$items[0]]);
     }
 
     /**
@@ -147,7 +176,7 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
         }
     }
 
-    /** @return array{returned: ?string, printed: string, exited: bool} */
+    /** @return array{returned: ?string, printed: string, exited: bool, writeFailed: bool} */
     private function deliver(int $orderId, string $mode, string $how): array
     {
         return $this->runChildJson('run_levering_stop.php', [$orderId, CharacterizationEnv::testDb(), $mode, $how]);
