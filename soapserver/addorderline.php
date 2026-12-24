@@ -26,8 +26,24 @@
 // 20261224 CL/MMR SST-1240 The description is escaped before opret_ordrelinje() puts it into the order line, as debitor/ordre.php does.
 //                 The order id, quantity, price and position are read as numbers, and an empty quantity is 1.
 //                 The item number is passed as sent, since opret_ordrelinje() escapes it itself.
+// 20261224 CL/MMR SST-1240 Codex: an order id or position that is not a whole number, and a quantity or price that is not a number, is answered with an error instead of being cut to its leading digits or to 0.
+//                 A quantity or price may have a decimal comma (12,50), and the includes use __DIR__.
 
 ini_set("soap.wsdl_cache_enabled", "1");
+
+/**
+ * A quantity or price sent by the SOAP client, as a number.
+ *
+ * @param string $value Trimmed, nonempty value: a decimal number with a point or a comma (12.50 or 12,50), optionally signed.
+ * @return float|null The number, or null when the whole value is not a finite decimal number.
+ */
+function addorderline_number($value) {
+	if (!preg_match('/^[+-]?([0-9]+([.,][0-9]*)?|[.,][0-9]+)$/',$value)) {
+		return null;
+	}
+	$number=(float)str_replace(',','.',$value);
+	return is_finite($number) ? $number : null;
+}
 
 function addorderline($string) {
 	global $webservice;
@@ -37,31 +53,53 @@ function addorderline($string) {
 	if (!$s_id) {
 		return('1'.chr(9)."Missing session ID");
 	}
-	include ("../includes/connect.php");
+	include (__DIR__ . '/../includes/connect.php');
 	$permission_key = 'any';
-	include ("../includes/online.php");
-	include ("../includes/ordrefunc.php");
+	include (__DIR__ . '/../includes/online.php');
+	include (__DIR__ . '/../includes/ordrefunc.php');
 
 	$addorderline=trim(str_replace($s_id,"",$string));
 	$addorderline=str_replace(chr(10),"",$addorderline);
 	$addorderline=str_replace(chr(13),"",$addorderline);
 	list($ordre_id,$varenr,$beskrivelse,$antal,$salgspris,$momssats,$posnr)=array_pad(explode(chr(9),$addorderline),7,'');
-	// SST-1240 opret_ordrelinje() writes the description into the order line as it gets it, so it is escaped here.
-	// The item number is passed as sent: opret_ordrelinje() escapes it itself (escaping it here too would double it).
-	$beskrivelse=db_escape_string($beskrivelse);
-	$ordre_id=(int)$ordre_id;
-	$posnr=(int)$posnr;
-	// An empty quantity is 1, as opret_ordrelinje() means it (it stopped on the empty value); an empty price is the item's own price
+	// SST-1240 The numbers are checked whole before anything is written: a value that is not a number is answered
+	// with an error instead of being cut to its leading digits or to 0.
+	$ordre_id=trim($ordre_id);
+	if ($ordre_id==='') {
+		$ordre_id=0; // opret_ordrelinje() answers "missing ordre ID"
+	} elseif (preg_match('/^[0-9]{1,10}$/',$ordre_id) && (int)$ordre_id>0 && (int)$ordre_id<=2147483647) {
+		$ordre_id=(int)$ordre_id;
+	} else {
+		return('1'.chr(9)."Ugyldigt ordre-id: $ordre_id");
+	}
+	$posnr=trim($posnr);
+	if ($posnr==='') {
+		$posnr=0; // the next free position
+	} elseif (preg_match('/^[0-9]{1,9}$/',$posnr)) {
+		$posnr=(int)$posnr;
+	} else {
+		return('1'.chr(9)."Ugyldig position: $posnr");
+	}
+	// An empty quantity is 1, as opret_ordrelinje() means it (it stopped on the empty value)
 	$antal=trim($antal);
 	if ($antal==='') {
 		$antal=1;
+	} elseif (($tal=addorderline_number($antal))!==null) {
+		$antal=$tal;
 	} else {
-		$antal=(float)$antal;
+		return('1'.chr(9)."Ugyldigt antal: $antal");
 	}
+	// An empty price is the item's own price
 	$salgspris=trim($salgspris);
 	if ($salgspris!=='') {
-		$salgspris=(float)$salgspris;
+		if (($tal=addorderline_number($salgspris))===null) {
+			return('1'.chr(9)."Ugyldig pris: $salgspris");
+		}
+		$salgspris=$tal;
 	}
+	// SST-1240 opret_ordrelinje() writes the description into the order line as it gets it, so it is escaped here.
+	// The item number is passed as sent: opret_ordrelinje() escapes it itself (escaping it here too would double it).
+	$beskrivelse=db_escape_string($beskrivelse);
 	$svar=opret_ordrelinje($ordre_id,"",$varenr,$antal,$beskrivelse,$salgspris,"0","100","DO","0",$posnr,0,"on","","","");
 	if (is_numeric($svar)) {
 		return('0'.chr(9).$svar);

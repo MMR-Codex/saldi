@@ -16,11 +16,18 @@
 // opret_ordrelinje()); a refused insert and a quantity over the limit answer "1\t<text>" and
 // leave no line; a normal line answers "0\t<line sum>" as before.
 //
+// Codex (round 5): an order id or position that is not a whole number, and a quantity or price that is
+// not a number, is answered "1\t<text>" and writes nothing (it was cut to its leading digits or to 0);
+// a quantity or price with a decimal point or comma keeps its fraction, and 0 and negative quantities work.
+//
 // Runs against the class's own test database through support/run_soap_addorderline.php and
 // skips cleanly when the database stack is not reachable.
 //
 // History:
 // 20261224 CL/MMR SST-1240 Created.
+// 20261224 CL/MMR SST-1240 Codex: malformed numbers are refused; fractions, zero and negative values are kept.
+
+use PHPUnit\Framework\Attributes\DataProvider;
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -138,5 +145,73 @@ final class SoapAddOrderLineTest extends CharacterizationTestCase
         $this->assertStringStartsWith('1' . chr(9) . 'Antal (', $result['returned'], self::why($result));
         $this->assertStringNotContainsString('<BODY', (string)$result['output'], 'no browser alert in the SOAP answer');
         $this->assertSame([], self::lines($order['id']), 'no line');
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: string, 2: string, 3: string, 4: string}>
+     *   order id suffix, quantity, price, position, expected start of the error text
+     */
+    public static function malformedFields(): array
+    {
+        return [
+            'order id with a letter' => ['A', '1', '40', '2', 'Ugyldigt ordre-id'],
+            'position with a letter' => ['', '1', '40', '2A', 'Ugyldig position'],
+            'position with a fraction' => ['', '1', '40', '2.5', 'Ugyldig position'],
+            'quantity is text' => ['', 'oops', '40', '1', 'Ugyldigt antal'],
+            'quantity with a letter' => ['', '2x', '40', '1', 'Ugyldigt antal'],
+            'price is text' => ['', '2', 'oops', '1', 'Ugyldig pris'],
+            'price too large to be a number' => ['', '2', '1e999', '1', 'Ugyldig pris'],
+        ];
+    }
+
+    /** A malformed order id, position, quantity or price is refused before anything is written. */
+    #[DataProvider('malformedFields')]
+    public function test_a_malformed_number_is_refused_and_nothing_is_written(string $orderSuffix, string $antal, string $salgspris, string $posnr, string $error): void
+    {
+        $item = self::$fx->item(['salgspris' => 45.00, 'stocked' => false]);
+        $order = self::$fx->order(self::$fx->debtor(), []);
+        $before = (int)self::one('SELECT count(*) AS n FROM ordrelinjer')['n'];
+
+        $result = $this->runChildJson('run_soap_addorderline.php', [
+            CharacterizationEnv::sessionId(),
+            json_encode([$order['id'] . $orderSuffix, $item['varenr'], 'Forkert tal', $antal, $salgspris, '25', $posnr]),
+        ]);
+
+        $this->assertIsString($result['returned'], self::why($result));
+        $this->assertStringStartsWith('1' . chr(9) . $error, $result['returned'], self::why($result));
+        $this->assertSame([], self::lines($order['id']), 'no line on the order');
+        $this->assertSame($before, (int)self::one('SELECT count(*) AS n FROM ordrelinjer')['n'], 'no line on any order');
+    }
+
+    /**
+     * @return array<string, array{0: string, 1: string, 2: string, 3: float, 4: float}>
+     *   quantity, price, expected answer, expected line quantity, expected line price
+     */
+    public static function numbers(): array
+    {
+        return [
+            'decimal comma' => ['1,5', '12,50', '18.75', 1.5, 12.5],
+            'decimal point' => ['1.5', '12.50', '18.75', 1.5, 12.5],
+            'zero price' => ['2', '0', '0', 2.0, 0.0],
+            'negative quantity' => ['-1', '40', '-40', -1.0, 40.0],
+        ];
+    }
+
+    /** A decimal point or comma keeps the fraction; zero and negative values work. */
+    #[DataProvider('numbers')]
+    public function test_a_quantity_and_price_keep_their_value(string $antal, string $salgspris, string $answer, float $lineAntal, float $linePris): void
+    {
+        $item = self::$fx->item(['salgspris' => 45.00, 'stocked' => false]);
+        $order = self::$fx->order(self::$fx->debtor(), []);
+
+        $result = $this->addOrderLine($order['id'], $item['varenr'], 'Tal', $antal, $salgspris);
+
+        $this->assertIsString($result['returned'], self::why($result));
+        $this->assertStringStartsWith('0' . chr(9), $result['returned'], self::why($result));
+        $this->assertEqualsWithDelta((float)$answer, (float)substr($result['returned'], 2), 0.0001, 'the line sum');
+        $lines = self::lines($order['id']);
+        $this->assertCount(1, $lines, self::why($result));
+        $this->assertEqualsWithDelta($lineAntal, (float)$lines[0]['antal'], 0.0001);
+        $this->assertEqualsWithDelta($linePris, (float)$lines[0]['pris'], 0.0001);
     }
 }
