@@ -68,6 +68,7 @@
 //                 When no creditor was created (no name, or the number is taken), the card is drawn again with what was typed.
 // 20261224 CL/MMR SST-1236 A double quote in Postnr., E-mail, Hjemmeside, CVR-nr., Telefon, Mobil or a bank field cut the field off when the card was shown, and the next Gem saved what was left.
 //                 These fields are now encoded for the page like Navn and Adresse, and so are Navn, CVR-nr. and the bank fields of a new card opened from Create in the bill scan.
+//                 The CVR lookup on that card still gets the card's own CVR-nr., now as a JavaScript string (Codex r1).
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -745,9 +746,10 @@ print "</tbody></table>"; #tabel 1.3 slut
 print "</td></tr>";
 print "</tbody></table>\n"; #tabel 1 slut
 print "<script language=\"javascript\" type=\"text/javascript\" src=\"../javascript/cvrapiopslag.js\"></script>\n";
-if (isset($_GET['cvrnr']) && is_string($_GET['cvrnr']) && $cvrnr) {
-	// SST-1236: the lookup gets the CVR-nr. from the address as a JavaScript string ($cvrnr is encoded for the field above)
-	echo "<script type=\"text/javascript\">    cvrapi(" . jsString(array($_GET['cvrnr'])) . ", 'dk', 'vat');      </script>";
+if (isset($_GET['cvrnr']) && $cvrnr) {
+	// SST-1236: the lookup gets the card's own CVR-nr. (the saved one, the one from the address on a new card, or the typed one),
+	// as a JavaScript string; $cvrnr is encoded for the field above, and htmlspecialchars_decode() gives back exactly that value
+	echo "<script type=\"text/javascript\">    cvrapi(" . jsString(array(htmlspecialchars_decode((string)$cvrnr, ENT_QUOTES))) . ", 'dk', 'vat');      </script>";
 }
 
 

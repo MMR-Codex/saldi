@@ -12,7 +12,9 @@
 // Now the card shows each field whole, a Gem without changes keeps it, and a
 // new card opened from Create in the bill scan
 // (?cvrnr=...&firmanavn=...&bank_reg=...&bank_konto=...) shows those values as
-// given; the CVR lookup on that card gets the CVR-nr. as a JavaScript string.
+// given. The CVR lookup that ?cvrnr= starts gets the card's own CVR-nr. (on an
+// existing card the saved one, also when the address has another or none) as
+// a JavaScript string.
 //
 // The card is drawn and saved through the page itself (support/run_account_card_page.php),
 // with the fields a browser posts for the drawn form and the values a browser shows.
@@ -21,9 +23,12 @@
 //
 // History:
 // 20261224 CL/MMR SST-1236 Created.
+// 20261224 CL/MMR SST-1236 Codex r1: on an existing card the CVR lookup gets the card's own number, not the one in the address.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/AccountCardForm.php';
+
+use PHPUnit\Framework\Attributes\DataProvider;
 
 final class CreditorCardDoubleQuoteTest extends CharacterizationTestCase
 {
@@ -95,7 +100,7 @@ final class CreditorCardDoubleQuoteTest extends CharacterizationTestCase
         $res = $this->request(http_build_query($given + ['returside' => 'ordreliste.php']));
         $this->assertSame($given, AccountCardForm::shownValues($res['html'], array_keys($given)), 'the new card shows the values from the link');
         // The CVR lookup gets the number as one JavaScript string: the quotes in it can't end the string early
-        $this->assertStringContainsString('cvrapi(' . json_encode($given['cvrnr'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ", 'dk', 'vat');", $res['html']);
+        $this->assertStringContainsString(self::lookupCall($given['cvrnr']), $res['html']);
 
         $form = AccountCardForm::fields($res['html'], self::FORM);
         $this->request($form['query'], $form['fields']);
@@ -104,6 +109,31 @@ final class CreditorCardDoubleQuoteTest extends CharacterizationTestCase
         $this->accounts[] = (int)$row['id'];
         unset($row['id']);
         $this->assertSame($given, $row, 'Gem saved the values from the link');
+    }
+
+    /** @return iterable<string, array{0:string}> the CVR-nr. in the address of an existing card */
+    public static function otherCvrInTheAddress(): iterable
+    {
+        yield 'another number' => ['87654321'];
+        yield 'empty' => [''];
+    }
+
+    #[DataProvider('otherCvrInTheAddress')]
+    public function test_the_cvr_lookup_on_an_existing_card_uses_the_cards_own_number(string $inAddress): void
+    {
+        $id = $this->creditor();
+        $this->store($id, ['cvrnr' => '"DK"12345678']);
+
+        $html = $this->request(http_build_query(['id' => $id, 'cvrnr' => $inAddress]))['html'];
+        $this->assertSame(['cvrnr' => '"DK"12345678'], AccountCardForm::shownValues($html, ['cvrnr']), 'the field shows the saved CVR-nr.');
+        $this->assertStringContainsString(self::lookupCall('"DK"12345678'), $html, 'the lookup gets the CVR-nr. the field shows');
+        $this->assertSame(1, substr_count($html, 'cvrapi('), 'one lookup');
+    }
+
+    /** The script line a card with ?cvrnr= prints for the CVR lookup of $cvr. */
+    private static function lookupCall(string $cvr): string
+    {
+        return 'cvrapi(' . json_encode($cvr, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ", 'dk', 'vat');";
     }
 
     /** @param array<string, string> $values */
