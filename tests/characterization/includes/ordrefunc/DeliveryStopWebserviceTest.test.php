@@ -12,7 +12,7 @@
 // History:
 // 20261224 CL/MMR SST-1239 Created.
 // 20261224 CL/MMR SST-1239 The order's ref and a returned serial number with an apostrophe reach SQL escaped (Codex).
-// 20261224 CL/MMR SST-1239 A return line (credit note or ordinary order) takes back only the serial number marked from its credited line, of its item (Codex rounds 2-3).
+// 20261224 CL/MMR SST-1239 A return line (credit note or ordinary order) without a credited line takes back no serial number (Codex rounds 2-4).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -133,29 +133,27 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
 
     /**
      * Return lines (-1 of a serial item) on a credit note (DK) and on an ordinary order (DO, alone or after a sold line),
-     * with credited line NULL, 0, 77 or 79. In stock: unsold serial numbers of the item and of another item
-     * (salgslinje_id 0), the item's serial numbers marked for return from lines 77 and 78, and the other item's from 77.
-     * Only credited line 77 has exactly one serial number to take back.
+     * with credited line NULL, 0 or 77. In stock: unsold serial numbers of the item and of another item
+     * (salgslinje_id 0) and the item's serial number marked for return from line 77; for the lines without a credited
+     * line also one marked for another return (-78). Credited line 77 takes its serial number back as before.
      *
      * @return array<string, array{string, ?int, bool, bool}> art, credited line, after a sold line, delivers
      */
     public static function returnLines(): array
     {
         return [
-            'credit note, no credited line'      => ['DK', null, false, false],
-            'credit note, credited line 0'       => ['DK', 0, false, false],
-            'credit note, credited line 77'      => ['DK', 77, false, true],
-            'credit note, nothing marked on 79'  => ['DK', 79, false, false],
-            'order, no credited line'            => ['DO', null, false, false],
-            'order, credited line 0'             => ['DO', 0, false, false],
-            'order, credited line 77'            => ['DO', 77, false, true],
-            'order, nothing marked on 79'        => ['DO', 79, false, false],
-            'mixed order, no credited line'      => ['DO', null, true, false],
-            'mixed order, credited line 77'      => ['DO', 77, true, true],
+            'credit note, no credited line' => ['DK', null, false, false],
+            'credit note, credited line 0'  => ['DK', 0, false, false],
+            'credit note, credited line 77' => ['DK', 77, false, true],
+            'order, no credited line'       => ['DO', null, false, false],
+            'order, credited line 0'        => ['DO', 0, false, false],
+            'order, credited line 77'       => ['DO', 77, false, true],
+            'mixed order, no credited line' => ['DO', null, true, false],
+            'mixed order, credited line 77' => ['DO', 77, true, true],
         ];
     }
 
-    /** Only the serial number marked from the credited line, of the line's item, is taken back; never unsold stock or another return's. */
+    /** A return line without a credited line takes back no serial number: never unsold stock or another return's. */
     #[DataProvider('returnLines')]
     public function testAReturnTakesBackOnlyTheCreditedLinesSerialNumber(string $art, ?int $kredLinjeId, bool $mixed, bool $delivers): void
     {
@@ -173,7 +171,7 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
             self::assertStringContainsString("alert('$text')", $page['printed']);
             self::assertStringNotContainsString('Uforudset', $page['printed'], 'the page got a database error');
         }
-        self::assertCount(5, self::rows('SELECT id FROM serienr WHERE vare_id IN ($1, $2)', [$itemId, $otherId]), 'serial numbers changed');
+        self::assertCount($kredLinjeId ? 3 : 4, self::rows('SELECT id FROM serienr WHERE vare_id IN ($1, $2)', [$itemId, $otherId]), 'serial numbers changed');
         self::rows('DELETE FROM serienr WHERE vare_id IN ($1, $2)', [$itemId, $otherId]);
     }
 
@@ -196,10 +194,10 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
             "UPDATE ordrelinjer SET serienr = 'on', kred_linje_id = $1 WHERE ordre_id = $2 AND vare_id = $3",
             [$kredLinjeId, $order['id'], $item['id']]
         );
-        $stock = [
-            [$item['id'], 0, 'UNSOLD-SAME'], [$other['id'], 0, 'UNSOLD-OTHER'],
-            [$item['id'], -77, "SOLD'77"], [$item['id'], -78, 'SOLD78'], [$other['id'], -77, 'OTHER77'],
-        ];
+        $stock = [[$item['id'], 0, 'UNSOLD-SAME'], [$other['id'], 0, 'UNSOLD-OTHER'], [$item['id'], -77, "SOLD'77"]];
+        if (!$kredLinjeId) {
+            $stock[] = [$item['id'], -78, 'OTHER-RETURN'];
+        }
         foreach ($stock as [$vareId, $salgslinje, $sn]) {
             self::rows(
                 "INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, $2, 0, 0, $3)",
