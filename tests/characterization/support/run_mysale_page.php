@@ -16,8 +16,11 @@
 //       2 = the session id, sent as the session cookie
 //       3 = optional page in mysale/, mysale.php (the default) or
 //           mybooking.php
-//       4 = optional form body, e.g. "email=...&pw=...&resetPW=Glemt+kode":
-//           the page is then POSTed to, as the password form does.
+//       4 = optional further cookies the browser sends, as a query string
+//           (e.g. "mySaleRemember=<db>|<token>")
+//       5 = optional POST body as a query string, e.g.
+//           "email=...&pw=...&resetPW=Glemt+kode": the request is then a POST,
+//           as the password form does
 //
 // The page runs in mysale/ of the checkout. With CHARTEST_MYSALE_CWD set to a
 // directory, it runs there instead: a test's private copy whose ../temp/ is its
@@ -48,15 +51,17 @@
 // 20261214 CL/MMR MB-210: An optional fourth argument POSTs a form body (MySaleForgotCodeTest: "Glemt kode").
 //                 A stand-in PHPMailer records the page's mail, and the output lists the mails and the PHP diagnostics of the run.
 //                 CHARTEST_MYSALE_CWD runs the page in a test's private copy of mysale/, with its own temp/.
+// 20261218 CL/SS An optional fourth argument adds cookies, and a fifth makes the request a POST with that body (MySaleRememberTest, SST-815).
+// 20261224 CL/MMR MB-210 Merge of master: the form body is master's fifth argument (the fourth is the cookies), so MySaleForgotCodeTest passes it fifth.
 
 if ($argc < 3 || $argv[2] === '' || !in_array($argv[3] ?? 'mysale.php', ['mysale.php', 'mybooking.php'], true)) {
-    fwrite(STDERR, "usage: php run_mysale_page.php <query string> <session id> [mysale.php|mybooking.php] [form body]\n");
+    fwrite(STDERR, "usage: php run_mysale_page.php <query string> <session id> [mysale.php|mybooking.php] [cookies] [form body]\n");
     exit(2);
 }
 $chartestQuery = $argv[1];
 $chartestSessionId = $argv[2];
 $chartestPage = $argv[3] ?? 'mysale.php';
-$chartestBody = $argv[4] ?? null;
+$chartestBody = (string) ($argv[5] ?? '');
 
 error_reporting(E_ALL);
 $chartestDiagnostics = [];
@@ -65,7 +70,7 @@ set_error_handler(static function (int $type, string $message, string $file = ''
     return true; // keep the legacy page's warnings off stdout; they are reported in the JSON
 });
 
-$_SERVER['REQUEST_METHOD'] = $chartestBody === null ? 'GET' : 'POST';
+$_SERVER['REQUEST_METHOD'] = 'GET';
 $_SERVER['REQUEST_URI'] = '/saldi/mysale/' . $chartestPage . '?' . $chartestQuery;
 $_SERVER['PHP_SELF'] = '/saldi/mysale/' . $chartestPage;
 $_SERVER['SCRIPT_NAME'] = '/saldi/mysale/' . $chartestPage;
@@ -76,13 +81,18 @@ $_SERVER['REMOTE_ADDR'] = '127.0.0.1';
 $_SERVER['HTTP_USER_AGENT'] = 'chartest';
 parse_str($chartestQuery, $_GET);
 $_POST = [];
-if ($chartestBody !== null) {
+if ($chartestBody !== '') {
+    $_SERVER['REQUEST_METHOD'] = 'POST';
     parse_str($chartestBody, $_POST);
 }
 require_once __DIR__ . '/LegacyPhpMailerStandIn.php';
 $_REQUEST = $_GET + $_POST;
 session_id($chartestSessionId); // the page's own session_start() opens this session
 $_COOKIE[session_name()] = $chartestSessionId;
+if (($argv[4] ?? '') !== '') {
+    parse_str($argv[4], $chartestCookies);
+    $_COOKIE += $chartestCookies;
+}
 
 $chartestCwd = (string) getenv('CHARTEST_MYSALE_CWD');
 // the page uses ../includes/... and ../temp/... relative paths; it never runs from anywhere but the directory asked for

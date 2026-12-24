@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- mysale/mysale.php -----ver 5.1.1 ----2026-12-16--------------
+// --- mysale/mysale.php -----ver 5.1.1 ----2026-12-24--------------
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -51,22 +51,45 @@
 //                 PHPMailer is loaded by __DIR__ and only when not loaded yet; the includes in the touched blocks use __DIR__.
 // 20261215 CL/MMR MB-210 review: Glemt kode looks up only a numeric customer number, the only kind the sign-in accepts (is_numeric() on the link's number), so no code is mailed for a link that cannot sign in.
 // 20261216 CL/MMR MB-210 review 2: Glemt kode's popups (mail sent, send failed, no match) print the typed e-mail and number through jsString(), so an apostrophe no longer breaks the popup's script.
+// 20261217 CL/SS SST-816 A customer's logout returns to the link they came in on, which asks for the password again; staff still go to customer-number entry.
+//                The «Log af» form carries the link's id.
+// 20261217 CL/SS SST-816 With loggedout=1 (after a logout) a customer without a password sees «Du er logget ud.» instead of being signed straight back in.
+// 20261218 CL/SS SST-815 A customer who signs in with their password is remembered on that browser for 30 days (mysale/mySaleRemember.php).
+//                Coming back after the session ended (idle, or a phone that closed the browser) no longer asks for the password; «Log af» forgets it.
+//                The page's output is buffered, so the cookie can be sent after the page has started printing.
+//                Claude review: «Log af» from a page whose session has ended forgets the remembered sign-in too, before it answers 403.
+// 20261221 CL/SS Review: a password sign-in forgets the browser's earlier remembered sign-in in the regnskab it was for, also another one.
+// 20261224 CL/MMR MB-210 Merge of master: the escaped Glemt kode lookup (MB-210) and master's SST-816 logout and SST-815 remembered sign-in are both kept.
+
+/**
+ * Injected by ../includes/connect.php, included below:
+ * @var string $sqhost
+ * @var string $squser
+ * @var string $sqpass
+ */
 @session_start();
 $s_id=session_id();
 header('Cache-Control: no-store, private');
+ob_start();
 require_once(__DIR__ . '/shopLookup.php');
+require_once(__DIR__ . '/mySaleRemember.php');
 
 if (($_POST['action'] ?? '') === 'logout_customer') {
 	$logoutToken = $_POST['logoutToken'] ?? null;
 	if (!mySaleCustomerLogout($_SESSION, $logoutToken)) {
+		// The session (and its token) may have ended while the page was open, the case the remembered sign-in is for:
+		// «Log af» still forgets it. A cross-site POST doesn't carry the SameSite=Lax cookie, so it can forget nothing.
+		include(__DIR__ . '/../includes/connect.php');
+		mySaleRememberLogout($_COOKIE[mySaleRememberCookieName()] ?? null, $sqhost, $squser, $sqpass);
 		http_response_code(403);
 		echo 'Sessionen er ændret. Genindlæs siden og prøv igen.';
 		exit;
 	}
 	include(__DIR__ . '/../includes/connect.php');
 	mySaleRemoveCustomerSession($s_id);
+	mySaleRememberLogout($_COOKIE[mySaleRememberCookieName()] ?? null, $sqhost, $squser, $sqpass);
 	setcookie('mylabel', '', time() - 3600, '/');
-	header('Location: mysale.php', true, 303);
+	header('Location: ' . mySaleLogoutTarget((bool)mySaleStaffLogin($s_id), $_POST['id'] ?? null), true, 303);
 	exit;
 }
 
@@ -106,7 +129,7 @@ if (!empty($_GET['id'])) {
 	if (empty($_SESSION['mySaleLogoutToken'])) {
 		$_SESSION['mySaleLogoutToken'] = bin2hex(random_bytes(32));
 	}
-	mySaleCustomerLogoutButton($_SESSION['mySaleLogoutToken']);
+	mySaleCustomerLogoutButton($_SESSION['mySaleLogoutToken'], $_GET['id']);
 }
 
 $menu = 'mySale';
@@ -293,11 +316,23 @@ if ($account && !$resetPW) {
 			if ($acPw) {
 				if ($pw && saldikrypt($accountId,$pw) == $acPw) {
 					mySaleSignIn($_SESSION, $s_id, $accountId, $db);
+					mySaleRememberForgetAt($_COOKIE[mySaleRememberCookieName()] ?? null, $sqhost, $squser, $sqpass);
+					$remember = mySaleRememberIssue($accountId, $db, $acPw, time());
+					if ($remember !== null) {
+						mySaleRememberSendCookie($remember, time() + mySaleRememberLifetime());
+					}
 					print "<meta http-equiv=\"refresh\" content=\"0;URL='mysale.php?id=$id'\">";
+				} elseif (!$pw && mySaleRememberValid($_COOKIE[mySaleRememberCookieName()] ?? null, $accountId, $db, $acPw, time())) {
+					$askPW = 0;
+					mySaleSignIn($_SESSION, $s_id, $accountId, $db);
 				} else {
 					$askPW = 1;
 					$_SESSION['mySaleDb'] = $_SESSION['mySaleAcId'] = $_SESSION['mySalePw'] = NULL;
 				}
+			} elseif (($_GET['loggedout'] ?? '') === '1') {
+				$askPW = 0;
+				mySaleLoggedOutNotice($id);
+				$editProfile = $showMySale = NULL;
 			} else {
 				$askPW = 0;
 				mySaleSignIn($_SESSION, $s_id, $accountId, $db);

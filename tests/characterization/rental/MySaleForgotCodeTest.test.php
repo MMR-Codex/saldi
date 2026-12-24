@@ -35,6 +35,7 @@
 // 20261214 CL/MMR Created (MB-210).
 // 20261215 CL/MMR MB-210 review: a customer number that is not numeric gets no code, and teardown removes the regnskab's Mit salg links in the master.
 // 20261216 CL/MMR MB-210 review 2: the page's popups are valid JavaScript strings with the text expected, also for an e-mail with an apostrophe.
+// 20261224 CL/MMR MB-210 Merge of master: the form body goes to run_mysale_page.php as the fifth argument, after master's cookie argument (SST-815).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/support/PublicBookingDatabase.php';
@@ -210,7 +211,7 @@ final class MySaleForgotCodeTest extends CharacterizationTestCase
         putenv('CHARTEST_MYSALE_CWD=' . self::$tree . '/mysale');
         try {
             $body = http_build_query($fields);
-            $res = $this->runChildJson('run_mysale_page.php', ['id=' . self::$people[$who]['link'], $sid, 'mysale.php', $body]);
+            $res = $this->runChildJson('run_mysale_page.php', ['id=' . self::$people[$who]['link'], $sid, 'mysale.php', '', $body]); // 4 = cookies (none), 5 = the form body
         } finally {
             putenv('CHARTEST_MYSALE_CWD');
         }
