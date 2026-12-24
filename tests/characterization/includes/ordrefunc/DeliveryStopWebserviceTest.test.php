@@ -12,7 +12,7 @@
 // History:
 // 20261224 CL/MMR SST-1239 Created.
 // 20261224 CL/MMR SST-1239 The order's ref and a returned serial number with an apostrophe reach SQL escaped (Codex).
-// 20261224 CL/MMR SST-1239 A return line (credit note or ordinary order) without a credited line takes back no serial number (Codex rounds 2-4).
+// 20261224 CL/MMR SST-1239 A return line (credit note or ordinary order) takes back only its credited line's own mark, else none (Codex rounds 2-5).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -133,31 +133,39 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
 
     /**
      * Return lines (-1 of a serial item) on a credit note (DK) and on an ordinary order (DO, alone or after a sold line),
-     * with credited line NULL, 0 or 77. In stock: unsold serial numbers of the item and of another item
-     * (salgslinje_id 0) and the item's serial number marked for return from line 77; for the lines without a credited
-     * line also one marked for another return (-78). Credited line 77 takes its serial number back as before.
+     * with credited line NULL, 0 or 77, and the serial numbers marked for return (salgslinje_id -<sold line>) of the
+     * item or of another item. Unsold serial numbers of both items (salgslinje_id 0) are always in stock.
+     * Only a line whose credited line has exactly its own mark takes a serial number back.
      *
-     * @return array<string, array{string, ?int, bool, bool}> art, credited line, after a sold line, delivers
+     * @return array<string, array{string, ?int, bool, list<array{string, int, string}>, bool}> art, credited line, after a sold line, marks, delivers
      */
     public static function returnLines(): array
     {
+        $own = ['item', -77, "SOLD'77"];
+        $otherSale = ['item', -78, "SOLD'78"];
+        $otherSalePlain = ['item', -78, 'SOLD78'];
+        $otherItem = ['other', -77, 'OTHER77'];
         return [
-            'credit note, no credited line' => ['DK', null, false, false],
-            'credit note, credited line 0'  => ['DK', 0, false, false],
-            'credit note, credited line 77' => ['DK', 77, false, true],
-            'order, no credited line'       => ['DO', null, false, false],
-            'order, credited line 0'        => ['DO', 0, false, false],
-            'order, credited line 77'       => ['DO', 77, false, true],
-            'mixed order, no credited line' => ['DO', null, true, false],
-            'mixed order, credited line 77' => ['DO', 77, true, true],
+            'credit note, no credited line'                  => ['DK', null, false, [$own, $otherSale], false],
+            'credit note, credited line 0'                   => ['DK', 0, false, [$own, $otherSale], false],
+            'credit note, credited line 77'                  => ['DK', 77, false, [$own], true],
+            'credit note, 77 also marked on another item'    => ['DK', 77, false, [$own, $otherItem], false],
+            'order, no credited line'                        => ['DO', null, false, [$own, $otherSale], false],
+            'order, credited line 0'                         => ['DO', 0, false, [$own, $otherSale], false],
+            'order, credited line 77'                        => ['DO', 77, false, [$own], true],
+            'order, 77 but only another sale marked'         => ['DO', 77, false, [$otherSale], false],
+            'order, 77 but only another sale marked, plain'  => ['DO', 77, false, [$otherSalePlain], false],
+            'order, 77 and another sale marked'              => ['DO', 77, false, [$own, $otherSale], false],
+            'mixed order, no credited line'                  => ['DO', null, true, [$own, $otherSale], false],
+            'mixed order, credited line 77'                  => ['DO', 77, true, [$own], true],
         ];
     }
 
-    /** A return line without a credited line takes back no serial number: never unsold stock or another return's. */
+    /** A return line takes back only its credited line's own mark; without one, or with another sale's or item's in the way, none. */
     #[DataProvider('returnLines')]
-    public function testAReturnTakesBackOnlyTheCreditedLinesSerialNumber(string $art, ?int $kredLinjeId, bool $mixed, bool $delivers): void
+    public function testAReturnTakesBackOnlyTheCreditedLinesSerialNumber(string $art, ?int $kredLinjeId, bool $mixed, array $marks, bool $delivers): void
     {
-        [$orderId, $itemId, $otherId] = $this->returnOrder($art, $kredLinjeId, $mixed);
+        [$orderId, $itemId, $otherId] = $this->returnOrder($art, $kredLinjeId, $mixed, $marks);
         $text = 'Der er sat 1 til returnering men valgt 0 serienumre (pos nr: ' . ($mixed ? 2 : 1) . ')';
 
         $res = $this->deliver($orderId, 'webservice', 'quick');
@@ -171,16 +179,17 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
             self::assertStringContainsString("alert('$text')", $page['printed']);
             self::assertStringNotContainsString('Uforudset', $page['printed'], 'the page got a database error');
         }
-        self::assertCount($kredLinjeId ? 3 : 4, self::rows('SELECT id FROM serienr WHERE vare_id IN ($1, $2)', [$itemId, $otherId]), 'serial numbers changed');
+        self::assertCount(2 + count($marks), self::rows('SELECT id FROM serienr WHERE vare_id IN ($1, $2)', [$itemId, $otherId]), 'serial numbers changed');
         self::rows('DELETE FROM serienr WHERE vare_id IN ($1, $2)', [$itemId, $otherId]);
     }
 
     /**
      * An order with a return line of -1 of a serial item, optionally after a sold line of a plain item.
      *
+     * @param list<array{string, int, string}> $marks Marked serial numbers: 'item' or 'other', salgslinje_id, serial number.
      * @return array{0: int, 1: int, 2: int} Order id, the item, the other item.
      */
-    private function returnOrder(string $art, ?int $kredLinjeId, bool $mixed): array
+    private function returnOrder(string $art, ?int $kredLinjeId, bool $mixed, array $marks): array
     {
         $item = self::$fx->item(['salgspris' => 100]);
         $other = self::$fx->item(['salgspris' => 100]);
@@ -194,14 +203,11 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
             "UPDATE ordrelinjer SET serienr = 'on', kred_linje_id = $1 WHERE ordre_id = $2 AND vare_id = $3",
             [$kredLinjeId, $order['id'], $item['id']]
         );
-        $stock = [[$item['id'], 0, 'UNSOLD-SAME'], [$other['id'], 0, 'UNSOLD-OTHER'], [$item['id'], -77, "SOLD'77"]];
-        if (!$kredLinjeId) {
-            $stock[] = [$item['id'], -78, 'OTHER-RETURN'];
-        }
-        foreach ($stock as [$vareId, $salgslinje, $sn]) {
+        $stock = [['item', 0, 'UNSOLD-SAME'], ['other', 0, 'UNSOLD-OTHER']];
+        foreach (array_merge($stock, $marks) as [$who, $salgslinje, $sn]) {
             self::rows(
                 "INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, $2, 0, 0, $3)",
-                [$vareId, $salgslinje, $sn]
+                [$who === 'item' ? $item['id'] : $other['id'], $salgslinje, $sn]
             );
         }
         return [$order['id'], $item['id'], $other['id']];

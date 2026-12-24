@@ -259,7 +259,7 @@
 // 20261224 CL/MMR SST-1239 levering(): with $webservice set, the stops for serial numbers (delivery and return), an item variant, too much to deliver and an item without varegruppe return their text to the caller instead of printing an alert and a redirect and ending the request, as the missing delivery date already did.
 //                 The order page is unchanged. Braces added to the brace-less bodies in levering().
 //                 The order id is cast, and the order's ref and a returned serial number are escaped before they go into SQL (Codex).
-//                 A return line without a credited line (empty or 0) takes back no serial number; with one the lookups are unchanged (Codex rounds 2-4).
+//                 A return line without a credited line (empty or 0) takes back no serial number; with one, the found rows must all be the item's marked from that line, else none (Codex rounds 2-5).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -574,9 +574,19 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 						} elseif ((int) $kred_linje_id[$x] > 0) {
 							$qtxt = "select * from serienr where salgslinje_id <0 and vare_id=" . (int) $vare_id[$x];
 						}
+						$retur_serienr = array();
 						$q = $qtxt ? db_select($qtxt, __FILE__ . " linje " . __LINE__) : false;
 						while ($q && ($row = db_fetch_array($q))) {
-							$qserienr = db_escape_string($row['serienr'], false); # SST-1239 read from serienr: already in the connection encoding
+							# SST-1239 every row must be this item's serial number marked from the credited line. Another sale's
+							# mark or another item's means the selection is not this line's: nothing is taken back, the stop answers.
+							if ((int) $row['vare_id'] != (int) $vare_id[$x] || (int) $row['salgslinje_id'] != -1 * (int) $kred_linje_id[$x]) {
+								$retur_serienr = array();
+								break;
+							}
+							$retur_serienr[] = $row['serienr'];
+						}
+						foreach ($retur_serienr as $retur_sn) {
+							$qserienr = db_escape_string($retur_sn, false); # SST-1239 read from serienr: already in the connection encoding
 							db_modify("insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('" . (int) $vare_id[$x] . "','" . (int) $kred_linje_id[$x] . "','0','0','0','$qserienr')", __FILE__ . " linje " . __LINE__);
 							$sn_antal[$x]++;
 						}
