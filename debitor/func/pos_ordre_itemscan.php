@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// -------- debitor/func/pos_ordre_itemscan.php ---- ver 5.1.1 -- 2026.11.30 --
+// -------- debitor/func/pos_ordre_itemscan.php ---- ver 5.1.1 -- 2026.12.24 --
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -71,6 +71,8 @@
 // 20260917 CDX/PHR Normalize zero prices for PHP 8 and set price focus before rendering inputs.
 // 20261130 CL/MMR MB-179 Opening a posted sale no longer stores the missing sale time for a user with read-only POS rights.
 //                 The time is still shown; a user with write rights stores it on the order as before.
+// 20261224 CL/MMR SST-1244 The hidden field beskrivelse_old is escaped in the page's charset (boks_charset()).
+//                 A scanned item's text now keeps æ, ø and å on a LATIN9 ledger when the quantity is entered.
 
 function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$rabat_ny,$lager_ny) {
 	print "\n<!-- Function varescan (start)-->\n";
@@ -473,7 +475,8 @@ function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$r
 		print "<input type=\"hidden\" name = \"pre_bordnr\" value=\"$bordnr\">\n";  #20140508
 		#print "<input type=\"hidden\" name = \"vare_id\" value=\"$vare_id[0]\">\n";
 		print "<input type=\"hidden\" name = \"momssats\" value=\"$momssats\">\n";
-		print "<input type='hidden' name = 'beskrivelse_old' value=\"". htmlentities($beskrivelse[0]) ."\">\n"; #20210829
+		// In the page's charset: htmlentities() without one assumed UTF-8 and broke æøå on a LATIN9 ledger (SST-1244).
+		print "<input type='hidden' name = 'beskrivelse_old' value=\"". htmlspecialchars((string) $beskrivelse[0], ENT_QUOTES, boks_charset()) ."\">\n"; #20210829
 		print "<input type='hidden' name = 'pris_old' value=\"$pris[0]\">\n"; #20210829
 		if ($myDe) print "<input type='hidden' name = 'beskrivelse_ny' value=\"$myDe\">\n"; #20210829
 		print "<input type='hidden' name = 'barcodeNew' value=\"$barcodeNew\">\n"; #20210829
