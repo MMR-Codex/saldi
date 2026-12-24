@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-21 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -253,6 +253,7 @@
 //                 There no order counts as a webshop order, so the delivery fields are filled as on any other order.
 // 20261218 CL/MMR SD-665 An empty, blank or text Pos. on an order line counts as 0 again (PHP 7 behaviour), so Gem and Opslag no longer stop with «Unsupported operand types: string * int»; the minus hint is read where it is shown, so it also appears for the first line.
 // 20261221 CL/MMR SD-665 The discount alert «Intet varenummer til kontering af øredifferencer ved rabat» reads its text where it is shown, so it is no longer empty (review of PR #1487).
+// 20261224 CL/MMR SST-1216 The quantity discount line under an item line has the same columns as the header (drag handle, Lager, Procent).
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -7903,11 +7904,14 @@ function ordrelinjer($x, $sum, $dbsum, $blandet_moms, $moms, $antal_ialt, $lever
 	} else print "<td></td>";
 	if (!$rabat && $m_rabat && !$rabatgruppe) {
 		print "</tr><tr>\n";
+		// SST-1216 Same columns as the header and the item line: an empty cell under the drag handle (⋮⋮),
+		// an empty Lager cell when there are several warehouses, and an empty Procent cell with percentage invoicing.
+		print "<td></td>\n";
 		print "<td><input class = 'inputbox' readonly=\"readonly\" style=\"text-align:right;width:50px;\" value=$x></td>\n";
 		print "<td><input class = 'inputbox' readonly=\"readonly\" size=\"12\" value=\"\"></td>\n";
 		print "<td><input class = 'inputbox' readonly=\"readonly\" style=\"text-align:right;width:50px\" value=\"$dkantal\"></td>\n";
 		print "<td><input class = 'inputbox' readonly=\"readonly\" size=\"3\" value=\"$enhed\"></td>\n";
-		#print "<td><input class = 'inputbox' readonly=\"readonly\" style=\"text-align:right;width:35px\" value=\"$lager\"></td>\n";
+		if ($lagerantal > 1) print "<td></td>\n";
 		$rabatpct = afrund($m_rabat * 100 / $pris, 2);
 		($rabatart == 'amount') ? $rabattxt = findtekst('466|Mængderabat', $sprog_id) : $rabattxt = findtekst('467|Mængderabat $rabatpct %', $sprog_id);
 		$rabattxt = str_replace('$rabatpct', $rabatpct, $rabattxt);
@@ -7921,6 +7925,7 @@ function ordrelinjer($x, $sum, $dbsum, $blandet_moms, $moms, $antal_ialt, $lever
 		if ($incl_moms) $m_rabat += $m_rabat * $varemomssats / 100;
 		print "<td><input class = 'inputbox' readonly=\"readonly\" style=\"text-align:right\" size=\"10\" value=\"" . dkdecimal($m_rabat, 2) . "\"></td>\n";
 		print "<td><input class = 'inputbox' readonly=\"readonly\" style=\"text-align:right\" size=\"4\" value=\"\" onchange=\"javascript:docChange = true;\"></td>\n";
+		if ($procentfakt) print "<td></td>\n";
 		print "<td><input class = 'inputbox' readonly=\"readonly\" style=\"text-align:right\" size=\"10\" value=\"" . dkdecimal($m_rabat * $antal, 2) . "\"></td>\n";
 	}
 
