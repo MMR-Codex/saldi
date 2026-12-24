@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- api/rest_api.php --- ver 5.1.1 --- 2026-12-09 ---
+// --- api/rest_api.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -117,6 +117,8 @@
 // 20261209 CL/LH MB-107 insert_shop_orderline(): an item identity (varenr, vare_id, stregkode, variant) that matched no item creates no line; it answers "Unknown item identity (...); no line created" and appends a Danish note to ordrer.notes.
 //                It used to write two blank 0-kr lines and answer their id, so the order stayed a 0.00 kr offer the user took for junk (pos_52, 2026-12-09); a client may ignore the answer, hence the note.
 //                A line without an identity (description only) is a text line as before. The "eksisterer ikke" log line names what the shop sent.
+// 20261224 CL/MMR MB-96 insert_shop_order no longer writes the address line into temp/addr1.php, and chk4utf8() no longer appends its text to temp/tekst.txt.
+//                 Both files had a fixed name in a folder the web server serves, and nothing reads them.
 
 
 date_default_timezone_set('Europe/Copenhagen');
@@ -1485,9 +1487,6 @@ if (isset($_GET['action'])){# && in_array($_GET['action'], $possible_url)){
 			$art            = ifset($_GET, 'art');
 			if (!$art) $art = 'DO';
 
-			$fil = fopen('../temp/addr1.php','w');
-			fwrite($fil,"<?php $"."addr1='$addr1' ?>\n");
-			fclose($fil);
 			$log=fopen("../temp/$db/rest_api.log","a");
 			fwrite($log,__line__." Saldi kontonr $saldi_kontonr -> ");
 			$saldi_kontonr = str_replace('+45','',$saldi_kontonr);  //20240423
@@ -1554,8 +1553,6 @@ if (isset($_GET['action'])){# && in_array($_GET['action'], $possible_url)){
 
 function chk4utf8 ($text) {
 	$enc='IS0-8859';
-	$fil=fopen("../temp/tekst.txt","a");
-	fwrite ($fil,"$text\n");
 	$text=' '.$text;
 	$tmp="À,Á,Â,Ã,Ä,Å,Æ,Ç,È,É,Ê,Ë,Ì,Í,Î,Ï,Ð,Ñ,Ò,Ó,Ô,Õ,Ö,Ø,Ù,Ú,Û,Ü,Ý,Þ,ß,à,á,â,ã,ä,å,æ,ç,è,é,ê,ë,ì,í,î,ï,ð,ñ,ò,ó,ô,õ,ö,ø,ù,ú,û,ü,ý,þ,ÿ";
 	$chkstr=explode(',',$tmp);
@@ -1568,11 +1565,9 @@ function chk4utf8 ($text) {
 	$text=trim($text);
 	if ($enc=='IS0-8859') {
 		$text=mb_convert_encoding($text, 'UTF-8', 'ISO-8859-1');
-		fwrite ($fil,"UTF: $text\n");
 		$text=trim($text);
 	}
 	$text=html_entity_decode($text);
-	fclose($fil);
 	return($text);
 }
 
