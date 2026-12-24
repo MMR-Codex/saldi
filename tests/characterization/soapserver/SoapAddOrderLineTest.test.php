@@ -19,6 +19,7 @@
 // Codex (round 5): an order id or position that is not a whole number, and a quantity or price that is
 // not a number, is answered "1\t<text>" and writes nothing (it was cut to its leading digits or to 0);
 // a quantity or price with a decimal point or comma keeps its fraction, and 0 and negative quantities work.
+// Codex (round 6): an empty or blank order id is answered "1\tmissing ordre ID"; the other fields keep their places.
 //
 // Runs against the class's own test database through support/run_soap_addorderline.php and
 // skips cleanly when the database stack is not reachable.
@@ -26,6 +27,7 @@
 // History:
 // 20261224 CL/MMR SST-1240 Created.
 // 20261224 CL/MMR SST-1240 Codex: malformed numbers are refused; fractions, zero and negative values are kept.
+// 20261224 CL/MMR SST-1240 Codex: an empty or blank order id does not move the other fields.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -213,5 +215,50 @@ final class SoapAddOrderLineTest extends CharacterizationTestCase
         $this->assertCount(1, $lines, self::why($result));
         $this->assertEqualsWithDelta($lineAntal, (float)$lines[0]['antal'], 0.0001);
         $this->assertEqualsWithDelta($linePris, (float)$lines[0]['pris'], 0.0001);
+    }
+
+    /** @return array<string, array{0: string}> The order id field as the client sends it. */
+    public static function emptyOrderIds(): array
+    {
+        return [
+            'empty' => [''],
+            'one space' => [' '],
+        ];
+    }
+
+    /**
+     * An empty order id is refused, and the fields after it are not read one place to the left: here the item
+     * number field holds an existing order's id and the description an existing item's number.
+     */
+    #[DataProvider('emptyOrderIds')]
+    public function test_an_empty_order_id_is_refused_and_the_fields_keep_their_places(string $orderId): void
+    {
+        $item = self::$fx->item(['salgspris' => 45.00, 'stocked' => false]);
+        $order = self::$fx->order(self::$fx->debtor(), []);
+        $before = (int)self::one('SELECT count(*) AS n FROM ordrelinjer')['n'];
+
+        $result = $this->runChildJson('run_soap_addorderline.php', [
+            CharacterizationEnv::sessionId(),
+            json_encode([$orderId, (string)$order['id'], $item['varenr'], '1', '2', '25', '1']),
+        ]);
+
+        $this->assertSame('1' . chr(9) . 'missing ordre ID', $result['returned'], self::why($result));
+        $this->assertSame([], self::lines($order['id']), 'no line on the order whose id was in the next field');
+        $this->assertSame($before, (int)self::one('SELECT count(*) AS n FROM ordrelinjer')['n'], 'no line on any order');
+    }
+
+    public function test_position_0_takes_the_next_free_position(): void
+    {
+        $item = self::$fx->item(['salgspris' => 45.00, 'stocked' => false]);
+        $order = self::$fx->order(self::$fx->debtor(), []);
+
+        $first = $this->addOrderLine($order['id'], $item['varenr'], 'Første', '1', '40', '0');
+        $second = $this->addOrderLine($order['id'], $item['varenr'], 'Anden', '1', '40', '0');
+
+        $this->assertSame('0' . chr(9) . '40', $first['returned'], self::why($first));
+        $this->assertSame('0' . chr(9) . '40', $second['returned'], self::why($second));
+        $positions = array_map(static fn(array $r): int => (int)$r['posnr'],
+            self::rows('SELECT posnr FROM ordrelinjer WHERE ordre_id = $1 ORDER BY id', [$order['id']]));
+        $this->assertSame([1, 2], $positions, 'the shop client sends 0 for its first line');
     }
 }

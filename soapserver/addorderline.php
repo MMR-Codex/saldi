@@ -28,6 +28,7 @@
 //                 The item number is passed as sent, since opret_ordrelinje() escapes it itself.
 // 20261224 CL/MMR SST-1240 Codex: an order id or position that is not a whole number, and a quantity or price that is not a number, is answered with an error instead of being cut to its leading digits or to 0.
 //                 A quantity or price may have a decimal comma (12,50), and the includes use __DIR__.
+// 20261224 CL/MMR SST-1240 Codex: the fields are split at the tabs after the session id before anything is trimmed, so an empty order id no longer moves the other fields one place.
 
 ini_set("soap.wsdl_cache_enabled", "1");
 
@@ -58,7 +59,10 @@ function addorderline($string) {
 	include (__DIR__ . '/../includes/online.php');
 	include (__DIR__ . '/../includes/ordrefunc.php');
 
-	$addorderline=trim(str_replace($s_id,"",$string));
+	// SST-1240 The fields are what follows the first tab, split before anything is trimmed: trimming the whole string removed the tab
+	// of an empty order id, so every field moved one place (the item number was read as the order id).
+	$tab=strpos($string,chr(9));
+	$addorderline=($tab===false) ? '' : substr($string,$tab+1);
 	$addorderline=str_replace(chr(10),"",$addorderline);
 	$addorderline=str_replace(chr(13),"",$addorderline);
 	list($ordre_id,$varenr,$beskrivelse,$antal,$salgspris,$momssats,$posnr)=array_pad(explode(chr(9),$addorderline),7,'');
