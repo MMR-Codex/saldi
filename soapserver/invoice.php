@@ -1,5 +1,5 @@
 <?php
-// #----------------- soapserver/invoice.php -----ver 5.1.1---- 2026.11.13 ----------
+// #----------------- soapserver/invoice.php -----ver 5.1.1---- 2026.12.24 ----------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -22,6 +22,7 @@
 // ----------------------------------------------------------------------
 // 20261028 CDX/MJ SST-876 Drain deferred webshop updates only after the caller commits successfully.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261224 CL/MMR SST-1239 A delivery levering() turns down (e.g. an item with serial numbers) is rolled back before the error answer, now that levering() returns instead of ending the request.
 ini_set("soap.wsdl_cache_enabled", "0");
 
 function invoice($string) {
@@ -89,7 +90,10 @@ function invoice($string) {
 	$linje="levering($ordre_id,'on','','on')";
 	fwrite($fp,$linje."\n");
 	$svar=levering($ordre_id,'on','','on');
-	if ($svar!='OK') return('1'.chr(9).$svar);
+	if ($svar!='OK') { # SST-1239 levering() returns its reason now instead of ending the request; undo what it delivered
+		transaktion('rollback');
+		return('1'.chr(9).$svar);
+	}
 	$linje="update ordrelinjer set leveret = antal,leveres='0' where ordre_id = '$ordre_id' and vare_id>'0'";
 	fwrite($fp,$linje."\n");
 	$svar=db_modify($linje,__FILE__ . " linje " . __LINE__);

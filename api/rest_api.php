@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- api/rest_api.php --- ver 5.1.1 --- 2026-12-09 ---
+// --- api/rest_api.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -117,6 +117,8 @@
 // 20261209 CL/LH MB-107 insert_shop_orderline(): an item identity (varenr, vare_id, stregkode, variant) that matched no item creates no line; it answers "Unknown item identity (...); no line created" and appends a Danish note to ordrer.notes.
 //                It used to write two blank 0-kr lines and answer their id, so the order stayed a 0.00 kr offer the user took for junk (pos_52, 2026-12-09); a client may ignore the answer, hence the note.
 //                A line without an identity (description only) is a text line as before. The "eksisterer ikke" log line names what the shop sent.
+// 20261224 CL/MMR SST-1239 fakturer_ordre(): fakturadate/levdate are written in the same transaction as levering(), so an order it turns down keeps no dates.
+//                 levering() now returns its reason (an item with serial numbers, say) to webservice callers, and the shop gets it as the JSON answer instead of an HTML alert.
 
 
 date_default_timezone_set('Europe/Copenhagen');
@@ -1008,7 +1010,7 @@ function fakturer_ordre($saldi_id,$udskriv_til,$pos_betaling,$fakturadate = null
 		return($svar);
 		exit;
 	}
-	// The paid amount is checked before anything is written: the fakturadate update below commits on its own
+	// The paid amount is checked before anything is written
 	fwrite($log,__line__." Betalingsbet: $betalingsbet\n");
 	if ($betalingsbet!='Forud' && $betalingsbet!='Lb. Md' && $betalingsbet!='Netto') {
 		$betalingsdiff=abs($ordresum+$ordremoms-(float)$betalingsum); // felt_2 is text, '' when the shop sent no payment
@@ -1022,6 +1024,8 @@ function fakturer_ordre($saldi_id,$udskriv_til,$pos_betaling,$fakturadate = null
 			return($svar);
 		}
 	}
+	// SST-1239 the dates are written in the delivery's own transaction: an order levering() turns down (an item with
+	// serial numbers, say) is rolled back without them, and the shop gets levering()'s reason as the answer
 	transaktion('begin');
 	if ($fakturadate) {
 		$qtxt="update ordrer set fakturadate='$fakturadate' where id='$saldi_id'";
@@ -1032,10 +1036,10 @@ function fakturer_ordre($saldi_id,$udskriv_til,$pos_betaling,$fakturadate = null
 		fwrite($log,__line__." $qtxt\n");
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);	
 	}
-	transaktion('commit');
 	if ($db_modify_fejl) { #20260729 SZ a write failed while setting fakturadate; do not report success (SD-595)
 		fwrite($log,__line__." Svar : Database write failed while updating fakturadato for order $saldi_id\n");
 		fclose($log);
+		transaktion('rollback');
 		return "Database write failed while updating fakturadato for order $saldi_id";
 	}
 	$qtxt="select fakturadate from ordrer where id='$saldi_id'";
@@ -1043,10 +1047,10 @@ function fakturer_ordre($saldi_id,$udskriv_til,$pos_betaling,$fakturadate = null
 	$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 	$fakturadate = $r['fakturadate'];
 	if (!$fakturadate) {
+		fclose($log);
+		transaktion('rollback');
 		return "fakturadate not set";
-		exit;
 	}
-	transaktion('begin');
 	$qtxt="update ordrelinjer set leveres = antal where ordre_id='$saldi_id'";
 	fwrite($log,__line__." $qtxt\n");
 	db_modify($qtxt,__FILE__ . " linje " . __LINE__);	

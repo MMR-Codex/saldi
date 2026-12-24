@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-22 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -216,6 +216,8 @@
 // 20261222 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped (live twin of #1568).
 //                The surcharge is given to opret_ordrelinje() at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
+// 20261224 CL/MMR SST-1239 levering(): with $webservice set, the stops for serial numbers (delivery and return), an item variant, too much to deliver and an item without varegruppe return their text to the caller instead of printing an alert and a redirect and ending the request, as the missing delivery date already did.
+//                 The order page is unchanged. Braces added to the brace-less bodies in the two delivery loops.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -279,6 +281,17 @@ function order_becomes_credit_note($id, $art)
 	return (bool)$dan_kn;
 }
 
+/**
+ * Delivers an order's lines (stock, batch_salg, serial numbers) before it is invoiced.
+ *
+ * @param int|string  $id          ordrer.id.
+ * @param string|null $hurtigfakt  'on' delivers every line in full (quick invoice).
+ * @param string|null $genfakt     Set when called from re-invoicing.
+ * @param mixed       $webservice  Set by API callers (REST, SOAP, booking): a stop is returned as text instead of
+ *                                 an alert and a redirect that end the request (SST-1239).
+ * @return string 'OK', or with $webservice set the reason the order cannot be delivered. The caller rolls back its
+ *                transaction then, as levering() may already have written to it.
+ */
 function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 	/* echo "<!--function levering start-->"; */
 	#cho "$id,$hurtigfakt,$genfakt,$webservice<br>";
@@ -457,6 +470,9 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 			if (count($variant_varer)) { //20181223
 				for ($x = 1; $x <= $linjeantal; $x++) {
 					if (!$variant_id[$x] && in_array($vare_id[$x], $variant_varer)) {
+						if ($webservice) { # SST-1239 an API caller gets the reason back instead of a page that ends the request
+							return "Ingen variantinformation for varenr: $varenr[$x], variantvarer skal indsættes med stregkode";
+						}
 						alert("Ingen variantinformation for varenr: $varenr[$x], variantvarer skal indsættes med stregkode");
 						print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
 						exit;
@@ -470,9 +486,13 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 				while ($r = db_fetch_array($q)) {
 					$tidl_lev = $tidl_lev + $r['antal'];
 				}
-				if ($hurtigfakt == 'on')
+				if ($hurtigfakt == 'on') {
 					$leveres[$x] = $antal[$x] - $tidl_lev;
+				}
 				if (($antal[$x] > 0) && ($antal[$x] < $leveres[$x] + $tidl_lev)) {
+					if ($webservice) { # SST-1239
+						return "Der er sat for meget til levering (pos nr. $posnr[$x])";
+					}
 					print "<BODY onLoad=\"javascript:alert('Der er sat for meget til levering (pos nr. $posnr[$x])')\">";
 					print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
 					exit;
@@ -481,9 +501,13 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 					if ($leveres[$x] > 0) {
 						$sn_antal[$x] = 0;
 						$query = db_select("select * from serienr where salgslinje_id = '$linje_id[$x]' and batch_salg_id=0", __FILE__ . " linje " . __LINE__);
-						while ($row = db_fetch_array($query))
+						while ($row = db_fetch_array($query)) {
 							$sn_antal[$x]++;
+						}
 						if ($leveres[$x] != $sn_antal[$x]) {
+							if ($webservice) { # SST-1239 a shop cannot choose serial numbers; the caller answers with this and rolls back
+								return "Der er sat $leveres[$x] til levering men valgt $sn_antal[$x] serienumre (pos nr: $posnr[$x])";
+							}
 							print "<BODY onLoad=\"javascript:alert('Der er sat $leveres[$x] til levering men valgt $sn_antal[$x] serienumre (pos nr: $posnr[$x])')\">";
 							print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
 							exit;
@@ -491,10 +515,11 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 					}
 					if ($leveres[$x] < 0) {
 						$sn_antal[$x] = 0;
-						if ($art == 'DK')
+						if ($art == 'DK') {
 							$qtxt = "select * from serienr where salgslinje_id = $kred_linje_id[$x]*-1";# 20121001 Rettet KO til DK 
-						else
+						} else {
 							$qtxt = "select * from serienr where salgslinje_id <0 and vare_id=$vare_id[$x]";
+						}
 						$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 						while ($row = db_fetch_array($q)) {
 							db_modify("insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('$vare_id[$x]','$kred_linje_id[$x]','0','0','0','$row[serienr]')", __FILE__ . " linje " . __LINE__);
@@ -502,6 +527,9 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 						}
 						if ($leveres[$x] + $sn_antal[$x] != 0) {
 							$tmp = $leveres[$x] * -1;
+							if ($webservice) { # SST-1239 the serial numbers inserted above are undone by the caller's rollback
+								return "Der er sat $tmp til returnering men valgt $sn_antal[$x] serienumre (pos nr: $posnr[$x])";
+							}
 							print "<BODY onLoad=\"javascript:alert('Der er sat $tmp til returnering men valgt $sn_antal[$x] serienumre (pos nr: $posnr[$x])')\">";
 							print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
 							exit;
@@ -511,10 +539,12 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 				if ($leveres[$x] < 0 && $art == 'DK') {
 					$tidl_lev = 0;
 					$query = db_select("select * from batch_kob where linje_id = '$linje_id[$x]' and ordre_id=$id", __FILE__ . " linje " . __LINE__);
-					while ($row = db_fetch_array($query))
+					while ($row = db_fetch_array($query)) {
 						$tidl_lev = $tidl_lev - $row['antal'];
-					if ($leveres[$x] > $tidl_lev + $antal[$x])
+					}
+					if ($leveres[$x] > $tidl_lev + $antal[$x]) {
 						$leveres[$x] = $antal[$x] - $tidl_lev;
+					}
 				}
 				// Limit return delivery, to amounts delivered.
 				if ($leveres[$x] < 0 && $art == 'DO') {
@@ -533,19 +563,24 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 				$gruppe[$x] = $row['gruppe'];
 				if ($row['beholdning']) {
 					$beholdning[$x] = $row['beholdning'];
-				} else
+				} else {
 					$beholdning[$x] = 0;
+				}
 				$beholdning[$x] = $beholdning[$x] - $leveres[$x];
 				if (trim($row['samlevare']) == 'on') {
 					#				samlevare($id,$art,$linje_id[$x], $vare_id[$x], $leveres[$x])
 #				for ($a=1; $a<=$leveres[$x]; $a++) samlevare($vare_id[$x], $linje_id[$x]);
 				}
 				if (!$gruppe[$x]) {
+					if ($webservice) { # SST-1239 earlier lines are already delivered here; the caller's rollback undoes them
+						return "Vare tilhører ikke nogen varegruppe - kontroller vare og indstillinger! (pos nr: $posnr[$x])";
+					}
 					print "<BODY onLoad=\"javascript:alert('Vare tilh&oslash;rer ikke nogen varegruppe - kontroller vare og indstillinger! (pos nr: $posnr[$x])')\">";
-					if ($art == 'PO')
+					if ($art == 'PO') {
 						print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?id=$id\">";
-					else
+					} else {
 						print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
+					}
 					exit;
 				}
 				if ($vare_id[$x] && $leveres[$x]) {
