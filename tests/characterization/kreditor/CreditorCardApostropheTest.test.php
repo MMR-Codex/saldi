@@ -21,6 +21,7 @@
 //
 // History:
 // 20261224 CL/MMR SST-1235 Created.
+// 20261224 CL/MMR SST-1235 Codex r1: a Gem without payment days (Kontant, Efterkrav, Forud) raises no deprecation.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -168,6 +169,36 @@ final class CreditorCardApostropheTest extends CharacterizationTestCase
         }
     }
 
+    /** @return array<string, array{0:string}> */
+    public static function termsWithoutDays(): array
+    {
+        return ['Kontant' => ['Kontant'], 'Efterkrav' => ['Efterkrav'], 'Forud' => ['Forud']];
+    }
+
+    /**
+     * Kontant, Efterkrav and Forud draw no field for the payment days, so the next Gem posts none. It stores 0 days and
+     * the other fields as typed, without a warning or a deprecation (a null passed on to db_escape_string()).
+     */
+    #[PHPUnit\Framework\Attributes\DataProvider('termsWithoutDays')]
+    public function test_a_gem_without_payment_days_stores_zero_days_and_raises_nothing(string $terms): void
+    {
+        $id = $this->creditor();
+        $this->assertSame('14', $this->savedAsDrawn($id)['betalingsdage'], 'Netto with days keeps them');
+
+        $form = $this->draw('id=' . $id);
+        $res = $this->request(self::PAGE, $form['query'], $this->typed($form, ['betalingsbet' => $terms]));
+        $this->assertNoUnexpected($res);
+
+        $again = $this->draw('id=' . $id);
+        $this->assertNull(self::field($again, 'betalingsdage'), "$terms draws no payment days");
+        $res = $this->request(self::PAGE, $again['query'], $this->typed($again, ['bank_navn' => self::TYPED['bank_navn']]));
+        $this->assertNoUnexpected($res);
+        $this->assertSame([], array_values(array_filter($res['warnings'], static fn(string $w): bool => str_contains($w, 'betalingsdage'))), 'no warning for the missing payment days');
+        $this->assertSame([], array_values(array_filter($res['deprecations'], static fn(string $w): bool => str_starts_with($w, 'includes/db_query.php:'))), 'nothing passes null to the database functions');
+        $this->assertSame(['betalingsbet' => $terms, 'betalingsdage' => '0', 'bank_navn' => self::TYPED['bank_navn']],
+            self::one('SELECT betalingsbet, betalingsdage, bank_navn FROM adresser WHERE id = $1', [$id]));
+    }
+
     /** @param array{alerts:list<string>, html:string} $res */
     private function assertNoUnexpected(array $res): void
     {
@@ -233,7 +264,7 @@ final class CreditorCardApostropheTest extends CharacterizationTestCase
      * One request to the card in a child process; it may not crash or raise a warning from the lines this fix added.
      *
      * @param list<array{0:string, 1:string}> $form the posted fields in form order, [] for a GET
-     * @return array{html:string, alerts:list<string>, warnings:list<string>, posted:list<string>}
+     * @return array{html:string, alerts:list<string>, warnings:list<string>, deprecations:list<string>, posted:list<string>}
      */
     private function request(string $page, string $query, array $form = []): array
     {

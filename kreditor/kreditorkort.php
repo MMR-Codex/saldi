@@ -134,9 +134,9 @@ if ($_POST) {
 		$mobile = db_escape_string(trim($_POST['mobile']));
 		$email = db_escape_string(trim($_POST['email']));
 		$web = db_escape_string(trim($_POST['web']));
-		$betalingsbet = db_escape_string($_POST['betalingsbet']);
+		$betalingsbet = db_escape_string((string)ifset($_POST, 'betalingsbet', ''));
 		$cvrnr = db_escape_string(trim($_POST['cvrnr']));
-		$betalingsdage = db_escape_string($_POST['betalingsdage']);
+		$betalingsdage = db_escape_string((string)ifset($_POST, 'betalingsdage', '')); // not posted for Kontant, Efterkrav and Forud
 		$bank_navn = db_escape_string(trim($_POST['bank_navn']));
 		$bank_reg = db_escape_string(trim($_POST['bank_reg']));
 		$bank_konto = db_escape_string(trim($_POST['bank_konto']));
