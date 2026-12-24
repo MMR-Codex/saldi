@@ -1,5 +1,5 @@
 <?php
-// tests/characterization/support/run_labelprint_page.php
+// tests/characterization/support/run_labelprint_mitsalg_page.php
 //
 // Child-process runner for the label print page, lager/labelprint.php, opened
 // the way Mit salg opens it: a GET in a print window with the session cookie
@@ -22,9 +22,10 @@
 //
 // History:
 // 20261218 CL/MMR Created for LabelprintMitSalgTest (SST-1165).
+// 20261224 CL/MMR Named apart from run_labelprint_page.php, the runner SST-1020 (#1419) adds for its own test.
 
 if ($argc < 3 || $argv[2] === '') {
-    fwrite(STDERR, "usage: php run_labelprint_page.php <query string> <session id> [mylabel cookie]\n");
+    fwrite(STDERR, "usage: php run_labelprint_mitsalg_page.php <query string> <session id> [mylabel cookie]\n");
     exit(2);
 }
 $chartestQuery = $argv[1];
