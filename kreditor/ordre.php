@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- kreditor/ordre.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- kreditor/ordre.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -145,6 +145,8 @@
 // 20261210 CL/MMR SST-1024 newLineReceiveQuantity() says in its comment why it returns SQL text: both insert paths put it straight into the values list (Lawrence's review).
 // 20261211 CL/SZ MB-136 ansatopslag() casts the order id, which the lookup takes from the address, before the query, the title and the sort links use it (CodeRabbit).
 // 20261218 CL/MMR Merged master into MB-178.
+// 20261224 CL/MMR SST-1193 «Kopiér», «Kreditér» and the back order keep the variant of the source line (kreditor/orderIncludes/sourceLineVariant.php).
+//                 A credited variant line counts only the receipts of that variant.
 @session_start();
 $s_id=session_id();
 
@@ -626,6 +628,7 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 		if (!$status) $status = 0;
 		// Hold the same header lock as receipt/posting until this save commits.
 		include_once(__DIR__ . "/orderIncludes/lockOrderForSave.php");
+		include_once(__DIR__ . "/orderIncludes/sourceLineVariant.php");
 		$destinationId = null;
 		if (!empty($_POST['moveOrderLines'])) {
 			$destinationId = filter_var($_POST['MoveItemsTo'] ?? null, FILTER_VALIDATE_INT, array('options' => array('min_range' => 0)));
@@ -727,6 +730,7 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 
 		if ($submit == 'credit') $art='KK';
 		if ($submit == 'credit'|| $submit == 'copy') {
+			$sourceOrderId = (int)$id; // SST-1193: the order the copied lines come from, read below for their variants
 			if ($art!='KK') {
 				$id='';
 				$status=0;
@@ -1268,7 +1272,11 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 						} elseif (!$momsfri[$x]) $varemomssats[$x]=$momssats;
 						else $varemomssats[$x]=$momssats;
 				
-						db_modify("insert into ordrelinjer (ordre_id, posnr, varenr, vare_id, beskrivelse, enhed, antal, pris, rabat, serienr, lev_varenr, momsfri,projekt,momssats,lager) values ('$ny_id', '$posnr_ny[$x]', '$varenr[$x]', '$vare_id[$x]', '$beskrivelse[$x]', '$enhed[$x]', '$diff[$x]', '$pris[$x]', '$rabat[$x]', '$serienr[$x]', '$lev_varenr[$x]','$momsfri[$x]','$projekt[$x]','$varemomssats[$x]','$lager')",__FILE__ . " linje " . __LINE__);
+						// SST-1193: the back order line keeps the variant of the line it is split from.
+						$variantId = creditorSourceLineVariantId($linje_id[$x], $id, $vare_id[$x]);
+						$variantColumn = ($variantId) ? ", variant_id" : "";
+						$variantValue = ($variantId) ? ", '$variantId'" : "";
+						db_modify("insert into ordrelinjer (ordre_id, posnr, varenr, vare_id, beskrivelse, enhed, antal, pris, rabat, serienr, lev_varenr, momsfri,projekt,momssats,lager$variantColumn) values ('$ny_id', '$posnr_ny[$x]', '$varenr[$x]', '$vare_id[$x]', '$beskrivelse[$x]', '$enhed[$x]', '$diff[$x]', '$pris[$x]', '$rabat[$x]', '$serienr[$x]', '$lev_varenr[$x]','$momsfri[$x]','$projekt[$x]','$varemomssats[$x]','$lager'$variantValue)",__FILE__ . " linje " . __LINE__);
 						db_modify("update ordrelinjer set antal=$antal[$x] where id = $linje_id[$x]",__FILE__ . " linje " . __LINE__);
 						$ny_sum=$ny_sum+$diff[$x]*($pris[$x]-$pris[$x]*$rabat[$x]/100);
 					}
@@ -1285,15 +1293,21 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 					$query = db_select("select id from varer where varenr = '$varenr[$x]' or stregkode = '$varenr[$x]'",__FILE__ . " linje " . __LINE__);
 					if ($row = db_fetch_array($query)) $vare_id[$x]=$row['id'];
 				}
+				// SST-1193: the copied line keeps the variant of the source line, and a credited variant counts only that variant's receipts.
+				$variantId = creditorSourceLineVariantId($linje_id[$x], $sourceOrderId, $vare_id[$x]);
+				$variantColumn = ($variantId) ? ",variant_id" : "";
+				$variantValue = ($variantId) ? ",'$variantId'" : "";
 				if ($submit == 'credit' && $vare_id[$x] && !$hurtigfakt) {
 					$antal[$x]=0;
-					$query = db_select("select rest from batch_kob where vare_id = '$vare_id[$x]' and ordre_id = $kred_ord_id",__FILE__ . " linje " . __LINE__);
+					$qtxt = "select rest from batch_kob where vare_id = '$vare_id[$x]' and ordre_id = $kred_ord_id";
+					if ($variantId) $qtxt.= " and variant_id = '$variantId'";
+					$query = db_select($qtxt,__FILE__ . " linje " . __LINE__);
 					while ($row = db_fetch_array($query)) $antal[$x]=$antal[$x]-$row['rest'];
 				} elseif ($hurtigfakt && $submit == 'credit' && $antal[$x]) $antal[$x]=$antal[$x]*-1;
 				if ($serienr[$x]) $serienr[$x]="on";
 				if ($varemomssats[$x]=='') $varemomssats[$x]=find_varemomssats($linje_id[$x]); #20141106
 				if ($vare_id[$x]) {
-					db_modify("insert into ordrelinjer (ordre_id,posnr,varenr,vare_id,beskrivelse,enhed,antal,pris,rabat,serienr,lev_varenr,momsfri,kred_linje_id,momssats,lager) values ('$id','$x','$varenr[$x]','$vare_id[$x]','$beskrivelse[$x]','$enhed[$x]',$antal[$x],'$pris[$x]','$rabat[$x]','$serienr[$x]','$lev_varenr[$x]','$momsfri[$x]','$linje_id[$x]','$varemomssats[$x]','$lager')",__FILE__ . " linje " . __LINE__);
+					db_modify("insert into ordrelinjer (ordre_id,posnr,varenr,vare_id,beskrivelse,enhed,antal,pris,rabat,serienr,lev_varenr,momsfri,kred_linje_id,momssats,lager$variantColumn) values ('$id','$x','$varenr[$x]','$vare_id[$x]','$beskrivelse[$x]','$enhed[$x]',$antal[$x],'$pris[$x]','$rabat[$x]','$serienr[$x]','$lev_varenr[$x]','$momsfri[$x]','$linje_id[$x]','$varemomssats[$x]','$lager'$variantValue)",__FILE__ . " linje " . __LINE__);
 				} else {
 					db_modify("insert into ordrelinjer (ordre_id,posnr,beskrivelse,enhed) values ('$id','$x','$beskrivelse[$x]','$enhed[$x]')",__FILE__ . " linje " . __LINE__);
 				}
