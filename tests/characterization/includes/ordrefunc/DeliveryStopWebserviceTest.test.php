@@ -12,6 +12,7 @@
 // History:
 // 20261224 CL/MMR SST-1239 Created.
 // 20261224 CL/MMR SST-1239 The order's ref and a returned serial number with an apostrophe reach SQL escaped (Codex).
+// 20261224 CL/MMR SST-1239 A credit note line without a credited line takes back no serial number, not unsold stock of any item (Codex round 2).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -118,6 +119,7 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
     public function testAReturnedSerialNumberWithAnApostropheIsTakenBack(): void
     {
         [$orderId, , $items] = $this->orderFor('serial-return');
+        self::rows('UPDATE ordrelinjer SET kred_linje_id = 77 WHERE ordre_id = $1', [$orderId]); // as a return of a sold line has it
         self::rows(
             "INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, -1, 0, 0, $2)",
             [$items[0], "SN'1239"]
@@ -127,6 +129,64 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
 
         self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
         self::rows('DELETE FROM serienr WHERE vare_id = $1', [$items[0]]);
+    }
+
+    /**
+     * Credit note (DK) lines of a serial item, credited line id NULL, 0 or 77, with unsold serial numbers of the item and
+     * of another item in stock (salgslinje_id 0), and the serial number sold on line 77 (salgslinje_id -77).
+     *
+     * @return array<string, array{?int, bool}>
+     */
+    public static function creditedLines(): array
+    {
+        return [
+            'no credited line' => [null, false],
+            'credited line 0'  => [0, false],
+            'credited line 77' => [77, true],
+        ];
+    }
+
+    /** Only the serial number of the credited line is taken back; unsold stock never, also not another item's. */
+    #[DataProvider('creditedLines')]
+    public function testACreditNoteTakesBackOnlyTheCreditedLinesSerialNumber(?int $kredLinjeId, bool $delivers): void
+    {
+        [$orderId, $itemId, $otherId] = $this->creditNote($kredLinjeId);
+        $text = 'Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 1)';
+
+        $res = $this->deliver($orderId, 'webservice', 'quick');
+
+        if ($delivers) {
+            self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
+        } else {
+            self::assertSame(['returned' => $text, 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
+            $page = $this->deliver($orderId, 'page', 'quick');
+            self::assertTrue($page['exited']);
+            self::assertStringContainsString("alert('$text')", $page['printed']);
+            self::assertStringNotContainsString('Uforudset', $page['printed'], 'the page got a database error');
+        }
+        self::assertCount(3, self::rows('SELECT id FROM serienr WHERE vare_id IN ($1, $2)', [$itemId, $otherId]), 'serial numbers changed');
+        self::rows('DELETE FROM serienr WHERE vare_id IN ($1, $2)', [$itemId, $otherId]);
+    }
+
+    /**
+     * A credit note with one line of -1 of a serial item.
+     *
+     * @return array{0: int, 1: int, 2: int} Order id, the item, the other item.
+     */
+    private function creditNote(?int $kredLinjeId): array
+    {
+        $item = self::$fx->item(['salgspris' => 100]);
+        $other = self::$fx->item(['salgspris' => 100]);
+        self::rows("UPDATE varer SET serienr = 'on' WHERE id IN ($1, $2)", [$item['id'], $other['id']]);
+        $order = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => -1]], ['art' => 'DK']);
+        self::rows("UPDATE ordrelinjer SET serienr = 'on', kred_linje_id = $1 WHERE ordre_id = $2", [$kredLinjeId, $order['id']]);
+        foreach ([[$item['id'], 0, 'UNSOLD-SAME'], [$other['id'], 0, 'UNSOLD-OTHER'], [$item['id'], -77, "SOLD'77"]] as [$vareId, $salgslinje, $sn]) {
+            self::rows(
+                "INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, $2, 0, 0, $3)",
+                [$vareId, $salgslinje, $sn]
+            );
+        }
+        return [$order['id'], $item['id'], $other['id']];
     }
 
     /**

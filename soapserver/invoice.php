@@ -23,7 +23,7 @@
 // 20261028 CDX/MJ SST-876 Drain deferred webshop updates only after the caller commits successfully.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261224 CL/MMR SST-1239 A delivery levering() turns down (e.g. an item with serial numbers) is rolled back before the error answer, now that levering() returns instead of ending the request.
-//                 An order id that is not a positive whole number is refused before any query (the unused $table split of it is gone), and the includes are anchored to __DIR__ (Codex).
+//                 An order id that is not a positive whole number (leading zeros allowed) is refused before any query (the unused $table split of it is gone), and the includes are anchored to __DIR__ (Codex).
 ini_set("soap.wsdl_cache_enabled", "0");
 
 function invoice($string) {
@@ -48,11 +48,13 @@ function invoice($string) {
 	$ordre_id=str_replace(chr(13),"",$ordre_id);
 #	$ordre_id=str_replace(" ","",$ordre_id);
 	$ordre_id=strtolower($ordre_id);
-	if (!preg_match('/^[1-9][0-9]*$/', trim($ordre_id))) { # SST-1239 the order id goes into every query below
+	$svar_id=$ordre_id; # the answer repeats the id as the client sent it, as before
+	$ordre_id=trim($ordre_id);
+	if (!preg_match('/^[0-9]+$/', $ordre_id) || (int)$ordre_id < 1 || (int)$ordre_id > 2147483647) { # SST-1239 the order id goes into every query below; leading zeros are still taken
 		fclose($fp);
 		return('1'.chr(9)."Invalid order ID");
 	}
-	$ordre_id=(int)trim($ordre_id);
+	$ordre_id=(int)$ordre_id;
 	$r=db_fetch_array(db_select("select momssats from ordrer where id = '$ordre_id'",__FILE__ . " linje " . __LINE__));
 	$momssats=$r['momssats']*1;
 	$x=0;
@@ -123,7 +125,7 @@ function invoice($string) {
 	if ($svar && $svar!='OK') return('1'.chr(9).$svar);
 	else {
 		fclose($fp);
-		return('0'.chr(9).$ordre_id);
+		return('0'.chr(9).$svar_id);
 	}
 }
 $server = new SoapServer("invoice.wsdl");
