@@ -127,6 +127,8 @@
 //                 A credited variant line counts what is left of its own source line's receipts, and never gives a positive credit line.
 //                 The form values in the two edited inserts and the credit query are cast or escaped.
 //                 The back order line's position is a whole number; a «+» command in Pos. gives it the source line's stored position.
+// 20261224 CL/MMR SST-1234 The credit note's return check counts only the receipts of the line's own variant and checks the variant's stock.
+//                 The «bought on order no.» check no longer waits for a receipt on warehouse 0, since kreditor/modtag.php stores warehouse 1 or higher.
 @session_start();
 $s_id=session_id();
 
@@ -836,23 +838,36 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 						$r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 						$batch[$x]=$r['box9'];
 						if ($r['box8'] == 'on') {
+							// SST-1234: a line with a variant is checked against what was bought of that variant on the
+							// original order, and against the variant's own stock, not against the whole item.
+							$returnItemId = (int)$vare_id[$x];
+							$returnOrderId = (int)$kred_ord_id;
+							$returnVariantId = creditorSourceLineVariantId(ifset($linje_id, $x, 0), $id, $returnItemId);
+							$qtxt = "select rest, antal from batch_kob where vare_id = '$returnItemId' and ordre_id = '$returnOrderId'";
+							// Both receipt paths in kreditor/modtag.php store the received line in linje_id, but reservation()
+							// (batch control) leaves variant_id out, so the variant is found through the original order's lines.
+							if ($returnVariantId) {
+								$qtxt.= " and linje_id in (select id from ordrelinjer where ordre_id = '$returnOrderId' and vare_id = '$returnItemId' and variant_id = '$returnVariantId')";
+							}
 							$rest=0;
-							if ($batch[$x]) $query = db_select("select id, rest, lager from batch_kob where vare_id = '$vare_id[$x]' and ordre_id = '$kred_ord_id'",__FILE__ . " linje " . __LINE__);
-							else $query = db_select("select id, antal, lager from batch_kob where vare_id = '$vare_id[$x]' and ordre_id = '$kred_ord_id'",__FILE__ . " linje " . __LINE__);
+							$query = db_select($qtxt,__FILE__ . " linje " . __LINE__);
 							while ($row = db_fetch_array($query)) {
-								if ($batch && $row['rest']) $rest=$rest+$row['rest'];
-								else $rest=$rest+$row['antal'];
-								$llager[$x]=$row['lager'];
+								$rest+= ($batch[$x]) ? (float)$row['rest'] : (float)$row['antal'];
 							}
 							$tmp=((int) $leveres[$x])*-1;
-							if (($rest<$tmp)&&($llager[$x]<='0')) {
+							// SST-1234: kreditor/modtag.php stores every receipt on warehouse 1 or higher, so the check
+							// no longer waits for a receipt on warehouse 0, which it never got.
+							if ($rest<$tmp) {
 								if ($batch[$x]) print "<BODY onLoad=\"javascript:alert('Du kan ikke returnere $tmp n&aring;r der er $rest tilbage fra ordre nr: $kred_ord_nr! (Varenr: $varenr[$x])')\">";
 								else print "<BODY onLoad=\"javascript:alert('Du kan ikke returnere $tmp n&aring;r der er k&oslash;bt $rest på ordre nr: $kred_ord_nr! (Varenr: $varenr[$x])')\">";
 								$bogfor=0;
 							} elseif (!$negativt_lager) {
-								$r = db_fetch_array(db_select("select beholdning from varer where id = '$vare_id[$x]'",__FILE__ . " linje " . __LINE__));
-								if ($r['beholdning']<$tmp) {
-									print "<BODY onLoad=\"javascript:alert('Du kan ikke returnere $tmp n&aring;r lagerbeholdningen er $r[beholdning]! (Varenr: $varenr[$x])')\">";
+								if ($returnVariantId) $qtxt = "select variant_beholdning as beholdning from variant_varer where id = '$returnVariantId'";
+								else $qtxt = "select beholdning from varer where id = '$returnItemId'";
+								$r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
+								$returnStock = ($r) ? $r['beholdning'] : 0;
+								if ($returnStock<$tmp) {
+									print "<BODY onLoad=\"javascript:alert('Du kan ikke returnere $tmp n&aring;r lagerbeholdningen er $returnStock! (Varenr: $varenr[$x])')\">";
 									$bogfor=0;
 								}
 							}
