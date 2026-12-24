@@ -1,5 +1,5 @@
 <?php
-// ---------------------debitor/debkort_save.php----ver 5.1.1---2026-11-13---
+// ---------------------debitor/debkort_save.php----ver 5.1.1---2026-12-21---
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -28,6 +28,7 @@
 //                The save compares the form's version and writes in one transaction that locks the account first; a Gem without a version is refused.
 // 20261110 CDX/ASR Reject generic card saves for CRM leads before any account or contact mutation.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261221 LOE SST-978 Kontant, Forud and Efterkrav have no payment days; a hidden field or a changed betalingsbet cannot save stored days again.
 
 /**
  * Injected by ../includes/online.php via the entry page that includes this file:
@@ -116,7 +117,10 @@ if ($_POST['id'] || $_POST['firmanavn']) { #20140505
 		$betalingsbet=db_escape_string(trim($_POST['betalingsbet']));
 		$ean=db_escape_string(trim($_POST['ean']));
 		$institution=db_escape_string(trim($_POST['institution']));
-		$betalingsdage=(int)$_POST['betalingsdage'];
+		$betalingsdage=(int)ifset($_POST, 'betalingsdage', 0);
+		if (in_array(strtolower(trim((string)ifset($_POST, 'betalingsbet', ''))), array('kontant', 'efterkrav', 'forud'), true)) {
+			$betalingsdage=0; // SST-978 the days are hidden for these terms and must not be stored from a stale field
+		}
 		$kreditmax=usdecimal($_POST['kreditmax']);
 		$felt_2 = db_escape_string(trim($_POST['felt_2']));
 		$felt_3 = db_escape_string(trim($_POST['felt_3']));
