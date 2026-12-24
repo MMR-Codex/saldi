@@ -16,9 +16,11 @@
 //
 // History:
 // 20261224 CL/MMR SST-1245 Created.
+// 20261224 CL/MMR SST-1245 Codex r1: the department the form sends with Gem (one department, two departments with the first selected, a stored department that is not listed) and a reverse-charge line.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
+require_once __DIR__ . '/../../../includes/stdFunc/orderLineVatRate.php';
 
 final class OrderLinePreviewVatRateTest extends CharacterizationTestCase
 {
@@ -27,6 +29,8 @@ final class OrderLinePreviewVatRateTest extends CharacterizationTestCase
     private const ACCOUNT = '61450';
     private const ITEM_GROUP = '61';
     private const DEPARTMENT = '7';
+    private const OTHER_DEPARTMENT = '8';
+    private const UNLISTED_DEPARTMENT = '9';
 
     /** @var list<int> varer.id of the items a test made */
     private array $items = [];
@@ -34,6 +38,8 @@ final class OrderLinePreviewVatRateTest extends CharacterizationTestCase
     private array $debtors = [];
     /** ordrer.id before the test: everything above it is the test's own */
     private int $lastOrderId = 0;
+    /** @var array<string, string> DG kodenr => its box9 (reverse charge) before a test changed it */
+    private array $debtorGroupBox9 = [];
 
     protected function setUp(): void
     {
@@ -57,7 +63,10 @@ final class OrderLinePreviewVatRateTest extends CharacterizationTestCase
         if ($this->debtors) {
             self::rows('DELETE FROM adresser WHERE id = ANY($1::int[])', ['{' . implode(',', $this->debtors) . '}']);
         }
-        $this->items = $this->debtors = [];
+        foreach ($this->debtorGroupBox9 as $kodenr => $box9) {
+            self::rows("UPDATE grupper SET box9 = $1 WHERE art = 'DG' AND kodenr = $2 AND fiscal_year = $3", [$box9, (string)$kodenr, self::$fx->regnaar()]);
+        }
+        $this->items = $this->debtors = $this->debtorGroupBox9 = [];
         $this->removeSetup();
     }
 
@@ -67,6 +76,7 @@ final class OrderLinePreviewVatRateTest extends CharacterizationTestCase
         self::rows("DELETE FROM settings WHERE var_name = 'vatPrivateCustomers' AND var_grp = 'ordre'");
         self::rows("DELETE FROM settings WHERE var_name = 'maxDepVatRate_" . self::DEPARTMENT . "'");
         self::rows("DELETE FROM grupper WHERE art = 'SM' AND kodenr IN ($1, $2) AND fiscal_year = $3", [self::VAT_CODE, self::DEPARTMENT, $year]);
+        self::rows("DELETE FROM grupper WHERE art = 'AFD' AND kodenr IN ($1, $2, $3)", [self::DEPARTMENT, self::OTHER_DEPARTMENT, self::UNLISTED_DEPARTMENT]);
         self::rows("DELETE FROM grupper WHERE art = 'VG' AND kodenr = $1 AND fiscal_year = $2", [self::ITEM_GROUP, $year]);
         self::rows('DELETE FROM kontoplan WHERE kontonr = $1 AND regnskabsaar = $2', [self::ACCOUNT, $year]);
     }
@@ -227,5 +237,89 @@ final class OrderLinePreviewVatRateTest extends CharacterizationTestCase
 
         $this->assertSame('125,00', $result['preview']);
         $this->assertSame('125,00', $result['shown']);
+    }
+
+    /**
+     * Department 7 with the setting maxDepVatRate_7 and its own sales VAT code 7 at $rate (with code 61's VAT account),
+     * and the departments $listed (grupper art 'AFD', in this order) that the order form lists.
+     *
+     * @param list<string> $listed
+     */
+    private function departments(string $rate, array $listed): void
+    {
+        $year = self::$fx->regnaar();
+        $this->assertSame([], self::rows("SELECT kodenr FROM grupper WHERE art = 'AFD'"), 'the tenant has no departments of its own');
+        $sm = self::one("SELECT box1 FROM grupper WHERE art = 'SM' AND kodenr = $1 AND fiscal_year = $2", [self::VAT_CODE, $year]);
+        self::copyRow('grupper', "art = 'SM' AND kodenr = $1 AND fiscal_year = $2", [self::VAT_CODE, $year],
+            ['kodenr' => self::DEPARTMENT, 'box1' => (string)$sm['box1'], 'box2' => $rate]);
+        self::rows("INSERT INTO settings (var_name, var_grp, var_value) VALUES ('maxDepVatRate_" . self::DEPARTMENT . "', 'ordre', $1)", [$rate]);
+        foreach ($listed as $department) {
+            self::rows("INSERT INTO grupper (beskrivelse, kodenr, kode, art, box1, fiscal_year) VALUES ($1, $2, '', 'AFD', '', $3)", ['SST1245 afd ' . $department, $department, $year]);
+        }
+    }
+
+    /** @return array<string, array{string, string, list<string>, int, string, float, float}> department rate, stored department, listed departments, department Gem sends, shown price, stored rate, order rate after Gem */
+    public static function formDepartments(): array
+    {
+        return [
+            'one department: its hidden field sends it' => ['5', '0', [self::DEPARTMENT], 7, '105,00', 5.0, 25.0],
+            'two departments, none stored: the first is selected' => ['25', '0', [self::DEPARTMENT, self::OTHER_DEPARTMENT], 7, '125,00', 25.0, 25.0],
+            'a stored department that is not listed: the first is selected and the order takes its rate' => ['30', self::UNLISTED_DEPARTMENT, [self::DEPARTMENT, self::OTHER_DEPARTMENT], 7, '130,00', 30.0, 30.0],
+        ];
+    }
+
+    /**
+     * The order's own department is 0 or not among the listed ones, so the form sends another department with Gem
+     * than the stored one. Gem gives the line that department's rate (12 % sales account), as the preview must.
+     *
+     * @param list<string> $listed
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('formDepartments')]
+    public function test_the_preview_uses_the_department_the_form_sends(string $rate, string $stored, array $listed, int $sent, string $shownPrice, float $storedRate, float $orderRate): void
+    {
+        $item = $this->item('12');
+        $this->departments($rate, $listed);
+        $orderId = $this->emptyOrder();
+        self::rows('UPDATE ordrer SET afd = $1 WHERE id = $2', [(int)$stored, $orderId]);
+
+        $picked = $this->page("id=$orderId&vare_id={$item['id']}");
+        $this->assertSame((string)$sent, PageForm::fields($picked['html'], 'ordre')['afd'] ?? '', 'the department the form sends with Gem');
+        $result = $this->pickSaveAndShow($orderId, $item['id']);
+
+        $order = self::one('SELECT afd, momssats::float8 AS momssats FROM ordrer WHERE id = $1', [$orderId]);
+        $this->assertSame($sent, (int)$order['afd'], 'Gem stores that department');
+        $this->assertEqualsWithDelta($orderRate, (float)$order['momssats'], 0.001, 'the order\'s rate after Gem');
+        $this->assertEqualsWithDelta(100.0, $result['net'], 0.001);
+        $this->assertEqualsWithDelta($storedRate, $result['rate'], 0.001, 'the department\'s rate, not the account\'s 12');
+        $this->assertSame($shownPrice, $result['shown']);
+        $this->assertSame($shownPrice, $result['preview'], 'the preview uses the department Gem uses');
+    }
+
+    /** A debtor group with reverse charge and an item group with reverse charge: the line is shown without VAT. */
+    public function test_a_reverse_charge_line_is_previewed_without_vat(): void
+    {
+        $year = self::$fx->regnaar();
+        $item = $this->item('12');
+        self::rows("UPDATE grupper SET box6 = 'on' WHERE art = 'VG' AND kodenr = $1 AND fiscal_year = $2", [self::ITEM_GROUP, $year]);
+        $orderId = $this->emptyOrder();
+        $group = self::one('SELECT g.kodenr, g.box9 FROM grupper g JOIN adresser a ON a.gruppe::text = g.kodenr::text JOIN ordrer o ON o.konto_id = a.id WHERE o.id = $1 AND g.art = \'DG\' AND g.fiscal_year = $2', [$orderId, $year]);
+        $this->assertNotNull($group, 'the test customer has a debtor group');
+        $this->debtorGroupBox9[(string)$group['kodenr']] ??= (string)($group['box9'] ?? '');
+        self::rows("UPDATE grupper SET box9 = 'on' WHERE art = 'DG' AND kodenr = $1 AND fiscal_year = $2", [(string)$group['kodenr'], $year]);
+
+        $result = $this->pickSaveAndShow($orderId, $item['id']);
+
+        $this->assertEqualsWithDelta(100.0, $result['net'], 0.001);
+        $this->assertSame('100,00', $result['shown'], 'a reverse-charge line is shown without VAT');
+        $this->assertSame('100,00', $result['preview'], 'and previewed without VAT');
+    }
+
+    public function test_the_department_the_form_sends(): void
+    {
+        $this->assertSame(0, order_form_department(5, [array()]), 'no departments: no field, Gem uses the stored one');
+        $this->assertSame(7, order_form_department(0, ['7']), 'one department: its hidden field');
+        $this->assertSame(8, order_form_department(8, ['7', '8']), 'the order\'s own department is selected');
+        $this->assertSame(7, order_form_department(9, ['7', '8']), 'else the first one');
+        $this->assertSame(7, order_form_department(0, ['7', '8']));
     }
 }
