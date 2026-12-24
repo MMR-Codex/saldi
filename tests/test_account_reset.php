@@ -1,5 +1,5 @@
 <?php
-// --- tests/test_account_reset.php --- 2026-11-24 ---
+// --- tests/test_account_reset.php --- 2026-12-19 ---
 // Copyright (c) 2003-2026 Danosoft ApS
 // 20260916 CDX/PHR Verify reset scope and preservation options without database writes.
 // 20260916 CDX/PHR Verify item texts follow the keep-items option.
@@ -9,6 +9,8 @@
 // 20261118 CL/MMR SST-1016 Verify the session update leaves the customer sessions (rettigheder '0', regnskabsaar 0) at year 0.
 // 20261118 CL/MMR SST-1016 The PostgreSQL check uses the shared test database helper (SALDI_CHAR_MASTER_DB); SALDI_CHAR_PGPORT is passed on as PGPORT, an explicit PGPORT wins.
 // 20261124 CL/ASR Verify the CRM's deals, meetings and participants are reset and a user's calendar feed (crm_ical) is not.
+// 20261219 CL/ASR From #1131's review: verify the postings are counted under the lock and returned, and that a failed session update after the commit comes back as a warning, not an exception.
+//                 Begin, lock, count, truncate and commit come in that order in webservice mode, and a failed lock rolls back before anything is deleted.
 require_once(__DIR__ . '/../systemdata/resetAccount.php');
 error_reporting(E_ALL);
 set_error_handler(function ($severity, $message, $file, $line) {
@@ -49,12 +51,33 @@ function db_escape_string($value) {
 }
 function db_modify($sql, $trace, $global = false) {
 	$GLOBALS['resetStatementsIssued'][] = $sql;
+	$GLOBALS['resetTrace'][] = $sql . (empty($GLOBALS['webservice']) ? '' : ' [ws]');
+	if (!$global && isset($GLOBALS['resetFailSql']) && $GLOBALS['resetFailSql'] === $sql) return "1\tfejl";
 	$GLOBALS['resetSessionTestCall'] = array($sql, $global);
-	return "0\tquery accepted";
+	if ($global) $GLOBALS['resetSessionWebservice'] = !empty($GLOBALS['webservice']);
+	return ($global && !empty($GLOBALS['resetFailSession'])) ? "1\tfejl" : "0\tquery accepted";
 }
 function db_select($sql, $trace) {
 	$GLOBALS['resetStatementsIssued'][] = $sql;
-	return null;
+	$GLOBALS['resetTrace'][] = $sql;
+	return $sql; # the handle is the query; db_fetch_array() answers it from $GLOBALS['resetRows']
+}
+function db_fetch_array($handle) {
+	foreach ($GLOBALS['resetRows'] as $prefix => $rows) {
+		if (strpos((string)$handle, $prefix) !== false) {
+			return array_shift($GLOBALS['resetRows'][$prefix]) ?: false;
+		}
+	}
+	return false;
+}
+function transaktion($what) {
+	$GLOBALS['resetTrace'][] = "tx:$what";
+}
+/** The trace without the steps that do not matter for the order: the table list, the year setup (grupper) and the session update. */
+function resetOrderedTrace() {
+	return array_values(array_filter($GLOBALS['resetTrace'], function ($step) {
+		return strpos($step, 'information_schema') === false && strpos($step, 'grupper') === false && strpos($step, 'online') === false;
+	}));
 }
 resetAccountSessionYear('test_41');
 resetCheck($GLOBALS['resetSessionTestCall'] === array("UPDATE online SET regnskabsaar='1' WHERE db='test_41' AND NOT (COALESCE(rettigheder, '') = '0' AND COALESCE(regnskabsaar, -1) = 0)", true), 'Session update must target only this tenant in the master database and skip the customer sessions');
@@ -97,6 +120,51 @@ foreach (array('mysql', 'mysqli', 'MySQLi') as $dbType) {
 	resetCheck($GLOBALS['resetStatementsIssued'] === array(), 'Reset on ' . $dbType . ' must refuse before issuing any statement');
 }
 echo "OK: MySQL/MariaDB reset refused before any statement is issued.\n";
+
+// The PostgreSQL path: the postings are counted after the lock and returned, and a failed session update after the
+// commit is a warning, because the ledger is reset by then (review #1131).
+foreach (array(false, true) as $failSession) {
+	$GLOBALS['resetStatementsIssued'] = array();
+	$GLOBALS['resetTrace'] = array();
+	$GLOBALS['resetFailSession'] = $failSession;
+	$GLOBALS['resetRows'] = array(
+		'information_schema.tables' => array(array('table_name' => 'transaktioner'), array('table_name' => 'grupper')),
+		'count(*) AS n FROM transaktioner' => array(array('n' => '5')),
+		"FROM grupper WHERE art='RA'" => array(array('kodenr' => '1', 'box1' => '1', 'box2' => '2026', 'box3' => '12', 'box4' => '2026', 'box10' => '')),
+	);
+	$warning = 'unset';
+	$deleted = resetAccount(false, false, 'postgresql', 'test_41', $warning);
+	$expected = array('tx:begin', 'LOCK TABLE transaktioner IN ACCESS EXCLUSIVE MODE [ws]', 'SELECT count(*) AS n FROM transaktioner', 'TRUNCATE transaktioner RESTART IDENTITY [ws]', 'tx:commit');
+	resetCheck(resetOrderedTrace() === $expected, 'Begin, lock, count, truncate and commit, in that order and in webservice mode: ' . implode(' | ', resetOrderedTrace()));
+	resetCheck($deleted === 5, 'The counted postings are returned');
+	resetCheck($GLOBALS['resetSessionWebservice'] === true, 'The session update runs in webservice mode, so a failure cannot end the request');
+	resetCheck(empty($GLOBALS['webservice']), 'Webservice mode is switched off again afterwards');
+	if ($failSession) {
+		resetCheck(strpos($warning, 'nulstillet') !== false, 'A failed session update comes back as a warning');
+	} else {
+		resetCheck($warning === '', 'No warning when the session update succeeds');
+	}
+}
+$GLOBALS['resetFailSession'] = false;
+echo "OK: postings counted under the lock and returned; a failed session update after the commit is a warning.\n";
+
+// A failed lock (a cancelled wait) is returned in webservice mode: the reset rolls back and throws before deleting anything (review #1131).
+$GLOBALS['resetTrace'] = array();
+$GLOBALS['resetFailSql'] = 'LOCK TABLE transaktioner IN ACCESS EXCLUSIVE MODE';
+$GLOBALS['resetRows'] = array(
+	'information_schema.tables' => array(array('table_name' => 'transaktioner'), array('table_name' => 'grupper')),
+);
+$thrown = '';
+try {
+	resetAccount(false, false, 'postgresql', 'test_41');
+} catch (RuntimeException $e) {
+	$thrown = $e->getMessage();
+}
+$GLOBALS['resetFailSql'] = null;
+resetCheck($thrown !== '', 'A failed lock must make the reset throw');
+resetCheck(resetOrderedTrace() === array('tx:begin', 'LOCK TABLE transaktioner IN ACCESS EXCLUSIVE MODE [ws]', 'tx:rollback'), 'A failed lock rolls back before any statement deletes: ' . implode(' | ', resetOrderedTrace()));
+resetCheck(empty($GLOBALS['webservice']), 'Webservice mode is switched off again after a failed reset');
+echo "OK: a failed lock rolls the reset back and is reported, not ending the request.\n";
 
 // SST-1016: the reset's session update on a real PostgreSQL online table (a TEMP table, gone with the connection).
 // Three staff and two customer sessions (Mit salg 3024, booking) on the reset account, plus another account's rows;

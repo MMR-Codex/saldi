@@ -1,6 +1,7 @@
 <?php
 
 include_once __DIR__ . '/../../../includes/stdFunc/accountHasEntries.php';
+include_once __DIR__ . '/../../../includes/stdFunc/getKontaktEmail.php'; // kontakt_email_primary()
 
 class CustomerModel
 {
@@ -38,6 +39,8 @@ class CustomerModel
     private $gruppe;
     private $kontonr;
     private $kontakt_emails = [];
+    private $kontakt_emails_given = false; // the request sent contactEmails
+    private $email_given = false; // the request sent email
 
     /**
      * Constructor - can create an empty customer or load an existing one by ID
@@ -216,8 +219,12 @@ class CustomerModel
                 // Check if update was successful
                 if ($resultArray[0] == "0") {
                     // Save kontakt_emails if they were set
-                    if (!empty($this->kontakt_emails)) {
+                    // 20261222 CL/SS SST-1225 Only when the request sent them: the list loaded with the customer was saved
+                    // again on every PUT (notes only, say), which gave the rows new ids and synced the first one to adresser.email.
+                    if ($this->kontakt_emails_given && !empty($this->kontakt_emails)) {
                         $this->saveKontaktEmails();
+                    } elseif ($this->email_given) {
+                        $this->saveMainKontaktEmail();
                     }
                     return true; // Update successful
                 }
@@ -485,9 +492,55 @@ class CustomerModel
         }
 
         // Sync primary email back to adresser.email for backward compatibility
-        $r = db_fetch_array(db_select("SELECT email FROM kontakt_emails WHERE konto_id = '$this->id' ORDER BY id LIMIT 1", __FILE__ . " linje " . __LINE__));
-        $sync_email = $r ? db_escape_string($r['email']) : '';
-        db_modify("UPDATE adresser SET email = '$sync_email' WHERE id = '$this->id'", __FILE__ . " linje " . __LINE__);
+        // 20261222 CL/SS SST-1225 Only the main e-mail (type hoved or no type), wherever it is in the list. Without one,
+        // adresser.email keeps what the request's email set: a typed address (Ordre, Faktura) never becomes the customer's e-mail.
+        // The response gives the e-mail saved, not the one the request sent (CodeRabbit).
+        $primary = kontakt_email_primary($this->id);
+        if ($primary !== '') {
+            $sync_email = db_escape_string($primary);
+            db_modify("UPDATE adresser SET email = '$sync_email' WHERE id = '$this->id'", __FILE__ . " linje " . __LINE__);
+            $this->email = $primary;
+        }
+    }
+
+    /**
+     * A PUT with email but without contactEmails: the main contact e-mail (type hoved or no type) gets the new address,
+     * or is removed when the email is empty, as the customer card's E-mail field does; then a second main row, if any,
+     * becomes the customer e-mail. The other rows are kept.
+     * 20261222 CL/SS SST-1225 Without it, the lookups kept the old main row while adresser.email had the new address (CodeRabbit).
+     */
+    private function saveMainKontaktEmail()
+    {
+        if (!$this->id) return;
+        $konto_id = (int)$this->id;
+        $r = db_fetch_array(db_select("SELECT id FROM kontakt_emails WHERE konto_id = '$konto_id' AND " . kontakt_email_primary_sql() . " ORDER BY id LIMIT 1", __FILE__ . " linje " . __LINE__));
+        if (!$r) return;
+        $main_id = (int)$r['id'];
+        $raw = trim((string)$this->email);
+        $email = db_escape_string($raw);
+        if ($email !== '') {
+            db_modify("UPDATE kontakt_emails SET email = '$email' WHERE id = '$main_id'", __FILE__ . " linje " . __LINE__);
+        } else {
+            db_modify("DELETE FROM kontakt_emails WHERE id = '$main_id'", __FILE__ . " linje " . __LINE__);
+            // A second main row becomes the customer e-mail, as on the card, so adresser.email and the lookups agree.
+            $next = kontakt_email_primary($konto_id);
+            if ($next !== '') {
+                $next_sql = db_escape_string($next);
+                db_modify("UPDATE adresser SET email = '$next_sql' WHERE id = '$konto_id'", __FILE__ . " linje " . __LINE__);
+                $this->email = $next;
+            }
+        }
+        // The response lists the rows as saved.
+        foreach ($this->kontakt_emails as $k => $entry) {
+            if (is_array($entry) && (int)($entry['id'] ?? 0) === $main_id) {
+                if ($raw !== '') {
+                    $this->kontakt_emails[$k]['email'] = $raw;
+                } else {
+                    unset($this->kontakt_emails[$k]);
+                }
+            }
+        }
+        $this->kontakt_emails = array_values($this->kontakt_emails);
     }
 
     // Getters
@@ -519,7 +572,11 @@ class CustomerModel
     // Setters for required fields
     public function setFirmanavn($firmanavn) { $this->firmanavn = $firmanavn; }
     public function setTlf($tlf) { $this->tlf = $tlf; }
-    public function setEmail($email) { $this->email = $email; }
+    public function setEmail($email)
+    {
+        $this->email = $email;
+        $this->email_given = true;
+    }
     public function setArt($art) { $this->art = $art; }
 
     // Setters for optional fields
@@ -552,5 +609,9 @@ class CustomerModel
     public function setLevTlf($lev_tlf) { $this->lev_tlf = $lev_tlf; }
     public function setLevEmail($lev_email) { $this->lev_email = $lev_email; }
     public function setLevLand($lev_land) { $this->lev_land = $lev_land; }
-    public function setKontaktEmails($kontakt_emails) { $this->kontakt_emails = $kontakt_emails; }
+    public function setKontaktEmails($kontakt_emails)
+    {
+        $this->kontakt_emails = $kontakt_emails;
+        $this->kontakt_emails_given = true;
+    }
 }
