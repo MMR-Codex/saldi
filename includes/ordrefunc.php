@@ -258,6 +258,7 @@
 // 20261221 CL/SZ SST-1167 CodeRabbit: bogfor() gives opret_ordrelinje() the surcharge at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
 // 20261224 CL/MMR SST-1201 CodeRabbit on #1540: find_pris() takes $normalizeEncoding for db_escape_string(), so an item number read from the database keeps its bytes on a LATIN9 ledger.
+//                 Its price-label masks are escaped too, and its one-line if bodies have braces (Codex).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -3728,12 +3729,12 @@ function find_pris($varenr, bool $normalizeEncoding = true)
 	$tt = date("H:i:s");
 	# 20140704 ->
 	if (is_numeric($varenr) && strlen($varenr) == '13') {
-		$tmp = substr($varenr, 0, 7) . "XXXXXX";
+		$tmp = db_escape_string(substr($varenr, 0, 7) . "XXXXXX");
 		if ($r = db_fetch_array(db_select("select salgspris,gruppe from varer where stregkode = '$tmp'", __FILE__ . " linje " . __LINE__))) {
 			$pris = substr($varenr, 7, 5) / 100;
 			$vg = $r['gruppe'];
 		} else {
-			$tmp = substr($varenr, 0, 6) . "XXXXXXX";
+			$tmp = db_escape_string(substr($varenr, 0, 6) . "XXXXXXX");
 			if ($r = db_fetch_array(db_select("select salgspris,gruppe from varer where stregkode = '$tmp'", __FILE__ . " linje " . __LINE__))) {
 				$pris = substr($varenr, 7, 5) / 100;
 				$vg = $r['gruppe'];
@@ -3752,10 +3753,12 @@ function find_pris($varenr, bool $normalizeEncoding = true)
 		$special_to_date = $r['special_to_date'];
 		$special_from_time = $r['special_from_time'];
 		$special_to_time = $r['special_to_time'];
-		if ($special_from_date < $dd && $special_from_time != '00:00:00')
+		if ($special_from_date < $dd && $special_from_time != '00:00:00') {
 			$special_from_time = '00:00:00'; #20160909
-		if ($special_to_date > $dd && $special_to_time == '00:00:00')
+		}
+		if ($special_to_date > $dd && $special_to_time == '00:00:00') {
 			$special_to_time = '23:59:59'; #20160909
+		}
 		$ugedag = date('N');
 		$uxtid = date("U");
 		$tidspkt = date("H:i:s");
@@ -3786,8 +3789,9 @@ function find_pris($varenr, bool $normalizeEncoding = true)
 				$qtxt = "select box2 from  grupper where art = '$art' and kodenr='$kodenr'";
 				$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 				$varemomssats = $r['box2'];
-				if ($momssats < $varemomssats)
+				if ($momssats < $varemomssats) {
 					$varemomssats = $momssats;
+				}
 				$pris += $pris / 100 * $varemomssats;
 				#			}
 			}
