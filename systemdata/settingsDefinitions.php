@@ -1,5 +1,5 @@
 <?php
-// ----------------systemdata/settingsDefinitions.php --- Settings registry v2 --- 2026-11-30 ----
+// ----------------systemdata/settingsDefinitions.php --- Settings registry v2 --- 2026-12-21 ----
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -95,6 +95,7 @@
 // 20261119 CL/ASR Omgående bogføring of sales and of purchase orders (DIV/3 box5) can be switched on but no longer off (owner, 19 Nov 2026): 'locked_if' 'stays_on' with a lock text, and a Læs mere that says so and asks for the invoices waiting for Hent first.
 // 20261119 CL/ASR Omgående bogføring of sales or of purchase orders is not switched on while invoices of that kind wait at status 3 for Hent ordrer ('validate' 'hent_first'), with a message to fetch them into a cash journal first. The rule names the other setting, so the last one that is off is not switched on while invoices of the other kind wait either.
 // 20261130 CL/MMR SST-1052 Finans › Bilagsopbevaring: FTP server, user, password and folders are refused with a line break or other control character (folders also with ";").
+// 20261221 CL/SZ SST-749 Kassekladde & betalinger › Betalingslister: Nordea-aftalenummer and Nordea signer-id, written in the «Nordea (ISO 20022)» payment file.
 //
 // Storage encodings mirror the current writer (risk review R23):
 //   onEmpty  'on' / ''        onOff  'on' / 'off'        oneZero  '1' / '0'        raw  as typed
@@ -941,6 +942,14 @@ if (!function_exists('getSettingsSections')) {
 				'options' => array('' => 2541, 'B' => 1266, 'D' => 5985, 'K' => 607),
 				'storage' => array('grupper', 'DIV', 2, 'box10', 'raw', 'row_name' => 'Div_valg'), 'legacy' => $divvalg,
 				'keywords' => array('betalingslister', 'payment lists', 'erh', 'bank')),
+			'finance.cash_journal.nordea_agreement' => array('sub' => 'payments', 'type' => 'text', 'label' => 'settings.nordea_agreement|Nordea-aftalenummer', 'maxlength' => 18,
+				'help' => 'settings.nordea_agreement_help|Aftalenummeret med Nordea, 8 til 18 cifre. Det skrives i betalingsfilen «Nordea (ISO 20022)».', 'default' => '',
+				'storage' => array('settings', 'payment_list', 'nordeaAgreement', 'raw'), 'validate' => array('no_control_chars'),
+				'keywords' => array('nordea', 'aftalenummer', 'agreement', 'iso 20022', 'pain.001', 'betalingsfil')),
+			'finance.cash_journal.nordea_signer' => array('sub' => 'payments', 'type' => 'text', 'label' => 'settings.nordea_signer|Nordea signer-id', 'maxlength' => 35,
+				'help' => 'settings.nordea_signer_help|Signer-id som aftalt med Nordea. Det skrives i betalingsfilen «Nordea (ISO 20022)».', 'default' => '',
+				'storage' => array('settings', 'payment_list', 'nordeaSigner', 'raw'), 'validate' => array('no_control_chars'),
+				'keywords' => array('nordea', 'signer', 'signer-id', 'iso 20022', 'pain.001', 'betalingsfil')),
 			'finance.cash_journal.payment_days' => array('sub' => 'due', 'type' => 'int', 'label' => 2733, 'help' => 2734, 'default' => '', 'empty_ok' => true, 'unit' => 5025,
 				'storage' => array('settings', 'payment_list', 'paymentDays', 'raw'), 'legacy' => array(2732),
 				'keywords' => array('betalingsfrist', 'betalingsdage', 'payment days', 'forfald', 'due date')),
