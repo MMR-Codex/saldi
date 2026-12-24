@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -317,6 +317,8 @@
 // 20261218 CL/MMR Merged master into MB-178.
 // 20261223 CL/MMR SST-1063 Review: the alert for a line that could not be added converts its text from ISO-8859-15 only when it is not valid UTF-8.
 //                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
+// 20261224 CL/MMR SST-1243 A line price that is no number (e.g. «100,00 kr.») is no longer saved as 0,00 without a word: the line keeps its price, a new line gets the item's price, and an alert shows what was typed.
+//                 Fakturér then only saves, as when Antal is regulated. The else branches in the price block have braces.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -2183,22 +2185,51 @@ if ($b_submit) {
 		$beskrivelse[$x] = str_replace(chr(9), ' ', $beskrivelse[$x]);
 		$y = "pris" . $x;
 		if ($x != 0 || (isset($_POST[$y]) && strlen($_POST[$y]))) {
-			if (strpos($_POST[$y], "(") && strpos($_POST[$y], ")")) {
-				list($pris[$x], $kp) = explode("(", $_POST[$y]);
-				$pris[$x] = usdecimal($pris[$x], 3);
+			$priceText = (string)ifset($_POST, $y, ''); // SST-1243 the typed price, without a cost in parentheses below
+			if (strpos($priceText, "(") && strpos($priceText, ")")) {
+				list($priceText, $kp) = explode("(", $priceText);
+				$pris[$x] = usdecimal($priceText, 3);
 				$kp = str_replace(")", "", $kp);
 				if ($kp == "!") {
 					if ($vare_id[$x]) { #20170906
 						$r = db_fetch_array(db_select("select kostpris from varer where id='$vare_id[$x]'", __FILE__ . " linje " . __LINE__));
 						$kostpris[$x] = $r['kostpris']; # *100/$valutakurs;
 					}
-				} else $kostpris[$x] = usdecimal($kp, 2);
+				} else {
+					$kostpris[$x] = usdecimal($kp, 2);
+				}
 				#        if ($kostpris[$x] && $linje_id[$x]) {
 				#          db_modify("update ordrelinjer set kostpris='$kostpris[$x]' where id = '$linje_id[$x]'",__FILE__ . " linje " . __LINE__);
 				#        }
-			} else $pris[$x] = usdecimal($_POST[$y], 3);
+			} else {
+				$pris[$x] = usdecimal($priceText, 3);
+			}
 			if ($incl_moms && !$momsfri[$x] && !$omvbet[$x]) {
 				$pris[$x] = afrund(($pris[$x] / (100 + $varemomssats[$x]) * 100), 3);
+			}
+			// SST-1243 a price that is no number (e.g. 100,00 kr.) is not saved as 0: usdecimal() reads it as 0.
+			// A line keeps the price it has, a new line is read as with an empty field (an item gets its own price), and the user is told.
+			if (!orderPriceIsNumber($priceText)) {
+				$txt = '';
+				if ($x) {
+					$qtxt = "select pris from ordrelinjer where id = '" . (int)ifset($linje_id, $x, 0) . "' and ordre_id = '" . (int)$id . "'";
+					if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+						$pris[$x] = $r['pris'];
+					}
+					$txt = findtekst('debtor.order.price_not_a_number_kept|Prisen er ikke et tal og er ikke gemt. Linjen beholder sin pris. Skriv kun tallet, fx 100,00. Du skrev:', $sprog_id);
+				} else {
+					$pris[0] = NULL;
+					if ($varenr[0] !== '') { // a text line without an item number has no price to keep
+						$txt = findtekst('debtor.order.price_not_a_number_new|Prisen på den nye linje er ikke et tal og er ikke gemt. Linjen får varens pris, som når feltet er tomt. Skriv kun tallet, fx 100,00. Du skrev:', $sprog_id);
+					}
+				}
+				if ($txt !== '') {
+					$alertJs = jsString(array($txt, ' ', trim($priceText)));
+					print "<script>window.addEventListener('load', function () { alert($alertJs); });</script>\n";
+					if ($b_submit == "doInvoice") {
+						$b_submit = "Gem"; // as when Antal is regulated: the order is not invoiced with a price the user did not mean
+					}
+				}
 			}
 		}
 		$y = "raba" . $x;
@@ -7531,6 +7562,22 @@ function orderIsWebshopOrder($orderId) {
 	$qtxt = "select shop_id from ordrer where id = '$orderId'";
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 	return $r && (int)$r['shop_id'] !== 0;
+}
+
+/**
+ * Whether a typed order line price reads as a number the way usdecimal() reads it (SST-1243): Danish (1.000,50),
+ * plain (100) or empty. usdecimal() gives 0 for anything else, e.g. «100,00 kr.» or «1 000,00».
+ *
+ * @param string $text the typed price, without a cost in parentheses
+ * @return bool true when usdecimal() reads the text as the number it shows (or it is empty)
+ */
+function orderPriceIsNumber($text)
+{
+	$text = trim((string)$text);
+	if ($text === '') {
+		return true;
+	}
+	return is_numeric(str_replace(",", ".", str_replace(".", "", $text)));
 }
 
 /**
