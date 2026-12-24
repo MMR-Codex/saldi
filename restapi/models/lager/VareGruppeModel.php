@@ -42,6 +42,11 @@ class VareGruppeModel
     private $sentFields = array();
     // Account property => the value a setter was given
     private $sentAccounts = array();
+    // 20261224 CL/MMR SST-1229 GET showed an account the chart of accounts does not hold as an object of nulls, so the stored number was not shown,
+    //                 and the accounts were looked up in the global fiscal year, also for a group of another year.
+    //                 The account objects are now loaded in the group's own fiscal year, and an account that year does not hold shows its stored number.
+    // Account property => the account number stored in its column (or just saved), for each filled slot
+    private $accountNumbers = array();
 
     /**
      * Constructor - can create an empty Vare or load an existing one by ID
@@ -85,14 +90,9 @@ class VareGruppeModel
             $this->batch = $r['box9'];
             $this->operation = $r['box10'];
 
-            $this->buyAccount = $r['box3'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box3']) : NULL;
-            $this->sellAccount = $r['box4'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box4']) : NULL;
-            $this->buyEuAccount = $r['box11'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box11']) : NULL;
-            $this->sellEuAccount = $r['box12'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box12']) : NULL;
             // 20261105 CL/LH buyOutsideEuAccount is box13 (Alt. varekøbskonto uden for EU), the slot save() writes.
             //                Both loaders read box2 (Lagertræk), so GET showed that account and a PUT without the field copied it into box13.
-            $this->buyOutsideEuAccount = $r['box13'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box13']) : NULL;
-            $this->sellOutsideEuAccount = $r['box14'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box14']) : NULL;
+            $this->loadAccounts($r);
 
             return true;
         }
@@ -125,12 +125,7 @@ class VareGruppeModel
             $this->batch = $r['box9'];
             $this->operation = $r['box10'];
 
-            $this->buyAccount = $r['box3'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box3']) : NULL;
-            $this->sellAccount = $r['box4'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box4']) : NULL;
-            $this->buyEuAccount = $r['box11'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box11']) : NULL;
-            $this->sellEuAccount = $r['box12'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box12']) : NULL;
-            $this->buyOutsideEuAccount = $r['box13'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box13']) : NULL;
-            $this->sellOutsideEuAccount = $r['box14'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box14']) : NULL;
+            $this->loadAccounts($r);
 
             return true;
         }
@@ -180,8 +175,11 @@ class VareGruppeModel
             }
             $qtxt = "UPDATE grupper SET " . implode(', ', $set) . " WHERE id = " . (int)$this->id;
             $q = db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-            
-            return explode("\t", $q)[0] == "0";
+            if (explode("\t", $q)[0] != "0") {
+                return false;
+            }
+            $this->showAccounts($accounts, $year);
+            return true;
         } else {
             // Insert new item
             $accounts += array_fill_keys(array_values(self::$accountColumns), '');
@@ -242,8 +240,99 @@ class VareGruppeModel
                 $this->id = (int)$r['id'];
             }
             // If insert is successful, set the new ID
-            return explode("\t", $q)[0] == "0";
+            if (explode("\t", $q)[0] != "0") {
+                return false;
+            }
+            $this->showAccounts($accounts, $fiscal_year);
+            return true;
         }
+    }
+
+    /**
+     * Fill the six account properties from a grupper VG row, looked up in the group's own fiscal year
+     *
+     * @param array $r The grupper row (box3, box4, box11-box14 and fiscal_year)
+     * @return void
+     */
+    private function loadAccounts($r)
+    {
+        $stored = array();
+        foreach (self::$accountColumns as $column) {
+            $stored[$column] = (string)$r[$column];
+        }
+        $this->accountNumbers = array();
+        $this->showAccounts($stored, (int)$r['fiscal_year']);
+    }
+
+    /**
+     * Set the account properties GET and the save responses show from account numbers as they are stored
+     *
+     * @param array<string, string> $numbers grupper column => stored account number ('' for an empty slot); slots left out keep their number
+     * @param int $year Fiscal year of the group (0 means the global $regnaar)
+     * @return void
+     */
+    private function showAccounts($numbers, $year)
+    {
+        global $regnaar;
+
+        foreach ($numbers as $column => $number) {
+            $property = array_search($column, self::$accountColumns, true);
+            if ((string)$number === '') {
+                unset($this->accountNumbers[$property]);
+            } else {
+                $this->accountNumbers[$property] = (string)$number;
+            }
+        }
+        $year = (int)$year ? (int)$year : (int)$regnaar;
+        foreach (self::$accountColumns as $property => $column) {
+            $this->$property = isset($this->accountNumbers[$property]) ? self::accountInYear($this->accountNumbers[$property], $year) : NULL;
+        }
+    }
+
+    /**
+     * The account with this number in the chart of accounts of a fiscal year
+     *
+     * @param string $number Account number as a grupper box stores it
+     * @param int $year Fiscal year (kodenr of a grupper RA row)
+     * @return AccountModel|null null when the number is not digits only or the year has no such account
+     */
+    private static function accountInYear($number, $year)
+    {
+        global $regnaar;
+
+        // AccountModel puts the number unquoted in SQL and looks it up in the global fiscal year
+        if (!preg_match('/\A[0-9]{1,15}\z/', $number)) {
+            return NULL;
+        }
+        $globalYear = $regnaar;
+        $regnaar = (int)$year;
+        try {
+            $account = new AccountModel(NULL, $number);
+        } finally {
+            $regnaar = $globalYear;
+        }
+        return $account->getId() !== NULL ? $account : NULL;
+    }
+
+    /**
+     * An account slot as GET answers it
+     *
+     * @param string $property Key of self::$accountColumns
+     * @return array|null The account, or for a stored number its fiscal year does not hold every key of an account with
+     *                    kontonr set to that number and the rest null; null for an empty slot
+     */
+    private function accountArray($property)
+    {
+        if ($this->$property instanceof AccountModel) {
+            return $this->$property->toArray();
+        }
+        if (!isset($this->accountNumbers[$property])) {
+            return NULL;
+        }
+        $number = $this->accountNumbers[$property];
+        $account = array_fill_keys(array_keys((new AccountModel())->toArray()), NULL);
+        $account['kontonr'] = preg_match('/\A[0-9]{1,15}\z/', $number) ? (int)$number : $number;
+        return $account;
     }
 
     /**
@@ -402,12 +491,12 @@ class VareGruppeModel
             'batch' => $this->batch == "on",
             'operation' => $this->operation == "on",
             'accounts' => array(
-                'buyAccount' => ($this->buyAccount !== NULL && is_object($this->buyAccount)) ? $this->buyAccount->toArray() : $this->buyAccount,
-                'sellAccount' => ($this->sellAccount !== NULL && is_object($this->sellAccount)) ? $this->sellAccount->toArray() : $this->sellAccount,
-                'buyEuAccount' => ($this->buyEuAccount !== NULL && is_object($this->buyEuAccount)) ? $this->buyEuAccount->toArray() : $this->buyEuAccount,
-                'sellEuAccount' => ($this->sellEuAccount !== NULL && is_object($this->sellEuAccount)) ? $this->sellEuAccount->toArray() : $this->sellEuAccount,
-                'buyOutsideEuAccount' => ($this->buyOutsideEuAccount !== NULL && is_object($this->buyOutsideEuAccount)) ? $this->buyOutsideEuAccount->toArray() : $this->buyOutsideEuAccount,
-                'sellOutsideEuAccount' => ($this->sellOutsideEuAccount !== NULL && is_object($this->sellOutsideEuAccount)) ? $this->sellOutsideEuAccount->toArray() : $this->sellOutsideEuAccount
+                'buyAccount' => $this->accountArray('buyAccount'),
+                'sellAccount' => $this->accountArray('sellAccount'),
+                'buyEuAccount' => $this->accountArray('buyEuAccount'),
+                'sellEuAccount' => $this->accountArray('sellEuAccount'),
+                'buyOutsideEuAccount' => $this->accountArray('buyOutsideEuAccount'),
+                'sellOutsideEuAccount' => $this->accountArray('sellOutsideEuAccount')
             )
         );
     }
