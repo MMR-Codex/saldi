@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- includes/permissions.php --- ver 5.1.1 --- 2026.12.10 ---
+// ---- includes/permissions.php --- ver 5.1.1 --- 2026.12.24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -52,6 +52,8 @@
 //                 On a LATIN9 connection, which stores each byte as a character, the cut counts bytes.
 // 20261210 CL/MMR perm_ensure_an_administrator(): a company the migration left without any active Administrator (no user held every legacy right) gives Administrator once to the active users whose role may manage users and roles.
 //                 One transaction under the role lock with its settings marker permissions/admin_fallback.
+// 20261224 CL/MMR SST-1215 audit_log_cut() counts bytes on a PostgreSQL database whose server encoding is SQL_ASCII, which stores each byte as a character.
+//                 A long object id (varenr · beskrivelse with æøå) no longer fails its varchar(60) column there, so the entry is written.
 
 include_once(__DIR__ . '/permissionRegistry.php');
 include_once(__DIR__ . '/roleTransactions.php');
@@ -1314,7 +1316,9 @@ function audit_user_name(): string
 /**
  * $value cut to $width characters, as audit_log()'s column holds it. Text that is not UTF-8 is read as Windows-1252 first,
  * as db_escape_string() does for a UTF8 connection, so the cut counts the characters that reach the database. A LATIN9
- * connection ($db_encode not UTF8) stores every byte it is sent as a character, so there the cut counts bytes.
+ * connection ($db_encode not UTF8) stores every byte it is sent as a character, so there the cut counts bytes. A
+ * PostgreSQL database whose server encoding is SQL_ASCII does the same with a UTF8 connection (audit_log_db_counts_bytes()),
+ * so there the cut counts the bytes of the UTF-8 text and never splits a character.
  */
 function audit_log_cut($value, int $width): string
 {
@@ -1326,7 +1330,20 @@ function audit_log_cut($value, int $width): string
 	if (!mb_check_encoding($s, 'UTF-8')) {
 		$s = mb_convert_encoding($s, 'UTF-8', 'Windows-1252');
 	}
+	if (audit_log_db_counts_bytes()) {
+		return mb_strcut($s, 0, $width, 'UTF-8');
+	}
 	return mb_substr($s, 0, $width, 'UTF-8');
+}
+
+/**
+ * Whether the request's database stores every byte as a character: a PostgreSQL database created with ENCODING 'SQL_ASCII'.
+ * Its varchar(n) columns then hold n bytes, so a UTF-8 value of n characters with æ, ø, å or · does not fit.
+ */
+function audit_log_db_counts_bytes(): bool
+{
+	global $connection;
+	return $connection instanceof \PgSql\Connection && pg_parameter_status($connection, 'server_encoding') === 'SQL_ASCII';
 }
 
 /**
