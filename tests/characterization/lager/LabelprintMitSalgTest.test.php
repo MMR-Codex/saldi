@@ -15,7 +15,8 @@
 // History:
 // 20261218 CL/MMR Created (SST-1165).
 // 20261218 CL/MMR The class makes temp/<db>/ when a fresh checkout has none (Codex).
-// 20261224 CL/MMR Navigation files are removed without @, also the seeded user session's when the class made it; a temp/ the class made is removed whole (Codex r4).
+// 20261224 CL/MMR Navigation files are removed without @, also the seeded user session's when the class made it (Codex r4).
+// 20261224 CL/MMR Only the tenant's temp/<db>/ is removed whole; a temp/ the class made goes only when empty (Codex r5).
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -32,8 +33,11 @@ final class LabelprintMitSalgTest extends CharacterizationTestCase
     /** @var list<string> sessions the test opened the page with, whose online rows it removes */
     private array $sessions = [];
 
-    /** The temp folder the test made (temp/<db>/, or temp/ in a fresh checkout without it); removed again at the end. */
+    /** The tenant's temp folder (temp/<db>/), when the test made it; removed again at the end. */
     private static ?string $madeTempDir = null;
+
+    /** temp/ itself, when a fresh checkout had none; removed at the end only if nothing else is in it. */
+    private static ?string $madeTempParent = null;
 
     /** The seeded user session's navigation file, when it did not exist before the class (removed again at the end). */
     private static ?string $madeUserNavFile = null;
@@ -42,12 +46,14 @@ final class LabelprintMitSalgTest extends CharacterizationTestCase
     {
         parent::setUpBeforeClass();
         // A Saldi installation has temp/<db>/ (the label file is written there); a fresh checkout has not.
-        // When temp/ itself is missing, the class removes all of temp/ at the end (the page also writes logs there).
+        // Only the tenant's own folder is removed whole; temp/ is shared (other jobs and the page's logs), so a temp/
+        // the class made is removed at the end only when it is empty again.
         $temp = CharacterizationEnv::repoRoot() . '/temp';
         $dir = $temp . '/' . CharacterizationEnv::testDb();
         if (!is_dir($dir)) {
-            self::$madeTempDir = is_dir($temp) ? $dir : $temp;
+            self::$madeTempParent = is_dir($temp) ? null : $temp;
             mkdir($dir, 0777, true);
+            self::$madeTempDir = $dir;
         }
         // The logged-in cases open the page with the seeded session, and the page writes its navigation file.
         $userNav = self::navFile(CharacterizationEnv::sessionId());
@@ -70,6 +76,12 @@ final class LabelprintMitSalgTest extends CharacterizationTestCase
             }
             rmdir(self::$madeTempDir);
             self::$madeTempDir = null;
+        }
+        if (self::$madeTempParent !== null) {
+            if (is_dir(self::$madeTempParent) && count(scandir(self::$madeTempParent)) === 2) {
+                rmdir(self::$madeTempParent);
+            }
+            self::$madeTempParent = null;
         }
         parent::tearDownAfterClass();
     }
