@@ -66,6 +66,8 @@
 // 20261224 CL/MMR SST-1235 An apostrophe in E-mail, Telefon, Mobil, Hjemmeside, CVR-nr., Postnr, a bank field, betalingsbet/-dage or ERH stopped Gem with "Uforudset hændelse" (e.g. "Bank of St. John's").
 //                 These fields went into the insert and update as typed; they are now escaped like Navn and Adresse, and gruppe, id and the contact persons' ids are read as integers.
 //                 When no creditor was created (no name, or the number is taken), the card is drawn again with what was typed.
+// 20261224 CL/MMR SST-1236 A double quote in Postnr., E-mail, Hjemmeside, CVR-nr., Telefon, Mobil or a bank field cut the field off when the card was shown, and the next Gem saved what was left.
+//                 These fields are now encoded for the page like Navn and Adresse, and so are Navn, CVR-nr. and the bank fields of a new card opened from Create in the bill scan.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -394,31 +396,33 @@ if ($id > 0) {
 	$r = db_fetch_array($q);
 	$accountCard = $r ?: array(); // the row the fields are drawn from, for the form's version (account_card_version_field())
 	$kontonr = trim($r['kontonr']);
+	// SST-1236: Postnr., E-mail, Hjemmeside, CVR-nr., Telefon, Mobil and the bank fields are encoded for value="..." like Navn and Adresse;
+	// a double quote cut the field off, and the next Gem saved what was left
 	$firmanavn = htmlentities(trim($r['firmanavn']), ENT_COMPAT, $charset);
 	$addr1 = htmlentities(trim($r['addr1']), ENT_COMPAT, $charset);
 	$addr2 = htmlentities(trim($r['addr2']), ENT_COMPAT, $charset);
-	$postnr = trim($r['postnr']);
+	$postnr = htmlspecialchars(trim($r['postnr']), ENT_QUOTES, $charset);
 	$bynavn = htmlentities(trim($r['bynavn']), ENT_COMPAT, $charset);
 	$land = htmlentities(trim($r['land']), ENT_COMPAT, $charset);
 	$kontakt = htmlentities(trim($r['kontakt']), ENT_COMPAT, $charset);
-	$tlf = trim($r['tlf']);
-	$mobile = trim($r['mobile']);
-	$email = trim($r['email']);
-	$web = trim($r['web']);
+	$tlf = htmlspecialchars(trim($r['tlf']), ENT_QUOTES, $charset);
+	$mobile = htmlspecialchars(trim($r['mobile']), ENT_QUOTES, $charset);
+	$email = htmlspecialchars(trim($r['email']), ENT_QUOTES, $charset);
+	$web = htmlspecialchars(trim($r['web']), ENT_QUOTES, $charset);
 	$kreditmax = $r['kreditmax'];
 	$betalingsdage = $r['betalingsdage'];
 	$betalingsbet = trim($r['betalingsbet']);
-	$bank_navn = trim($r['bank_navn']);
-	$bank_reg = trim($r['bank_reg']);
-	$bank_konto = trim($r['bank_konto']);
-	$bank_fi = trim($r['bank_fi']);
+	$bank_navn = htmlspecialchars(trim($r['bank_navn']), ENT_QUOTES, $charset);
+	$bank_reg = htmlspecialchars(trim($r['bank_reg']), ENT_QUOTES, $charset);
+	$bank_konto = htmlspecialchars(trim($r['bank_konto']), ENT_QUOTES, $charset);
+	$bank_fi = htmlspecialchars(trim($r['bank_fi']), ENT_QUOTES, $charset);
 	$erh = trim($r['erh']);
-	$swift = trim($r['swift']);
+	$swift = htmlspecialchars(trim($r['swift']), ENT_QUOTES, $charset);
 	// SD-721: created from the CVR register / bank details read from an invoice
 	$bankUnconfirmed = isset($r['bank_unconfirmed']) ? trim((string)$r['bank_unconfirmed']) : '';
 	$autoCreated = isset($r['auto_created']) ? trim((string)$r['auto_created']) : '';
 	$autoCreatedBy = isset($r['auto_created_by']) ? (int)$r['auto_created_by'] : 0;
-	$cvrnr = trim($r['cvrnr']);
+	$cvrnr = htmlspecialchars(trim($r['cvrnr']), ENT_QUOTES, $charset);
 	$notes = htmlentities(trim($r['notes']), ENT_COMPAT, $charset);
 	$gruppe = trim($r['gruppe']);
 	$felt_1 = htmlentities(trim($r['felt_1']), ENT_COMPAT, $charset);
@@ -434,6 +438,13 @@ if ($id > 0) {
 	$autoCreatedBy = 0;
 	$betalingsdage = 8;
 	$betalingsbet = "Netto\n";
+	// SST-1236: a new card opened with values in the address (Create in the bill scan: ?cvrnr=...&firmanavn=...&bank_reg=...&bank_konto=...)
+	// shows them as given; a double quote cut the field off
+	foreach (array('firmanavn', 'cvrnr', 'bank_reg', 'bank_konto') as $field) {
+		if (isset($_GET[$field])) {
+			$$field = htmlspecialchars(is_string($_GET[$field]) ? $_GET[$field] : '', ENT_QUOTES, $charset);
+		}
+	}
 }
 $kontonrShown = $kontonr;
 if (!empty($keepTyped)) {
@@ -734,8 +745,9 @@ print "</tbody></table>"; #tabel 1.3 slut
 print "</td></tr>";
 print "</tbody></table>\n"; #tabel 1 slut
 print "<script language=\"javascript\" type=\"text/javascript\" src=\"../javascript/cvrapiopslag.js\"></script>\n";
-if (isset($_GET['cvrnr']) && $cvrnr) {
-	echo "<script type=\"text/javascript\">    cvrapi('$cvrnr', 'dk', 'vat');      </script>";
+if (isset($_GET['cvrnr']) && is_string($_GET['cvrnr']) && $cvrnr) {
+	// SST-1236: the lookup gets the CVR-nr. from the address as a JavaScript string ($cvrnr is encoded for the field above)
+	echo "<script type=\"text/javascript\">    cvrapi(" . jsString(array($_GET['cvrnr'])) . ", 'dk', 'vat');      </script>";
 }
 
 
