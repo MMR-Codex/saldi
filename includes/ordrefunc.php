@@ -260,6 +260,7 @@
 //                 The order page is unchanged. Braces added to the brace-less bodies in levering().
 //                 The order id is cast, and the order's ref and a returned serial number are escaped before they go into SQL (Codex).
 //                 A return line without a credited line (empty or 0) takes back no serial number; with one, the found rows must all be the item's marked from that line, else none (Codex rounds 2-5).
+//                 A serial number with a quote or a backslash, whose copy insert always failed, is a return stop instead of an SQL error (Codex round 6).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -579,7 +580,10 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 						while ($q && ($row = db_fetch_array($q))) {
 							# SST-1239 every row must be this item's serial number marked from the credited line. Another sale's
 							# mark or another item's means the selection is not this line's: nothing is taken back, the stop answers.
-							if ((int) $row['vare_id'] != (int) $vare_id[$x] || (int) $row['salgslinje_id'] != -1 * (int) $kred_linje_id[$x]) {
+							# A serial number with a quote or a backslash never got past the copy below before (its unescaped
+							# insert failed), so it stays a stop: no return posts that did not post before this change.
+							if ((int) $row['vare_id'] != (int) $vare_id[$x] || (int) $row['salgslinje_id'] != -1 * (int) $kred_linje_id[$x]
+								|| strpbrk((string) $row['serienr'], "'\\") !== false) {
 								$retur_serienr = array();
 								break;
 							}

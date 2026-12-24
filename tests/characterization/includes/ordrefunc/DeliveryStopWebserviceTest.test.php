@@ -13,6 +13,7 @@
 // 20261224 CL/MMR SST-1239 Created.
 // 20261224 CL/MMR SST-1239 The order's ref and a returned serial number with an apostrophe reach SQL escaped (Codex).
 // 20261224 CL/MMR SST-1239 A return line (credit note or ordinary order) takes back only its credited line's own mark, else none (Codex rounds 2-5).
+//                 A returned serial number with a quote or a backslash is the return stop, not an SQL error (Codex round 6).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -115,8 +116,11 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
         self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
     }
 
-    /** A return takes back the serial number marked from its credited line; its text went into the insert as stored. */
-    public function testAReturnedSerialNumberWithAnApostropheIsTakenBack(): void
+    /**
+     * A returned serial number with an apostrophe went into the copy insert as stored, which failed with an SQL error
+     * on the page and on the API. It is the return stop now; such a return did not post before either.
+     */
+    public function testAReturnedSerialNumberWithAnApostropheIsAStopNotAnSqlError(): void
     {
         [$orderId, , $items] = $this->orderFor('serial-return');
         self::rows('UPDATE ordrelinjer SET kred_linje_id = 77 WHERE ordre_id = $1', [$orderId]); // as a return of sold line 77 has it
@@ -125,9 +129,15 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
             [$items[0], "SN'1239"]
         );
 
+        $text = 'Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 1)';
+
         $res = $this->deliver($orderId, 'webservice', 'quick');
 
-        self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
+        self::assertSame(['returned' => $text, 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
+        $page = $this->deliver($orderId, 'page', 'quick');
+        self::assertStringContainsString("alert('$text')", $page['printed']);
+        self::assertStringNotContainsString('Uforudset', $page['printed'], 'the page got a database error');
+        self::assertSame([['serienr' => "SN'1239"]], self::rows('SELECT serienr FROM serienr WHERE vare_id = $1', [$items[0]]));
         self::rows('DELETE FROM serienr WHERE vare_id = $1', [$items[0]]);
     }
 
@@ -135,13 +145,14 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
      * Return lines (-1 of a serial item) on a credit note (DK) and on an ordinary order (DO, alone or after a sold line),
      * with credited line NULL, 0 or 77, and the serial numbers marked for return (salgslinje_id -<sold line>) of the
      * item or of another item. Unsold serial numbers of both items (salgslinje_id 0) are always in stock.
-     * Only a line whose credited line has exactly its own mark takes a serial number back.
+     * Only a line whose credited line has exactly its own mark takes a serial number back (one with a quote or a
+     * backslash, whose copy insert always failed, stays a stop).
      *
      * @return array<string, array{string, ?int, bool, list<array{string, int, string}>, bool}> art, credited line, after a sold line, marks, delivers
      */
     public static function returnLines(): array
     {
-        $own = ['item', -77, "SOLD'77"];
+        $own = ['item', -77, 'SOLD77'];
         $otherSale = ['item', -78, "SOLD'78"];
         $otherSalePlain = ['item', -78, 'SOLD78'];
         $otherItem = ['other', -77, 'OTHER77'];
@@ -156,6 +167,7 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
             'order, 77 but only another sale marked'         => ['DO', 77, false, [$otherSale], false],
             'order, 77 but only another sale marked, plain'  => ['DO', 77, false, [$otherSalePlain], false],
             'order, 77 and another sale marked'              => ['DO', 77, false, [$own, $otherSale], false],
+            'order, 77 own mark with a backslash'            => ['DO', 77, false, [['item', -77, 'SOLD\\77']], false],
             'mixed order, no credited line'                  => ['DO', null, true, [$own, $otherSale], false],
             'mixed order, credited line 77'                  => ['DO', 77, true, [$own], true],
         ];
