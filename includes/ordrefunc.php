@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-21 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -258,6 +258,8 @@
 // 20261221 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped.
 // 20261221 CL/SZ SST-1167 CodeRabbit: bogfor() gives opret_ordrelinje() the surcharge at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
+// 20261224 CL/MMR SST-1240 opret_ordrelinje(): with $webservice set (SOAP), a failed order line insert answers the database's text instead of the line sum, so the caller does not report a line that was not saved.
+//                 A quantity over the limit is answered with its text there too, instead of a browser alert (CodeRabbit on #1378).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -3610,10 +3612,18 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 			$qtxt .= "'$omvbet','$saet','$fast_db','$lev_varenr','$tilfravalgNy','$lager','$barcodeNew')";
 			#			fwrite($log, __line__." $qtxt\n");
 			if (abs($antal) < 100000000000) {
-				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+				$svar = db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+				// SST-1240 With $webservice set db_modify() answers a failed write with '1' . chr(9) . <alert text> instead of stopping.
+				// Answer that text, not the line sum, so the caller does not report a line that was not saved.
+				if (substr((string)$svar, 0, 2) === '1' . chr(9)) {
+					return (substr((string)$svar, 2));
+				}
 				if ($kundedisplay) {
 					kundedisplay($beskrivelse, $VatPrice * $antal, 0); #20201206
 				}
+			} elseif ($webservice) {
+				// SST-1240 No line is saved: the SOAP caller gets the text as its answer instead of a browser alert
+				return ("Antal (" . dkdecimal($antal) . ") er for stort, reducer antal");
 			} else {
 				print "<BODY onLoad=\"javascript:alert('Antal (" . dkdecimal($antal) . ") er for stort, reducer antal')\">";
 			}

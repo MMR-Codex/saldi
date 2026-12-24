@@ -1,6 +1,6 @@
 <?php
 //
-// -------- api/pbs_tilmelding.php----------ver 5.1.1 ----- 2026.12.17----------
+// -------- api/pbs_tilmelding.php----------ver 5.1.1 ----- 2026.12.24----------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -28,6 +28,7 @@
 //                 The item's momsfri is read with ifset(): varer has no such column, so the direct read warned (Codex).
 // 20261216 CL/MMR SST-1155 The account name from the address is escaped in the SQL in logon() and URL-encoded in the form address.
 // 20261217 CL/MMR SST-1155 Review: logon() includes db_query.php and connect.php from this file's own folder.
+// 20261224 CL/MMR SST-1240 The item's description from the database is escaped with db_escape_string(..., false) before opret_ordrelinje() puts it into the order line, so an apostrophe in it no longer stops the line.
 
 
 @session_start();
@@ -124,7 +125,7 @@ if ($tilmeld=(if_isset($_POST['tilmeld']))) {
 				$amount=usdecimal($belob);
 				$qtxt="select * from varer where id = '$vare_id'";
 				$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-				opret_ordrelinje($ordre_id,$vare_id,$r['varenr'],1,$r['beskrivelse'],$amount,'0',100,'DO',ifset($r,'momsfri',''),'2','0','0','','','');
+				opret_ordrelinje($ordre_id,$vare_id,$r['varenr'],1,db_escape_string(ifset($r,'beskrivelse',''),false),$amount,'0',100,'DO',ifset($r,'momsfri',''),'2','0','0','','','');
 			}
 		
 		

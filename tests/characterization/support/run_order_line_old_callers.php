@@ -4,7 +4,8 @@
 // Child-process runner for SST-1096: opret_ordrelinje() called with the 16 arguments the older
 // entry points still pass. The argument lists are copied from the call sites, so a test sees what
 // those pages and services get back; the item's momsfri is read with ifset(), as api/pbs_tilmelding.php
-// now does (varer has no momsfri column).
+// now does (varer has no momsfri column), and the forms' item description is escaped with
+// db_escape_string(..., false), as the three forms do since SST-1240.
 //
 // Scenarios (argv 1):
 //   kortbetaling <ordre_id> <vare_id> <amount>
@@ -22,6 +23,7 @@
 // History:
 // 20261216 CL/MMR SST-1096 Created.
 // 20261216 CL/MMR SST-1096 momsfri read with ifset(), no warning from the runner (Codex).
+// 20261224 CL/MMR SST-1240 The forms' call escapes the item description, as the forms now do.
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_order_line_old_callers.php <scenario> <args...> <tenant_db>\n");
@@ -43,7 +45,7 @@ try {
         $amount = (float)$args[2];
         $r = db_fetch_array(db_select("select * from varer where id = '$vare_id'", __FILE__ . " linje " . __LINE__));
         transaktion('begin');
-        $out['answer'] = opret_ordrelinje($ordre_id,$vare_id,$r['varenr'],1,$r['beskrivelse'],$amount,'0',100,'DO',ifset($r,'momsfri',''),'2','0','0','','','');
+        $out['answer'] = opret_ordrelinje($ordre_id,$vare_id,$r['varenr'],1,db_escape_string(ifset($r,'beskrivelse',''),false),$amount,'0',100,'DO',ifset($r,'momsfri',''),'2','0','0','','','');
         transaktion('commit');
     } elseif ($scenario === 'hent_ordrer') {
         $ordre_id = (int)$args[0];

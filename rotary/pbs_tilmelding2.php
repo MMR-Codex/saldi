@@ -1,5 +1,5 @@
 <?php
-// -------- shop/pbs_tilmelding.php----------lap 3.8.4 ----- 2019.10.10----------
+// -------- rotary/pbs_tilmelding2.php----------ver 5.1.1 ----- 2026.12.24----------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -18,8 +18,10 @@
 // En dansk oversaettelse af licensen kan laeses her:
 // http://www.saldi.dk/dok/GNU_GPL_v2.html
 //
-// Copyright (c) 2003-2019 saldi.dk ApS
+// Copyright (c) 2003-2026 Danosoft ApS
 // ----------------------------------------------------------------------
+// 20261224 CL/MMR SST-1240 The item's description from the database is escaped with db_escape_string(..., false) before opret_ordrelinje() puts it into the order line, so an apostrophe in it no longer stops the line.
+//                 The item's momsfri is read with ifset(), since varer has no such column (Saul's review on #1378).
 
 @session_start();
 $s_id=session_id();
@@ -113,7 +115,7 @@ if ($tilmeld=(if_isset($_POST['tilmeld']))) {
                 $amount=usdecimal($belob);
                 $qtxt="select * from varer where id = '$vareId'";
                 $r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-                opret_ordrelinje($ordre_id,$vareId,$r['varenr'],1,$r['beskrivelse'],$amount,'0',100,'DO',$r['momsfri'],'2','0','0','','','');
+                opret_ordrelinje($ordre_id,$vareId,$r['varenr'],1,db_escape_string(ifset($r,'beskrivelse',''),false),$amount,'0',100,'DO',ifset($r,'momsfri',''),'2','0','0','','','');
             }
         } 
         $txt="Tak for din tilmelding";

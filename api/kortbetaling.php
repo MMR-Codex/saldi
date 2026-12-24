@@ -1,6 +1,6 @@
 <?php
 //
-// -------- api/kortbetaling.php----------ver 5.1.1 ----- 2026.12.17----------
+// -------- api/kortbetaling.php----------ver 5.1.1 ----- 2026.12.24----------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -26,6 +26,8 @@
 //	2015.08.30 Konto oprettes kun hvis den ikke allerede eksisterer. Søg efter $konto_id
 // 20261216 CL/MMR SST-1155 The order id from the address is read as a number, and the account name is written into the generated payment file as a PHP string literal and URL-encoded in the form addresses.
 // 20261217 CL/MMR SST-1155 Review: A missing order id in the address no longer raises a PHP warning.
+// 20261224 CL/MMR SST-1240 The item's description from the database is escaped with db_escape_string(..., false) before opret_ordrelinje() puts it into the order line, so an apostrophe in it no longer stops the line.
+//                 The item's momsfri is read with ifset(), since varer has no such column (Saul's review on #1378).
 
 @session_start();
 $s_id=session_id();
@@ -152,7 +154,7 @@ if ($tilmeld=(if_isset($_POST['tilmeld']))) {
 				$amount=usdecimal($belob);
 				$qtxt="select * from varer where id = '$vare_id'";
 				$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-				opret_ordrelinje($ordre_id,$vare_id,$r['varenr'],1,$r['beskrivelse'],$amount,'0',100,'DO',$r['momsfri'],'2','0','0','','','');
+				opret_ordrelinje($ordre_id,$vare_id,$r['varenr'],1,db_escape_string(ifset($r,'beskrivelse',''),false),$amount,'0',100,'DO',ifset($r,'momsfri',''),'2','0','0','','','');
 			}
 		} 
 		if ($metode=='PBS') {
