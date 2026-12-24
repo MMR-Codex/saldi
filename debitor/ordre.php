@@ -268,7 +268,7 @@
 //                 Codex r6: the pick carries the variant itself (pick_variant0), so a 12-digit barcode beside its 0-padded twin on the same item saves the picked one.
 //                 A B2B customer's tier price (tier_price) comes before offers, as on Gem, and is shown as entered on an order incl. VAT.
 //                 Review: the product note (note_on_orderline) comes from the item Gem saves, the picked one when a variant was picked, so a barcode shared by two items no longer gives the picked item the other item's note.
-//                 CodeRabbit: a typed 0 on an order incl. VAT is no longer made a float 0 by the VAT exclusion, so it stays 0 for a B2B customer with a tier price, as on an order excl. VAT.
+//                 CodeRabbit: Gem gives opret_ordrelinje() a typed 0 on the new line as "0.000", so it stays 0 for a B2B customer with a tier price on an order incl. VAT too (the VAT exclusion had made it a float 0, read as no price).
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -2083,8 +2083,7 @@ if ($b_submit) {
 				#          db_modify("update ordrelinjer set kostpris='$kostpris[$x]' where id = '$linje_id[$x]'",__FILE__ . " linje " . __LINE__);
 				#        }
 			} else $pris[$x] = usdecimal($_POST[$y], 3);
-			// SST-1176 a typed 0 keeps its text: afrund() made it a float 0, which opret_ordrelinje() reads as no price (a B2B tier price)
-			if ($incl_moms && !$momsfri[$x] && !$omvbet[$x] && (float)$pris[$x] != 0) {
+			if ($incl_moms && !$momsfri[$x] && !$omvbet[$x]) {
 				$pris[$x] = afrund(($pris[$x] / (100 + $varemomssats[$x]) * 100), 3);
 			}
 		}
@@ -2904,7 +2903,9 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 					$pickedVariantId = orderPickedVariantId((int)ifset($_POST, 'pick_item0', 0), (int)ifset($_POST, 'pick_variant0', 0), (string)ifset($_POST, 'pick_vsc0', ''), (string)$varenr0Raw);
 					// the item the line is saved for: the picked one, else the one the number matched (its note goes on the line)
 					$lineItemId = $pickedVariantId ? (int)ifset($_POST, 'pick_item0', 0) : (int)$exact_match_check['id'];
-					$svar = opret_ordrelinje($id, "", $varenr0Raw, $antal[0], $beskrivelse[0], $pris[0], $rabat[0], $procent[0], $art, $momsfri[0], $posnr_ny[0], 0, $incl_moms, "", "", 0, "", "", "", $lager[0], __LINE__, $pickedVariantId);
+					// SST-1176 a typed 0 is a price: the VAT exclusion made it a float 0, which opret_ordrelinje() reads as none (a B2B tier price)
+					$pris0Saved = (strlen(trim((string)ifset($_POST, 'pris0', ''))) && (float)$pris[0] == 0) ? '0.000' : $pris[0];
+					$svar = opret_ordrelinje($id, "", $varenr0Raw, $antal[0], $beskrivelse[0], $pris0Saved, $rabat[0], $procent[0], $art, $momsfri[0], $posnr_ny[0], 0, $incl_moms, "", "", 0, "", "", "", $lager[0], __LINE__, $pickedVariantId);
 
 					// If the order is created with an error display
 					if (!is_numeric($svar)) {
