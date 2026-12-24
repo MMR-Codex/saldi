@@ -16,6 +16,7 @@
 //
 // History:
 // 20261223 CL/ASR Created.
+// 20261224 CL/ASR The year-switch case sets the stored price to a sentinel before Gem, so a save that writes nothing fails (review, CodeRabbit).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -130,6 +131,8 @@ final class ItemCardVatYearSwitchTest extends CharacterizationTestCase
 		$this->assertSame(125.0, self::amount($fields['salgspris']), 'the card shows Salgspris with the 25 % of the year it is opened in');
 		$this->assertSame((string)self::$regnaar, $fields['vatYear'] ?? null, 'the form carries the year it showed its prices in');
 
+		// A sentinel, so a save that writes nothing leaves 99 and fails below.
+		self::rows('UPDATE varer SET salgspris = 99 WHERE id = $1', array($this->itemId));
 		// Before the fix Gem took the VAT out with the rate of the year now in use (VAT-free), so it stored 125.
 		$this->inYear($this->otherYear, fn() => $this->save($fields));
 		$this->assertSame(100.0, $this->storedPrice(), 'Gem without an edit stores the price the card was opened with');
