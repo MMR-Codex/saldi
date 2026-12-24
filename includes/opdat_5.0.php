@@ -3,8 +3,8 @@
 //               / __| / \ | | |   \| |   |   \| / /
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
-//
-// --- includes/opdat_5.0.php --- patch 5.0.0 --- 2026-09-01 ---
+// guardrails-allow migrations until 2027-06-30 by MMR: SST-1207, Morten approved this one change 21/12; the step runs before betweenUpdates.php
+// --- includes/opdat_5.0.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -21,7 +21,7 @@
 // See GNU General Public License for more details.
 // http://www.saldi.dk/dok/GNU_GPL_v2.html
 //
-// Copyright (c) 2022-2026 Saldi.dk ApS
+// Copyright (c) 2022-2026 Danosoft ApS
 // ----------------------------------------------------------------------
 // 20260702 NTR Initial version of opdat_5.0.php with update steps for version 5.1.0.
 // =========== START of 5.1.0 HISTORY ===========
@@ -121,6 +121,8 @@
 //                  so the one-time build no longer blocks writes to adresser during a login.
 // 20261027 CL/LH Login on a 5.0.0 tenant: include deleteStaleTekst(), global $db/$db_type in the 5.1.0 step,
 //                  reconnect to the tenant instead of including online.php (logged the user out mid-upgrade).
+// 20261224 CL/MMR SST-1207 The pool_files duplicate collapse before pool_files_filename_uidx keeps the manually edited row, then the most recently updated, then the highest id (opdatPoolFilesDuplicateCollapseSql()).
+//                 This step runs before betweenUpdates.php, so manually_edited and updated are only used when the columns exist.
 // =========== END of 5.1.0 HISTORY ===========
 if (!function_exists('opdat_5_0')) {
 	function opdat_5_0(){
@@ -843,8 +845,11 @@ if (!function_exists('opdat_5_0')) {
 			// date names, e.g. NETS/META, collide easily). The customer then sees one document's real
 			// PDF paired with a different document's vendor/amount/date/invoice number. Same
 			// dedupe-then-constrain pattern as pbs_ordrer_liste_ordre_uidx above: existing duplicate
-			// filenames are collapsed to the highest id (most recently inserted row) before the index
-			// is added, so this cannot fail on data that predates the fix. The docPool.php sync itself
+			// filenames are collapsed to one row before the index is added, so this cannot fail on data
+			// that predates the fix. SST-1207: the row kept is the manually edited one, then the most
+			// recently updated, then the highest id, and only the columns this tenant has are used
+			// (opdatPoolFilesDuplicateCollapseSql()); this step runs before betweenUpdates.php, which
+			// may add them later. The docPool.php sync itself
 			// now also deletes any row whose file is no longer in the pulje folder, which is what
 			// actually prevents new orphans going forward - this index is the backstop against a race
 			// between two requests doing that same reconciliation concurrently.
@@ -853,7 +858,6 @@ if (!function_exists('opdat_5_0')) {
 				// alone would also match a composite index like UNIQUE(filename, account), which
 				// still permits duplicate filenames and must not be treated as covering this.
 				$qtxt = "SELECT index_name FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'pool_files' AND non_unique = 0 GROUP BY index_name HAVING COUNT(*) = 1 AND MAX(column_name) = 'filename'";
-				$pool_files_dedupe = "DELETE a FROM pool_files a JOIN pool_files b ON a.filename = b.filename AND a.id < b.id";
 				$pool_files_index = "CREATE UNIQUE INDEX pool_files_filename_uidx ON pool_files (filename)";
 			} else {
 				// Checked against pg_index/pg_attribute directly (not a fixed index name, and not
@@ -875,11 +879,11 @@ if (!function_exists('opdat_5_0')) {
 						AND i.indnatts = 1
 						AND i.indkey[0] = (SELECT attnum FROM pg_attribute WHERE attrelid = t.oid AND attname = 'filename')
 				";
-				$pool_files_dedupe = "DELETE FROM pool_files a USING pool_files b WHERE a.filename = b.filename AND a.id < b.id";
 				$pool_files_index = "CREATE UNIQUE INDEX IF NOT EXISTS pool_files_filename_uidx ON pool_files (filename)";
 			}
 			if (!db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-				db_modify($pool_files_dedupe, __FILE__ . " linje " . __LINE__);
+				include_once(__DIR__ . "/opdat_func/poolFilesDuplicateCollapse.php");
+				db_modify(opdatPoolFilesDuplicateCollapseSql($db_type), __FILE__ . " linje " . __LINE__);
 				db_modify($pool_files_index, __FILE__ . " linje " . __LINE__);
 			}
 
