@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/betalinger.php --- ver 5.1.1 --- 2026.11.18 ---
+// --- debitor/betalinger.php --- ver 5.1.1 --- 2026.12.21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -50,6 +50,9 @@
 // 20261115 CL/ASR Integration: Fra liste also leaves out an Afr open post whose refnr an older Afr payment without openpost_id carries in ordre_id, so the migration adds no second payment for it.
 // 20261118 CL/MMR SST-925: «Opdater datoer» now loads the list with a GET instead of location.reload().
 //                 After «Gem» or «Slet røde» the reload resent that POST, and the old payment dates were saved back.
+// 20261221 CL/SZ SST-749: New file format «Nordea (ISO 20022)» next to «Nordea» (nordeaIsoExport(), nordeaIsoPrint()).
+//                With it the list is closed only once the file is made, so lines it refuses can still be corrected.
+//                The lines are listed by id after name and date, so the file's line numbers match the page.
 
 $dan_liste = $gem = $listenote = $slet_ugyldige = $udskriv = NULL;
 
@@ -126,7 +129,12 @@ if (isset($_POST['slet_ugyldige']) || isset($_POST['gem']) || isset($_POST['udsk
 		}
 	}
 	db_modify("update betalingsliste set listenote='$listenote' where id='$liste_id'", __FILE__ . " linje " . __LINE__);
-	if ($udskriv) {
+	if ($udskriv && $format == 'nordeaIso') { # «Nordea (ISO 20022)» closes the list only once its file is made
+		$nordeaIsoResult = nordeaIsoExport($db_id, $bruger_id, $liste_id, $db_encode);
+		if ($nordeaIsoResult['file']) {
+			closePayList($liste_id, $brugernavn);
+		}
+	} elseif ($udskriv) {
 		$r = db_fetch_array(db_select("select bogfort from betalingsliste where id='$liste_id'", __FILE__ . " linje " . __LINE__));
 		if ($r['bogfort'] != 'V	') {
 			$qtxt = "update betalingsliste set bogfort='V', bogfort_af='$brugernavn' where id='$liste_id'";
@@ -401,6 +409,7 @@ if ($udskriv) {
 	elseif ($format == 'danskebank') udskriv_danskebank($db_id, $bruger_id, $liste_id);
 	elseif ($format == 'bankdata') udskriv_bankdata($db_id, $bruger_id, $liste_id);
 	elseif ($format == 'nordea') udskriv_nordea($db_id, $bruger_id, $liste_id);
+	elseif ($format == 'nordeaIso') nordeaIsoPrint($nordeaIsoResult, $sprog_id, $top_bund, $db_encode);
 	elseif ($format == 'sdc') udskriv_sdc($db_id, $bruger_id, $liste_id);
 	elseif ($format == 'xml' || $format == 'norskeBank') udskriv_xml($db_id, $bruger_id, $liste_id);
 } else {
@@ -478,7 +487,7 @@ if ($udskriv) {
 	$fejl = 0;
 
 	#$kn_kontrol=0;
-	$q = db_select("select * from betalinger where liste_id=$liste_id order by modt_navn,betalingsdato", __FILE__ . " linje " . __LINE__);
+	$q = db_select("select * from betalinger where liste_id=$liste_id order by modt_navn,betalingsdato,id", __FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($q)) {
 		$x++;
 		$k1_bg[$x] = $k2_bg[$x] = $k3_bg[$x] = $k4_bg[$x] = $k5_bg[$x] = $k6_bg[$x] = $k7_bg[$x] = $k8_bg[$x] = '';
@@ -608,6 +617,7 @@ if ($udskriv) {
 				print "<option value=\"danskebank\">Danske Bank</option>";
 				print "<option value=\"bankdata\">Jyske Bank</option>";
 				print "<option value=\"nordea\">Nordea</option>";
+				print "<option value=\"nordeaIso\">Nordea (ISO 20022)</option>";
 				print "<option value=\"sdc\">SDC</option>";
 				print "<option value=\"xml\">XML</option>";
 				print "<option value=\"norskeBank\">Norske Bank XML</option>";
@@ -623,6 +633,7 @@ if ($udskriv) {
 			print "<option value=\"danskebank\">Danske Bank</option>";
 			print "<option value=\"bankdata\">Jyske Bank</option>";
 			print "<option value=\"nordea\">Nordea</option>";
+			print "<option value=\"nordeaIso\">Nordea (ISO 20022)</option>";
 			print "<option value=\"sdc\">SDC</option>";
 			print "<option value=\"xml\">XML</option>";
 			print "<option value=\"norskeBank\">Norske Bank XML</option>";
