@@ -138,7 +138,7 @@ function kkOpenNextFinanceLookup($kladde_id) {
 		$row = (int)ifset($entry, 'row', 0);
 		if (kkFinanceLookupHasStagedRow($kladde_id, $row)) {
 			$_SESSION['kk_lookup_staged'][$kladde_id] = true;
-			kkFinanceLookupForStagedRow($kladde_id, $row, ifset($entry, 'find', array()), 'firmanavn', ifset($entry, 'field', '') . $row);
+			kkFinanceLookupForStagedRow($kladde_id, $row, if_array($entry, 'find'), 'firmanavn', ifset($entry, 'field', '') . $row);
 		}
 	}
 	unset($_SESSION['kk_lookup_queue'][$kladde_id]);
