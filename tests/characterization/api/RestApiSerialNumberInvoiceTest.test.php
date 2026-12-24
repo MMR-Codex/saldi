@@ -14,6 +14,7 @@
 // 20261224 CL/MMR SST-1239 A credit note of a serial item without a credited line is refused; it took another item's unsold serial number (Codex round 2).
 // 20261224 CL/MMR SST-1239 The same for a return line on an ordinary order; it took the serial number marked for another return (Codex round 3).
 // 20261224 CL/MMR SST-1239 A return of sale 1 is refused when only sale 2's serial number is marked, quoted or plain, with and without batch control (Codex round 5).
+// 20261224 CL/MMR SST-1239 A correctly marked serial number with a backslash is still returned and invoiced, with its bytes kept (Codex round 7).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -173,6 +174,43 @@ final class RestApiSerialNumberInvoiceTest extends CharacterizationTestCase
             $column = $table === 'openpost' ? 'refnr' : 'ordre_id';
             self::assertSame([], self::rows("SELECT 1 FROM $table WHERE $column = $1", [$orderId]), "$table has rows for the refused return");
         }
+    }
+
+    /** @return array<string, array{string}> */
+    public static function returnArts(): array
+    {
+        return ['credit note' => ['DK'], 'ordinary order' => ['DO']];
+    }
+
+    /** A return of a sold serial number with a backslash, marked from its credited line, is invoiced as on origin. */
+    #[DataProvider('returnArts')]
+    public function testAMarkedSerialNumberWithABackslashIsReturned(string $art): void
+    {
+        $item = self::$fx->item(['salgspris' => 100]);
+        self::rows("UPDATE varer SET serienr = 'on' WHERE id = $1", [$item['id']]);
+        $sale = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => 1]], ['status' => 3]);
+        $saleLine = (int)self::one('SELECT id FROM ordrelinjer WHERE ordre_id = $1', [$sale['id']])['id'];
+        self::rows(
+            "INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, $2, 0, 0, $3)",
+            [$item['id'], -$saleLine, 'SOLD\\77']
+        );
+        $order = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => -1]], ['art' => $art, 'status' => 0]);
+        $orderId = $order['id'];
+        self::rows("UPDATE ordrer SET email = '', udskriv_til = '', levdate = NULL, fakturadate = NULL WHERE id = $1", [$orderId]);
+        self::rows("UPDATE ordrelinjer SET serienr = 'on', kred_linje_id = $1 WHERE ordre_id = $2", [$saleLine, $orderId]);
+
+        $res = $this->rest(['action' => 'fakturer_ordre', 'saldi_ordre_id' => (string)$orderId, 'udskriv_til' => '']);
+
+        self::assertSame((string)$orderId, (string)json_decode(trim($res['stdout']), true), $res['stdout']);
+        $row = self::one('SELECT status, fakturanr FROM ordrer WHERE id = $1', [$orderId]);
+        self::assertGreaterThanOrEqual(3, (int)$row['status']);
+        self::assertNotSame('', (string)$row['fakturanr']);
+        self::assertEquals(101, (float)self::one('SELECT beholdning FROM varer WHERE id = $1', [$item['id']])['beholdning']);
+        self::assertSame(
+            [['salgslinje_id' => (string)-$saleLine, 'kobslinje_id' => '0', 'hex' => '534f4c445c3737'], ['salgslinje_id' => '0', 'kobslinje_id' => (string)$saleLine, 'hex' => '534f4c445c3737']],
+            self::rows("SELECT salgslinje_id, kobslinje_id, encode(convert_to(serienr, 'UTF8'), 'hex') AS hex FROM serienr WHERE vare_id = $1 ORDER BY salgslinje_id", [$item['id']]),
+            'one available copy with the original bytes'
+        );
     }
 
     /** The same order without serial numbers is still invoiced, and the next call in the same tenant is not affected. */
