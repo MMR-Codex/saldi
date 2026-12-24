@@ -12,6 +12,8 @@ use PHPUnit\Framework\TestCase;
 //                api/rest_api.php put saldi_ordre_id and fakturadate into its SQL as sent, so fakturadate "2026-11-08', status=3 WHERE id='4711' -- " marked the order invoiced without posting it.
 //                It now refuses an id that is not digits only and a date that is not YYYY-MM-DD before any query; the booking copies cast the id, and all three escape the stored tidspkt.
 // 20261115 CL/ASR Integration: stub shopSyncDrainQueue() in the fixture namespace; master's SST-876 calls it after the commit in all three copies, and the global one reaches the real database.
+// 20261224 CL/MMR SST-1239 levering() returns its stop (an item with serial numbers, say) to these callers now; each answers with it and rolls back without posting.
+//                api/rest_api.php wrote fakturadate/levdate in a transaction of its own before the delivery; they are written in the delivery's transaction now.
 final class FakturerOrdreTest extends TestCase
 {
     private const ROOT = __DIR__ . '/../../..';
@@ -102,6 +104,36 @@ final class FakturerOrdreTest extends TestCase
         $db = $this->db('api/rest_api.php');
         self::assertSame(array(), $db::$writes, 'the refused invoice wrote to the database');
         self::assertSame(array(), $db::$calls, 'the refused invoice opened a transaction or delivered the order');
+    }
+
+    /** SST-1239: a stop levering() returns is the answer; the order is not posted and every transaction is rolled back. */
+    #[DataProvider('scripts')]
+    public function testADeliveryStopIsAnsweredAndRolledBack(string $script): void
+    {
+        $stop = 'Der er sat 1 til levering men valgt 0 serienumre (pos nr: 1)';
+
+        self::assertSame($stop, $this->invoice($script, '125', 'Kreditkort', '4711', '2026-09-04', '', $stop));
+        $calls = $this->db($script)::$calls;
+        self::assertContains('levering', $calls);
+        self::assertNotContains('bogfor', $calls, 'an order levering() turned down was posted');
+        self::assertNotContains('transaktion commit', $calls, 'something was committed for an order levering() turned down');
+        self::assertSame(
+            count(array_keys($calls, 'transaktion begin', true)),
+            count(array_keys($calls, 'transaktion rollback', true)),
+            'every transaction the refusal opened is rolled back'
+        );
+    }
+
+    /** SST-1239: api/rest_api.php committed fakturadate and levdate before the delivery began, so a turned-down order kept them. */
+    public function testTheRestApiWritesTheDatesInTheDeliveryTransaction(): void
+    {
+        foreach (array('2026-09-04' => "update ordrer set fakturadate='2026-09-04' where id='4711'", '' => "update ordrer set fakturadate=ordredate, levdate=ordredate where id='4711'") as $date => $write) {
+            $this->invoice('api/rest_api.php', '125', 'Kreditkort', '4711', (string)$date, '', 'Der er sat for meget til levering (pos nr. 1)');
+
+            $db = $this->db('api/rest_api.php');
+            self::assertContains($write, $db::$writes, "fakturadate '$date'");
+            self::assertSame(array('transaktion begin', 'levering', 'transaktion rollback'), $db::$calls, "fakturadate '$date'");
+        }
     }
 
     /** mysale and remoteBooking invoice their Kreditkort orders without pos_betaling; the subtraction ran anyway and died on ''. */
@@ -216,14 +248,16 @@ final class FakturerOrdreTest extends TestCase
      * @param string $id The order id the caller passes.
      * @param string $fakturadate The fakturadate passed to api/rest_api.php's copy (the others take none).
      * @param string $tidspkt The order's tidspkt.
+     * @param string $delivery What levering() answers.
      * @return mixed The order id when invoiced, else the error text.
      */
-    private function invoice(string $script, string $paid, $posBetaling, string $id = '4711', string $fakturadate = '2026-09-04', string $tidspkt = '')
+    private function invoice(string $script, string $paid, $posBetaling, string $id = '4711', string $fakturadate = '2026-09-04', string $tidspkt = '', string $delivery = 'OK')
     {
         $db = $this->db($script);
         $db::$selects = array();
         $db::$writes = array();
         $db::$calls = array();
+        $db::$delivery = $delivery;
         $db::$order = array('betalingsbet' => 'Kreditkort', 'tidspkt' => $tidspkt, 'sum' => '100.000', 'moms' => '25.000', 'felt_1' => 'Kreditkort', 'felt_2' => $paid);
         $args = array($id, 'PDF', $posBetaling);
         if ($script === 'api/rest_api.php') {
@@ -295,6 +329,8 @@ final class FakturerOrdreTest extends TestCase
             public static $writes = array();
             /** @var list<string> */
             public static $calls = array();
+            /** @var string What levering() answers. */
+            public static $delivery = 'OK';
         }
         function db_escape_string($value) {
             return str_replace("'", "''", (string)$value);
@@ -329,7 +365,7 @@ final class FakturerOrdreTest extends TestCase
         }
         function levering(...$args) {
             Db::$calls[] = 'levering';
-            return 'OK';
+            return Db::$delivery;
         }
         function bogfor(...$args) {
             Db::$calls[] = 'bogfor';
