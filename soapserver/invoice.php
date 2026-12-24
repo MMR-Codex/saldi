@@ -1,5 +1,5 @@
 <?php
-// #----------------- soapserver/invoice.php -----ver 5.1.1---- 2026.11.13 ----------
+// #----------------- soapserver/invoice.php -----ver 5.1.1---- 2026.12.24 ----------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -22,22 +22,24 @@
 // ----------------------------------------------------------------------
 // 20261028 CDX/MJ SST-876 Drain deferred webshop updates only after the caller commits successfully.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261224 CL/MMR SST-1251 invoice() no longer writes its statements to temp/invoice.log, a file with a fixed name in a folder the web server serves.
+//                 The texts it built only for that file are gone too.
+//                 The includes in the function use __DIR__.
 ini_set("soap.wsdl_cache_enabled", "0");
 
 function invoice($string) {
 	$webservice='1';
 
-	$fp=fopen("../temp/invoice.log","w");
 		
 	list($s_id,$tmp)=explode(chr(9),$string);
 	if (!$s_id) return('1'.chr(9)."Missing session ID");
 #	include("../includes/select.php");
-	include ("../includes/connect.php");
+	include(__DIR__ . '/../includes/connect.php');
 	$permission_key = 'any';
-	include ("../includes/online.php");
-	include ("../includes/std_func.php");
-	include ("../includes/ordrefunc.php");
-	include ("../includes/formfunk.php");
+	include(__DIR__ . '/../includes/online.php');
+	include(__DIR__ . '/../includes/std_func.php');
+	include(__DIR__ . '/../includes/ordrefunc.php');
+	include(__DIR__ . '/../includes/formfunk.php');
 
 	$linje=NULL;
 	$ordre_id=str_replace($s_id,"",$string);
@@ -72,35 +74,24 @@ function invoice($string) {
 	
 	transaktion('begin');
 	$linje="update ordrer set status = '2',levdate = ordredate,fakturadate = ordredate,sum='$ordresum',moms='$momssum',udskriv_til='email',mail_fakt='on',momssats='$momssats',kostpris='$kostsum',projekt='' where id = '$ordre_id'";
-	fwrite($fp,$linje."\n");
 	$svar=db_modify($linje,__FILE__ . " linje " . __LINE__);
 	list($fejl,$svar)=explode(chr(9),$svar);
 	if ($fejl) return($fejl.chr(9).$svar);
 	$linje="update ordrelinjer set projekt = '' where ordre_id = '$ordre_id'";
-	fwrite($fp,$linje."\n");
 	$svar=db_modify($linje,__FILE__ . " linje " . __LINE__);
 	list($fejl,$svar)=explode(chr(9),$svar);
 	if ($fejl) return($fejl.chr(9).$svar);
 	$linje="update ordrelinjer set leveres = antal where ordre_id = '$ordre_id' and vare_id>'0'";
-	fwrite($fp,$linje."\n");
 	$svar=db_modify($linje,__FILE__ . " linje " . __LINE__);
 	list($fejl,$svar)=explode(chr(9),$svar);
 	if ($fejl) return($fejl.chr(9).$svar);
-	$linje="levering($ordre_id,'on','','on')";
-	fwrite($fp,$linje."\n");
 	$svar=levering($ordre_id,'on','','on');
 	if ($svar!='OK') return('1'.chr(9).$svar);
 	$linje="update ordrelinjer set leveret = antal,leveres='0' where ordre_id = '$ordre_id' and vare_id>'0'";
-	fwrite($fp,$linje."\n");
 	$svar=db_modify($linje,__FILE__ . " linje " . __LINE__);
-	$linje="bogfor($ordre_id,'on')";
-	fwrite($fp,$linje."\n");
 	$svar=bogfor($ordre_id,'on');
 	list($fejl,$svar)=explode(chr(9),$svar);
-	fwrite($fp,$fejl." ".$svar."\n");
 	if ($fejl!='OK') {
-		$linje="$fejl";
-#		fwrite($fp,$linje."\n");
 		return('1'.chr(9).$fejl);
 	} else {
 		transaktion('commit');
@@ -108,13 +99,9 @@ function invoice($string) {
 			shopSyncDrainQueue();
 		}
 	}
-	$linje="formularprint($ordre_id,'4','1',$charset,'email')";
-	fwrite($fp,$linje."\n");
 	$svar=formularprint($ordre_id,'4','1',$charset,'email');
-	fwrite($fp,$linje."Svar ".$svar."\n");
 	if ($svar && $svar!='OK') return('1'.chr(9).$svar);
 	else {
-		fclose($fp);
 		return('0'.chr(9).$ordre_id);
 	}
 }

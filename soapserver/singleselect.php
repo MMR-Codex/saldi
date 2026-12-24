@@ -1,5 +1,5 @@
 <?php
-// #----------------- soapserver/singleselect.php -----ver 5.1.1---- 2026.11.13 ----------
+// #----------------- soapserver/singleselect.php -----ver 5.1.1---- 2026.12.24 ----------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -21,20 +21,19 @@
 // Copyright (c) 2004-2026 Danosoft ApS
 // ----------------------------------------------------------------------
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261224 CL/MMR SST-1251 singleselect() no longer writes the statement and its answer to temp/soap.log, a file with a fixed name in a folder the web server serves.
+//                 The includes in the function use __DIR__.
 ini_set("soap.wsdl_cache_enabled", "1");
 
 function singleselect($string) {
 	list($s_id,$singleselect)=explode(chr(9),$string,2);
 	$webservice='1';
 #	include("../includes/select.php");
-	include ("../includes/connect.php");
+	include(__DIR__ . '/../includes/connect.php');
 	$permission_key = 'any';
-	include ("../includes/online.php");
-	$fp=fopen("../temp/soap.log","a");
-	fwrite($fp,"A: ".$singleselect."\n");
+	include(__DIR__ . '/../includes/online.php');
 	$linje=NULL;
 	$singleselect="select ".$singleselect;
-	fwrite($fp,"B: ".$singleselect."\n");
 	$r=0;
 	$q=db_select("$singleselect",__FILE__ . " linje " . __LINE__);
 	while ($r < db_num_fields($q)) {
@@ -46,8 +45,6 @@ function singleselect($string) {
 	}	
 	$linje=NULL;
 	$arraysize=$r;
-	$fp=fopen("../temp/soap.log","a");
-	fwrite($fp,"C: ".$singleselect."\n");
 	$q=db_select("$singleselect",__FILE__ . " linje " . __LINE__);
 	if ($r=db_fetch_array($q)) {
 		$linje=NULL;
@@ -55,8 +52,6 @@ function singleselect($string) {
 			($linje)?$linje.=chr(9).$r[$x]:$linje=$r[$x]; 
 		}
 	}
-	fwrite($fp,$linje."\n");
-	fclose ($fp);
 	return ('0'.chr(9).$linje);
 }
 $server = new SoapServer("singleselect.wsdl");
