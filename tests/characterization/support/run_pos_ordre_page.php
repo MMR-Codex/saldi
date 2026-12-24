@@ -13,16 +13,23 @@
 // argv: 1 = query string, e.g. "id=12" or "vare_id=7"; '' for none
 //       2 = session id (must match the seeded online row)
 //       3 = form-urlencoded body to POST; '' makes the request a GET
+//       4 = optional: the installation's charset, e.g. "LATIN9", to run the till as on
+//           such an installation (support/ConnectEncodingStream.php); the body is then
+//           sent in that charset, as the browser sends it. Without it the stack's own
+//           includes/connect.php decides.
 //
 // The till is register 1 (cookie saldi_pos), as PosDeliveryNoteNavigationTest opens it.
 //
 // Prints one JSON line on stdout:
-//   html     - what the page printed
+//   html     - what the page printed, as UTF-8: on a LATIN9 installation it is
+//              read as the ISO-8859-1 the page declares (includes/online.php),
+//              and its charset declaration then says UTF-8
 //   warnings - every PHP warning and notice the request raised, as
 //              "path:line: message" (path from the repository root); deprecations apart.
 //
 // History:
 // 20261219 CL/MMR SST-1175 Created for PosItemNumberQuoteTest, after run_debitor_order_page.php and run_pos_print_page.php.
+// 20261224 CL/MMR SST-1201/SST-1202 Optional argv 4, the installation's charset, as in run_debitor_order_page.php (a LATIN9 till).
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_pos_ordre_page.php <query string> <session_id> [body]\n");
@@ -31,6 +38,7 @@ if ($argc < 3) {
 $chartestQuery = $argv[1];
 $chartestSessionId = $argv[2];
 $chartestBody = $argc > 3 ? $argv[3] : '';
+$chartestEncode = $argc > 4 ? $argv[4] : '';
 
 error_reporting(E_ALL);
 $chartestRoot = dirname(__DIR__, 3) . '/';
@@ -74,11 +82,15 @@ chdir($chartestRoot . 'debitor'); // the page uses ../includes/... and pos_ordre
 
 ob_start();
 $chartestLevel = ob_get_level();
-$chartestReport = static function () use ($chartestLevel, &$chartestWarnings, &$chartestDeprecations): void {
+$chartestReport = static function () use ($chartestLevel, &$chartestWarnings, &$chartestDeprecations, $chartestEncode): void {
     while (ob_get_level() > $chartestLevel) {
         ob_end_flush();
     }
     $html = (string) ob_get_clean();
+    if ($chartestEncode !== '' && $chartestEncode !== 'UTF8') {
+        $html = mb_convert_encoding($html, 'UTF-8', 'ISO-8859-1'); // includes/online.php: the charset a non-UTF8 page declares
+        $html = str_replace('charset=ISO-8859-1', 'charset=UTF-8', $html); // so an HTML parser reads it as the UTF-8 it now is
+    }
     if (getenv('SALDI_CHAR_DEBUG')) {
         fwrite(STDERR, $html . "\n" . implode("\n", array_merge($chartestWarnings, $chartestDeprecations)) . "\n");
     }
@@ -88,4 +100,8 @@ $chartestReport = static function () use ($chartestLevel, &$chartestWarnings, &$
 register_shutdown_function(static function () use ($chartestReport): void {
     register_shutdown_function($chartestReport);
 });
+if ($chartestEncode !== '') {
+    require_once __DIR__ . '/ConnectEncodingStream.php';
+    ConnectEncodingStream::register($chartestRoot . 'includes/connect.php', $chartestEncode);
+}
 include $chartestRoot . 'debitor/pos_ordre.php';

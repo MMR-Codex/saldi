@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// -------- debitor/func/pos_ordre_itemscan.php ---- ver 5.1.1 -- 2026.12.23 --
+// -------- debitor/func/pos_ordre_itemscan.php ---- ver 5.1.1 -- 2026.12.24 --
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -76,6 +76,7 @@
 // 20261219 CL/MMR SST-1201 The Varenr field gets the item number HTML-escaped, so a number with a double quote (AB"1) is shown and posted back whole.
 // 20261223 CL/MMR SST-1175 Review (CodeRabbit on #1538): the letter-prefix barcode rule (a12345... -> 1012345...) reads the number as typed, not escaped, so an 11-character item number with an apostrophe is not rewritten.
 //                 The 26 branches a-z are one rule (10 + the letter's place in the alphabet).
+// 20261224 CL/MMR SST-1201 The Varenr field is HTML-escaped in the page's charset (boks_charset()), so a LATIN9 item number with æøå (RØD42) is not an empty field.
 
 require_once __DIR__ . '/../../includes/stdFunc/itemClosed.php';
 
@@ -458,7 +459,7 @@ function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$r
 		#if ($textNew) print "<input type=\"hidden\" name = \"beskrivelse_ny\" value=\"$beskrivelse[0]\">\n"; #20210811 
 		#if ($fokus == 'beskrivelse_ny') print "<input type=\"hidden\" name = \"beskrivelse_ny\" value=\"$beskrivelse_ny\">\n"; #20210811 commented out
 		print "<tr><td width=\"30px\">";
-		print "<input class=\"inputbox\" type=\"text\" style=\"width:120px;font-size:$ifs;\" name = \"varenr_ny\" value=\"". htmlspecialchars((string)$varenr_ny, ENT_QUOTES) ."\">";
+		print "<input class=\"inputbox\" type=\"text\" style=\"width:120px;font-size:$ifs;\" name = \"varenr_ny\" value=\"". htmlspecialchars((string)$varenr_ny, ENT_QUOTES, boks_charset()) ."\">"; # SST-1201 in the page's charset (LATIN9: RØD42)
 		print "</td>\n"; 	
 		if ($varenr_ny) {
 			if (!$antal_old && $antal_old!='0') $antal_old='1,00'; #20140814 

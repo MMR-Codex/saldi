@@ -6,6 +6,8 @@
 // so an item number with a double quote (AB"1) was cut off at the quote: the field held AB, and Enter in the
 // quantity field sent AB back. With an item AB as well, the till sold AB instead of AB"1.
 // The number is now written into the field with htmlspecialchars(), and the browser posts it back as typed.
+// htmlspecialchars() is told the page's charset: without it PHP assumes UTF-8 and returns an empty string for a
+// LATIN9 number with æøå (RØD42), so on a LATIN9 installation the field came back empty and nothing was sold.
 //
 // Each case is driven as the till's browser drives it, through support/run_pos_ordre_page.php.
 //
@@ -13,6 +15,7 @@
 //
 // History:
 // 20261219 CL/MMR SST-1201 Created.
+// 20261224 CL/MMR SST-1201 Danish letters on a UTF8 and a LATIN9 installation (run_pos_ordre_page.php argv 4).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -57,15 +60,26 @@ final class PosItemNumberHtmlTest extends CharacterizationTestCase
         $this->items = [];
     }
 
-    /** @return array<string, array{string}> item numbers a cashier can type */
+    /**
+     * Item numbers a cashier can type, the installation's charset ('' = the stack's own includes/connect.php)
+     * and another item the till must not sell instead ('' = none besides the number up to a double quote).
+     *
+     * @return array<string, array{string, string, string}>
+     */
     public static function itemNumbers(): array
     {
         return [
-            'double quote'               => ['HTM"1'],
-            'double quote at the start'  => ['"HTM2'],
-            'angle brackets, ampersand'  => ['HTM<3>&4'],
-            'apostrophe, as SST-1175'    => ["HTM'5"],
-            'plain, as before'           => ['HTMPLAIN6'],
+            'double quote'                     => ['HTM"1', '', ''],
+            'double quote at the start'        => ['"HTM2', '', ''],
+            'angle brackets, ampersand'        => ['HTM<3>&4', '', ''],
+            'apostrophe, as SST-1175'          => ["HTM'5", '', ''],
+            'plain, as before'                 => ['HTMPLAIN6', '', ''],
+            'UTF8: Danish letters'             => ['RØD42', 'UTF8', 'RØD'],
+            'UTF8: Danish letters, quote'      => ['BLÅ"æ7', 'UTF8', ''],
+            'LATIN9: Danish letters'           => ['RØD42', 'LATIN9', 'RØD'],
+            'LATIN9: Danish letters, quote'    => ['RØD"42', 'LATIN9', ''],
+            'LATIN9: æ, å and an ampersand'    => ['ÆBLE&å9', 'LATIN9', ''],
+            'LATIN9: plain'                    => ['HTMPLAIN8', 'LATIN9', ''],
         ];
     }
 
@@ -80,19 +94,25 @@ final class PosItemNumberHtmlTest extends CharacterizationTestCase
     /**
      * debitor/pos_ordre.php: a GET of this query, or a POST of the till form.
      *
+     * On a LATIN9 installation ($encode) the browser posts the form in the page's charset, so the
+     * fields are sent as ISO-8859-15; the page comes back as UTF-8 (run_pos_ordre_page.php).
+     *
      * @param array<string, string> $post
      * @return array{html:string, warnings:list<string>}
      */
-    private function till(string $query, array $post = []): array
+    private function till(string $query, array $post = [], string $encode = ''): array
     {
         // opret_posordre()'s one-second double-click guard (../temp/<db>/<kasse>.tid); tests are faster than a cashier.
         $guard = CharacterizationEnv::repoRoot() . '/temp/' . CharacterizationEnv::testDb() . '/1.tid';
         if (is_file($guard)) {
             unlink($guard);
         }
+        if ($encode !== '' && $encode !== 'UTF8') {
+            $post = array_map(static fn($v) => is_string($v) ? mb_convert_encoding($v, 'ISO-8859-15', 'UTF-8') : $v, $post);
+        }
         $res = $this->runChildJson(
             'run_pos_ordre_page.php',
-            [$query, CharacterizationEnv::sessionId(), $post === [] ? '' : http_build_query($post)]
+            [$query, CharacterizationEnv::sessionId(), $post === [] ? '' : http_build_query($post), $encode]
         );
         $this->assertStringNotContainsString('Fatal error', $res['html'], "pos_ordre.php?$query crashed");
         return ['html' => (string)$res['html'], 'warnings' => ifset($res, 'warnings', [])];
@@ -116,7 +136,7 @@ final class PosItemNumberHtmlTest extends CharacterizationTestCase
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('itemNumbers')]
-    public function test_the_varenr_field_holds_the_typed_number_and_the_quantity_sells_it(string $varenr): void
+    public function test_the_varenr_field_holds_the_typed_number_and_the_quantity_sells_it(string $varenr, string $encode, string $other): void
     {
         $item = $this->item($varenr);
         // The number up to a double quote is another item too: what a cut-off field would sell instead.
@@ -124,8 +144,11 @@ final class PosItemNumberHtmlTest extends CharacterizationTestCase
         if ($cut !== false && $cut !== '') {
             $this->item($cut);
         }
+        if ($other !== '' && $other !== $cut) {
+            $this->item($other);
+        }
 
-        $first = $this->till('id=0&kasse=1', ['varenr_ny' => $varenr, 'fokus' => 'varenr_ny']);
+        $first = $this->till('id=0&kasse=1', ['varenr_ny' => $varenr, 'fokus' => 'varenr_ny'], $encode);
         $this->assertStringNotContainsString("name='vareopslag'", $first['html'], 'Enter after the item number does not open the item lookup');
         $form = self::form($first);
         $this->assertSame($varenr, ifset($form['fields'], 'varenr_ny'), 'the Varenr field holds the item number as typed');
@@ -134,7 +157,7 @@ final class PosItemNumberHtmlTest extends CharacterizationTestCase
             'the Varenr field is one well-formed input');
 
         $form['fields']['antal_ny'] = '1';
-        $this->till($form['query'], $form['fields']);
+        $this->till($form['query'], $form['fields'], $encode);
         $this->assertSame([['vare_id' => (string)$item['id'], 'varenr' => $varenr, 'antal' => '1', 'pris' => '40']],
             $this->lines(), 'Enter in the quantity field sells one line of the typed item at 40,00 kr. ex VAT');
     }
