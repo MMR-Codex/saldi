@@ -16,6 +16,7 @@
 // 20261221 CL/SZ SST-1167 Created.
 // 20261221 CL/SZ SST-1167 Review: a credit note, a surcharge of half an øre and an EUR order (door proof).
 // 20261221 CL/SZ SST-1167 CodeRabbit: an order of returns becomes a credit note with its surcharge, and an EUR order saved at 750 keeps its surcharge in EUR.
+// 20261224 CL/MMR SST-1241 A surcharge item whose text has an apostrophe, on an order and on a till order (art PO): bogfor() escapes the text once.
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -40,9 +41,9 @@ final class SurchargeInvoiceTest extends CharacterizationTestCase
     }
 
     /** @return array{id:int, varenr:string} the surcharge item, set in the order settings */
-    private function surchargeItem(): array
+    private function surchargeItem(string $text = 'Allrisk $procenttillæg; %'): array
     {
-        $item = self::$fx->item(['beskrivelse' => 'Allrisk $procenttillæg; %', 'stocked' => false, 'salgspris' => 0, 'kostpris' => 0]);
+        $item = self::$fx->item(['beskrivelse' => $text, 'stocked' => false, 'salgspris' => 0, 'kostpris' => 0]);
         self::rows("UPDATE grupper SET box13 = $1 WHERE art = 'DIV' AND kodenr = '3'", ["0\t{$item['varenr']}"]);
         return $item;
     }
@@ -224,5 +225,58 @@ final class SurchargeInvoiceTest extends CharacterizationTestCase
         $this->assertEqualsWithDelta(1070.0, (float)$res['out']['sum'], 0.001);
         $openpost = self::one('SELECT amount FROM openpost WHERE refnr = $1', [$res['order']]);
         $this->assertEqualsWithDelta(1337.5, (float)$openpost['amount'], 0.005, 'the open item is EUR 1.337,50');
+    }
+
+    /** SST-1241: a surcharge item whose text has an apostrophe gets its line, with the text as on the item card. */
+    public function test_a_surcharge_item_with_an_apostrophe_in_its_text_gets_its_line(): void
+    {
+        $item = $this->surchargeItem('Kong\'s $procenttillæg; %');
+
+        $res = $this->invoice(2, 500, '7');
+
+        $this->assertSame('OK', $res['out']['bogfor']);
+        $lines = self::rows('SELECT beskrivelse, antal, pris FROM ordrelinjer WHERE ordre_id = $1 AND vare_id = $2', [$res['order'], $item['id']]);
+        $this->assertCount(1, $lines, 'the invoice has one surcharge line');
+        $this->assertSame("Kong's 7 %", $lines[0]['beskrivelse']);
+        $this->assertEqualsWithDelta(70.0, (float)$lines[0]['antal'] * (float)$lines[0]['pris'], 0.001, '7 % of 1.000,00');
+        $this->assertEqualsWithDelta(1070.0, (float)$res['out']['sum'], 0.001);
+        $posted = $this->posted($res['order']);
+        $this->assertEqualsWithDelta($posted['debet'], $posted['kredit'], 0.001, 'the posting balances');
+    }
+
+    /**
+     * SST-1241: the same on a paid till sale (art PO, register 1, paid in cash), where opret_ordrelinje() looks for an
+     * existing line by the surcharge text before it adds one.
+     */
+    public function test_a_till_sale_with_a_surcharge_item_with_an_apostrophe_gets_its_line(): void
+    {
+        $pos = self::rows("SELECT * FROM grupper WHERE art = 'POS'");
+        try {
+            self::rows("DELETE FROM grupper WHERE art = 'POS'");
+            self::rows("INSERT INTO grupper (art, kodenr, fiscal_year, box1, box2, box4, box5, box6, box7, box9)
+                VALUES ('POS', '1', $1, '1', '58200', '1', 'Dankort', '58050', '1', 'on')", [self::$regnaar]);
+            self::rows("INSERT INTO grupper (art, kodenr, fiscal_year, box6, box9) VALUES ('POS', '2', $1, '', '1010')", [self::$regnaar]);
+            $item = $this->surchargeItem('Kong\'s $procenttillæg; %');
+            $order = self::$fx->order(self::$fx->debtor(), [['item' => self::$fx->item(['stocked' => false]), 'pris' => 100]], ['art' => 'PO']);
+            // 100,00 + 7 % = 107,00 + 25 % VAT = 133,75, paid in cash on register 1
+            self::rows("UPDATE ordrer SET procenttillag = 7, felt_5 = '1', felt_1 = 'Kontant', felt_2 = '133.75', felt_4 = '0', betalt = 133.75,
+                betalingsbet = 'Kontant', konto_id = 0, kontonr = '', status = 2 WHERE id = $1", [$order['id']]);
+            self::rows("INSERT INTO pos_betalinger (ordre_id, betalingstype, amount, valuta, valutakurs) VALUES ($1, 'Kontant', 133.75, 'DKK', 100)", [$order['id']]);
+
+            $out = $this->runChildJson('run_order_invoice.php', ['invoice-webservice', $order['id'], CharacterizationEnv::testDb()]);
+
+            $this->assertSame('OK', $out['bogfor']);
+            $lines = self::rows('SELECT beskrivelse, antal, pris FROM ordrelinjer WHERE ordre_id = $1 AND vare_id = $2', [$order['id'], $item['id']]);
+            $this->assertCount(1, $lines, 'the sale has one surcharge line');
+            $this->assertSame("Kong's 7 %", $lines[0]['beskrivelse']);
+            $this->assertEqualsWithDelta(7.0, (float)$lines[0]['antal'] * (float)$lines[0]['pris'], 0.001, '7 % of 100,00');
+        } finally {
+            self::rows("DELETE FROM grupper WHERE art = 'POS'");
+            foreach ($pos as $row) {
+                $cols = array_keys(array_filter($row, static fn($v) => $v !== null));
+                $ph = implode(', ', array_map(static fn($i) => '$' . ($i + 1), array_keys($cols)));
+                self::rows('INSERT INTO grupper (' . implode(', ', $cols) . ") VALUES ($ph)", array_values(array_map(static fn($c) => $row[$c], $cols)));
+            }
+        }
     }
 }

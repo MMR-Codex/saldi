@@ -260,6 +260,7 @@
 //                 The found-item block in opret_ordrelinje() has braces on its multiline if bodies (Codex).
 // 20261224 CL/MMR SST-1241 opret_ordrelinje() escapes the item card's text and its text in the order language with db_escape_string(..., false), so a LATIN9 ledger keeps their bytes.
 //                 The till's merge of a repeated scan looks the line up by that escaped text as it is instead of escaping it again, so an item with an apostrophe in its text gets quantity 2 on a second scan.
+//                 bogfor() escapes the surcharge item's text once before opret_ordrelinje(), so a text with an apostrophe no longer breaks the lookup or the insert.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -1629,7 +1630,7 @@ function bogfor($id, $webservice=false, $genfakt=false, $callerOwnsTransaction=f
 			$qtxt = "select * from varer where varenr = '$procentvare'";
 			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 			if ($r['id']) {
-				$tmp = str_replace('$procenttillæg;', $procenttillag, $r['beskrivelse']);
+				$tmp = db_escape_string(str_replace('$procenttillæg;', $procenttillag, $r['beskrivelse']), false); # SST-1241 text from the database, escaped once for opret_ordrelinje()
 				// The surcharge is in the order's currency; opret_ordrelinje() converts a price with the order's saved rate, so it gets the price at that rate.
 				$tillagKurs = (float)$row['valutakurs'];
 				$tillagPris = ($tillagKurs && $tillagKurs != 100) ? $tillag * $tillagKurs / 100 : $tillag;
@@ -3509,7 +3510,7 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 		$tmp = "id='$linje_id'";
 	} elseif ($art == 'PO') {
 		$tmp = "vare_id = '$vare_id' and ordre_id='$id' and pris='$pris' and rabat='$rabat_ny' and variant_id='$variant_id' ";
-		# SST-1241 $beskrivelse is escaped already (the item card's text above, or the till's escaped text field), as the insert below stores it
+		# SST-1241 $beskrivelse is escaped already (the item card's text above, or escaped once by the caller), as the insert below stores it
 		$tmp .= "and beskrivelse = '$beskrivelse' and tilfravalg='$tilfravalgNy' and barcode = '$barcodeNew'";
 	}
 	#	fwrite ($log,__line__." $tmp\n");
