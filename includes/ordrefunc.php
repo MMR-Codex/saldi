@@ -261,6 +261,7 @@
 //                 The POS copy (and the copy for a line flag of '0', which levering() skips) is escaped and skips a mark that is already back in stock.
 //                 A return line takes back only its credited sale line's marks of its item; without a credited line (empty, 0 or -1) it takes none and stops (Codex rounds 2-3).
 //                 In krediter() a POS line or a line flag of '0' without a credited line stops with the same alert instead of an SQL error (Codex round 4).
+//                 levering() checks every line before it writes: the serial copies are inserted after the checks, an earlier line's mark is not counted again, and the krediter() stop is checked there first (Codex round 5).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -528,6 +529,10 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 					}
 				}
 			}
+			# SST-1247 the serial numbers a return puts back are inserted after every line has been checked, so a stop
+			# writes nothing (debitor/massefakt.php delivers without a transaction of its own)
+			$serial_copies = array();
+			$serial_marks_taken = array();
 			for ($x = 1; $x <= $linjeantal; $x++) {
 				$tidl_lev = 0;
 				$qtxt = "select antal from batch_salg where linje_id = $linje_id[$x]";
@@ -568,7 +573,11 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 						}
 						$q = $qtxt ? db_select($qtxt, __FILE__ . " linje " . __LINE__) : false;
 						while ($q && ($row = db_fetch_array($q))) {
-							db_modify("insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('$vare_id[$x]','$kred_linje_id[$x]','0','0','0','$row[serienr]')", __FILE__ . " linje " . __LINE__);
+							if (in_array((int) $row['id'], $serial_marks_taken)) {
+								continue; # an earlier return line of this order takes this mark back
+							}
+							$serial_marks_taken[] = (int) $row['id'];
+							$serial_copies[] = "insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('$vare_id[$x]','$kred_linje_id[$x]','0','0','0','$row[serienr]')";
 							$sn_antal[$x]++;
 						}
 						if ($leveres[$x] + $sn_antal[$x] != 0) {
@@ -577,6 +586,20 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 							print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
 							exit;
 						}
+					}
+				}
+				# SST-1247 krediter() takes the serial numbers back for a POS line and for a line flag of '0' (read as not set
+				# above) of an item with batch control; without a credited sale line it has none to take back, so the return
+				# stops here, before anything is written, as it stops above for the other lines.
+				if ($leveres[$x] < 0 && (int) $kred_linje_id[$x] <= 0 && ($art == 'PO' ? ($serienr[$x] || $serienr[$x] === '0') : $serienr[$x] === '0')) {
+					$qtxt = "select grupper.box8, grupper.box9 from varer, grupper where varer.id = '" . (int) $vare_id[$x] . "' and grupper.art = 'VG'";
+					$qtxt .= " and grupper.kodenr = varer.gruppe and grupper.fiscal_year = '" . (int) $regnaar . "'";
+					$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+					if ($r && trim($r['box8']) == 'on' && trim($r['box9']) == 'on') {
+						$tmp = $leveres[$x] * -1;
+						print "<BODY onLoad=\"javascript:alert('Der er sat $tmp til returnering men valgt 0 serienumre (pos nr: $posnr[$x])')\">";
+						print "<meta http-equiv=\"refresh\" content=\"0;URL=" . ($art == 'PO' ? 'pos_ordre.php' : 'ordre.php') . "?id=$id\">";
+						exit;
 					}
 				}
 				if ($leveres[$x] < 0 && $art == 'DK') {
@@ -595,6 +618,9 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 					while ($row = db_fetch_array($query)) $tidl_lev_do = $tidl_lev_do + $row['antal'];
 					if ($tidl_lev_do > 0 && -$leveres[$x] > $tidl_lev_do) $leveres[$x] = $tidl_lev_do * -1;
 				}
+			}
+			foreach ($serial_copies as $qtxt) {
+				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 			}
 			for ($x = 1; $x <= $linjeantal; $x++) {
 				$sn_start = 0;
