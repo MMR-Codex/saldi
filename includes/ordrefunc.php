@@ -217,7 +217,8 @@
 //                The surcharge is given to opret_ordrelinje() at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
 // 20261224 CL/MMR SST-1176 opret_ordrelinje() takes an optional $variantId: when set, the barcode lookup is limited to that variant, so the variant picked in the order's item lookup is saved even when another variant has the same (or the 0-padded) barcode.
-//                 Other callers are unchanged.
+//                 Only the order page passes it; other callers look the barcode up as before.
+//                 A B2B customer's tier price is used only when it is not 0, so a line without a typed price and with tier price 0 no longer becomes a free line but falls back to offers and the item's or variant's price, as for other customers (Codex r7).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -4503,8 +4504,9 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 		$varegruppe = (int) $r['gruppe'];
 		$samlevare = $r['samlevare'];
 		$varerabatgruppe = $r['dvrg'] * 1;
-		if (!$pris && $b2b)
+		if (!$pris && $b2b && (float)$r['tier_price']) { // SST-1176 a zero tier price is no tier price: the line falls back to offers and the item's price
 			$pris = $r['tier_price'] * 1;
+		}
 		$specialType = $r['specialtype'];
 		$special_price = $r['special_price'] * 1;
 		$special_from_date = $r['special_from_date'];
