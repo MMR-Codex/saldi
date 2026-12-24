@@ -16,6 +16,8 @@
 //
 // History:
 // 20261224 CL/MMR SST-1193 Created: credit and return of two variants of one item, copy, back order, a line without variant, and the source line lookup (another order, another item, no variant).
+// 20261224 CL/MMR SST-1193 Codex round 1: a batch-tracked variant (receipt without variant_id in batch_kob), a second credit after a full return, and a credit after a partial return.
+//                 The diagnostics check also covers the two inserts, whose form values are now cast or escaped.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -69,9 +71,7 @@ final class CreditorOrderCopyCreditVariantTest extends CharacterizationTestCase
 
     /**
      * The lines SST-1193 added: all of kreditor/orderIncludes/sourceLineVariant.php, and every line of
-     * kreditor/ordre.php that reads the source order or the variant of the source line. The two inserts are left
-     * out: they only gained the column text built above them, and the legacy values on them ($enhed[$x], which the
-     * form does not post) raise their own warnings.
+     * kreditor/ordre.php that uses a value SST-1193 reads, casts or escapes, including the two inserts.
      *
      * @return array<string, array<int, true>> realpath => line number => true
      */
@@ -85,7 +85,7 @@ final class CreditorOrderCopyCreditVariantTest extends CharacterizationTestCase
         $helper = realpath($root . '/kreditor/orderIncludes/sourceLineVariant.php');
         $result = [$ordre => [], $helper => []];
         foreach (explode("\n", (string)file_get_contents($ordre)) as $i => $text) {
-            if (preg_match('/\$(variantId|sourceOrderId)\b/', $text)) {
+            if (preg_match('/\$(variantId|variantColumn|variantValue|sourceOrderId|sourceLineId|lineItemId|lineQuantity|lineUnit|lineSerial|lineVatFree|lineProject|lineVatRate|lineWarehouse)\b/', $text)) {
                 $result[$ordre][$i + 1] = true;
             }
         }
@@ -99,7 +99,7 @@ final class CreditorOrderCopyCreditVariantTest extends CharacterizationTestCase
     public function test_the_diagnostics_check_finds_the_ticket_code(): void
     {
         $lines = array_values(self::ticketLines());
-        $this->assertGreaterThanOrEqual(8, count($lines[0]), 'the SST-1193 code is no longer found in kreditor/ordre.php');
+        $this->assertGreaterThanOrEqual(25, count($lines[0]), 'the SST-1193 code is no longer found in kreditor/ordre.php');
         $this->assertGreaterThan(20, count($lines[1]), 'kreditor/orderIncludes/sourceLineVariant.php is not found');
     }
 
@@ -333,6 +333,114 @@ final class CreditorOrderCopyCreditVariantTest extends CharacterizationTestCase
         $this->assertSame((string)$v['red'], $lines[0]['variant_id'], 'the back order line lost its variant');
         $this->assertSame(2.0, $lines[0]['antal']);
         $this->assertSame(3.0, self::lines($order['id'])[0]['antal'], 'the source line keeps what was received');
+    }
+
+    /** Puts the item in a copy of its item group with batch control (box9 on), as ReceiptDeliveredQuantityTest does. */
+    private static function makeBatchTracked(array $item): void
+    {
+        $group = self::one("SELECT * FROM grupper WHERE art = 'VG' AND fiscal_year = $1 AND kodenr = $2", [self::$regnaar, (string)$item['gruppe']]);
+        $batchGroup = (string)(9100 + (int)$item['gruppe']);
+        if (!self::one("SELECT id FROM grupper WHERE art = 'VG' AND fiscal_year = $1 AND kodenr = $2", [self::$regnaar, $batchGroup])) {
+            unset($group['id']);
+            $group['kodenr'] = $batchGroup;
+            $group['beskrivelse'] = 'SST-1193 batchstyret';
+            $group['box9'] = 'on';
+            $columns = array_keys($group);
+            $placeholders = array_map(fn ($n) => '$' . $n, range(1, count($columns)));
+            self::rows('INSERT INTO grupper (' . implode(', ', $columns) . ') VALUES (' . implode(', ', $placeholders) . ')', array_values($group));
+        }
+        self::rows('UPDATE varer SET gruppe = $1 WHERE id = $2', [(int)$batchGroup, $item['id']]);
+    }
+
+    /** Red 5 and blue 3 received, the order posted, credited and the whole credit note returned. */
+    private static function creditedAndReturned(string $tag): array
+    {
+        $v = self::itemWithVariants($tag);
+        $order = self::approvedOrder([
+            ['item' => $v['item'], 'variant' => $v['red'], 'antal' => 5, 'text' => "Kuffert $tag, Farve:Rød"],
+            ['item' => $v['item'], 'variant' => $v['blue'], 'antal' => 3, 'text' => "Kuffert $tag, Farve:Blå"],
+        ]);
+        self::receive($order['id']);
+        self::markPosted($order['id']);
+        self::clickOnClosedOrder($order['id'], 'credit');
+        $credit = self::newOrderFrom($order['id'], 'KK');
+        self::rows('UPDATE ordrer SET status = 1 WHERE id = $1', [$credit]);
+        return ['v' => $v, 'order' => $order, 'credit' => $credit];
+    }
+
+    /**
+     * Batch control (box9): kreditor/modtag.php receives through reservation(), whose batch_kob row has no variant_id.
+     * The credit line still gets the receipt of its own source line, and the return takes it off the variant.
+     */
+    public function test_a_batch_tracked_variant_is_credited_and_returned(): void
+    {
+        $v = self::itemWithVariants('E');
+        self::makeBatchTracked($v['item']);
+        $order = self::approvedOrder([['item' => $v['item'], 'variant' => $v['red'], 'antal' => 5, 'text' => 'Kuffert E, Farve:Rød']]);
+        self::rows("UPDATE ordrelinjer SET batch_batch_no = 'LOT-1193', batch_due_date = CURRENT_DATE + 365 WHERE ordre_id = $1", [$order['id']]);
+        self::receive($order['id']);
+        $this->assertSame(5.0, self::variantStock($v['red']));
+        $receipt = self::one('SELECT variant_id, rest FROM batch_kob WHERE linje_id = $1', [$order['lines'][0]]);
+        $this->assertNotNull($receipt, 'the batch receipt was written');
+        $this->assertSame(5.0, (float)$receipt['rest']);
+        self::markPosted($order['id']);
+
+        self::clickOnClosedOrder($order['id'], 'credit');
+
+        $credit = self::newOrderFrom($order['id'], 'KK');
+        $lines = self::lines($credit);
+        $this->assertCount(1, $lines);
+        $this->assertSame((string)$v['red'], $lines[0]['variant_id']);
+        $this->assertSame(-5.0, $lines[0]['antal'], 'the batch receipt of the source line is credited');
+
+        self::rows('UPDATE ordrer SET status = 1 WHERE id = $1', [$credit]);
+        self::rows("UPDATE ordrelinjer SET batch_batch_no = 'LOT-1193', batch_due_date = CURRENT_DATE + 365 WHERE ordre_id = $1", [$credit]);
+        self::receive($credit);
+        $this->assertSame(0.0, self::variantStock($v['red']), 'the batch return is taken off the red variant');
+        $this->assertSame(0.0, self::itemStock($v['item']));
+        $this->assertSame(0.0, self::stockRow($v['item'], 0), 'the main item row without variant is not touched');
+    }
+
+    /** After a full return, crediting the order again gives no positive (debit) line for any variant. */
+    public function test_a_second_credit_after_a_full_return_credits_nothing(): void
+    {
+        $c = self::creditedAndReturned('F');
+        self::receive($c['credit']);
+        $this->assertSame(0.0, self::variantStock($c['v']['red']));
+        $this->assertSame(0.0, self::variantStock($c['v']['blue']));
+
+        self::clickOnClosedOrder($c['order']['id'], 'credit');
+
+        $again = self::newOrderFrom($c['order']['id'], 'KK');
+        $this->assertNotSame($c['credit'], $again);
+        foreach (self::lines($again) as $line) {
+            $this->assertSame(0.0, $line['antal'], 'a returned variant is not credited again, and never charged');
+        }
+    }
+
+    /**
+     * Only 2 of the 5 red are returned on the first credit note (blue not at all); a second credit never gives a
+     * positive line. (What is left to credit after a partial return depends on the return allocation in
+     * kreditor/modtag.php, which spreads a return over other receipts of the item; that is outside SST-1193.)
+     */
+    public function test_a_credit_after_a_partial_return_is_never_positive(): void
+    {
+        $c = self::creditedAndReturned('G');
+        self::receive($c['credit'], [-2, 0]);
+        $this->assertSame(3.0, self::variantStock($c['v']['red']));
+        $this->assertSame(3.0, self::variantStock($c['v']['blue']));
+
+        self::clickOnClosedOrder($c['order']['id'], 'credit');
+
+        $again = self::newOrderFrom($c['order']['id'], 'KK');
+        $lines = self::lines($again);
+        $this->assertCount(2, $lines);
+        foreach ($lines as $line) {
+            $this->assertLessThanOrEqual(0.0, $line['antal'], 'a credit line is never a debit');
+            $this->assertGreaterThanOrEqual(-3.0, $line['antal'], 'no more than is left of a variant is credited');
+        }
+        $this->assertSame((string)$c['v']['red'], $lines[0]['variant_id']);
+        $this->assertSame((string)$c['v']['blue'], $lines[1]['variant_id']);
     }
 
     /** The source line lookup gives a variant only for a line of the given order that still holds the given item. */

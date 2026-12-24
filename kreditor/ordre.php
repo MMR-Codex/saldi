@@ -124,7 +124,8 @@
 //                postnr and bynavn are escaped where the SQL is built, so the account lookup still gets them unescaped; filling them from the supplier card no longer escapes bynavn early.
 //                Filling the header from the supplier card escapes cvrnr.
 // 20261224 CL/MMR SST-1193 «Kopiér», «Kreditér» and the back order keep the variant of the source line (kreditor/orderIncludes/sourceLineVariant.php).
-//                 A credited variant line counts only the receipts of that variant.
+//                 A credited variant line counts what is left of its own source line's receipts, and never gives a positive credit line.
+//                 The form values in the two edited inserts and the credit query are cast or escaped.
 @session_start();
 $s_id=session_id();
 
@@ -1240,10 +1241,18 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 						else $varemomssats[$x]=$momssats;
 				
 						// SST-1193: the back order line keeps the variant of the line it is split from.
-						$variantId = creditorSourceLineVariantId($linje_id[$x], $id, $vare_id[$x]);
+						// The form values in this insert are cast or escaped here, as the SQL convention asks for an edited query.
+						$lineItemId = (int)$vare_id[$x];
+						$variantId = creditorSourceLineVariantId($linje_id[$x], $id, $lineItemId);
 						$variantColumn = ($variantId) ? ", variant_id" : "";
 						$variantValue = ($variantId) ? ", '$variantId'" : "";
-						db_modify("insert into ordrelinjer (ordre_id, posnr, varenr, vare_id, beskrivelse, enhed, antal, pris, rabat, serienr, lev_varenr, momsfri,projekt,momssats,lager$variantColumn) values ('$ny_id', '$posnr_ny[$x]', '$varenr[$x]', '$vare_id[$x]', '$beskrivelse[$x]', '$enhed[$x]', '$diff[$x]', '$pris[$x]', '$rabat[$x]', '$serienr[$x]', '$lev_varenr[$x]','$momsfri[$x]','$projekt[$x]','$varemomssats[$x]','$lager'$variantValue)",__FILE__ . " linje " . __LINE__);
+						$lineUnit = db_escape_string((string)ifset($enhed, $x, ''));
+						$lineSerial = db_escape_string((string)ifset($serienr, $x, ''));
+						$lineVatFree = db_escape_string((string)ifset($momsfri, $x, ''));
+						$lineProject = db_escape_string((string)ifset($projekt, $x, ''));
+						$lineVatRate = (float)$varemomssats[$x];
+						$lineWarehouse = (int)$lager;
+						db_modify("insert into ordrelinjer (ordre_id, posnr, varenr, vare_id, beskrivelse, enhed, antal, pris, rabat, serienr, lev_varenr, momsfri,projekt,momssats,lager$variantColumn) values ('$ny_id', '$posnr_ny[$x]', '$varenr[$x]', '$lineItemId', '$beskrivelse[$x]', '$lineUnit', '$diff[$x]', '$pris[$x]', '$rabat[$x]', '$lineSerial', '$lev_varenr[$x]','$lineVatFree','$lineProject','$lineVatRate','$lineWarehouse'$variantValue)",__FILE__ . " linje " . __LINE__);
 						db_modify("update ordrelinjer set antal=$antal[$x] where id = $linje_id[$x]",__FILE__ . " linje " . __LINE__);
 						$ny_sum=$ny_sum+$diff[$x]*($pris[$x]-$pris[$x]*$rabat[$x]/100);
 					}
@@ -1260,21 +1269,34 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 					$query = db_select("select id from varer where varenr = '$varenr[$x]' or stregkode = '$varenr[$x]'",__FILE__ . " linje " . __LINE__);
 					if ($row = db_fetch_array($query)) $vare_id[$x]=$row['id'];
 				}
-				// SST-1193: the copied line keeps the variant of the source line, and a credited variant counts only that variant's receipts.
-				$variantId = creditorSourceLineVariantId($linje_id[$x], $sourceOrderId, $vare_id[$x]);
+				// SST-1193: the copied line keeps the variant of the source line.
+				// The form values in the query and insert below are cast or escaped here, as the SQL convention asks for an edited query.
+				$lineItemId = (int)$vare_id[$x];
+				$sourceLineId = (int)$linje_id[$x];
+				$variantId = creditorSourceLineVariantId($sourceLineId, $sourceOrderId, $lineItemId);
 				$variantColumn = ($variantId) ? ",variant_id" : "";
 				$variantValue = ($variantId) ? ",'$variantId'" : "";
 				if ($submit == 'credit' && $vare_id[$x] && !$hurtigfakt) {
 					$antal[$x]=0;
-					$qtxt = "select rest from batch_kob where vare_id = '$vare_id[$x]' and ordre_id = $kred_ord_id";
-					if ($variantId) $qtxt.= " and variant_id = '$variantId'";
+					$qtxt = "select rest from batch_kob where vare_id = '$lineItemId' and ordre_id = '" . (int)$kred_ord_id . "'";
+					// SST-1193: a variant line counts what is left of its own source line's receipts, not those of the item's other variants.
+					// The source line is matched by linje_id, since a receipt of a batch-tracked item (reservation() in modtag.php) stores no variant_id.
+					if ($variantId) $qtxt.= " and linje_id = '$sourceLineId'";
 					$query = db_select($qtxt,__FILE__ . " linje " . __LINE__);
 					while ($row = db_fetch_array($query)) $antal[$x]=$antal[$x]-$row['rest'];
+					// What is already returned, or a negative rest, never becomes a positive credit line.
+					if ($variantId && $antal[$x] > 0) $antal[$x] = 0;
 				} elseif ($hurtigfakt && $submit == 'credit' && $antal[$x]) $antal[$x]=$antal[$x]*-1;
 				if ($serienr[$x]) $serienr[$x]="on";
 				if ($varemomssats[$x]=='') $varemomssats[$x]=find_varemomssats($linje_id[$x]); #20141106
 				if ($vare_id[$x]) {
-					db_modify("insert into ordrelinjer (ordre_id,posnr,varenr,vare_id,beskrivelse,enhed,antal,pris,rabat,serienr,lev_varenr,momsfri,kred_linje_id,momssats,lager$variantColumn) values ('$id','$x','$varenr[$x]','$vare_id[$x]','$beskrivelse[$x]','$enhed[$x]',$antal[$x],'$pris[$x]','$rabat[$x]','$serienr[$x]','$lev_varenr[$x]','$momsfri[$x]','$linje_id[$x]','$varemomssats[$x]','$lager'$variantValue)",__FILE__ . " linje " . __LINE__);
+					$lineQuantity = (float)$antal[$x];
+					$lineUnit = db_escape_string((string)ifset($enhed, $x, ''));
+					$lineSerial = db_escape_string((string)ifset($serienr, $x, ''));
+					$lineVatFree = db_escape_string((string)ifset($momsfri, $x, ''));
+					$lineVatRate = (float)$varemomssats[$x];
+					$lineWarehouse = (int)$lager;
+					db_modify("insert into ordrelinjer (ordre_id,posnr,varenr,vare_id,beskrivelse,enhed,antal,pris,rabat,serienr,lev_varenr,momsfri,kred_linje_id,momssats,lager$variantColumn) values ('$id','$x','$varenr[$x]','$lineItemId','$beskrivelse[$x]','$lineUnit',$lineQuantity,'$pris[$x]','$rabat[$x]','$lineSerial','$lev_varenr[$x]','$lineVatFree','$sourceLineId','$lineVatRate','$lineWarehouse'$variantValue)",__FILE__ . " linje " . __LINE__);
 				} else {
 					db_modify("insert into ordrelinjer (ordre_id,posnr,beskrivelse,enhed) values ('$id','$x','$beskrivelse[$x]','$enhed[$x]')",__FILE__ . " linje " . __LINE__);
 				}
