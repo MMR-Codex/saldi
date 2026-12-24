@@ -168,6 +168,8 @@ namespace {
 	 *                 table keep the image; whole Flate and JPEG data still convert; the JPEG and ASCII85 decoders and ICC profiles are checked directly (SST-1085).
 	 *                 Codex round 4: a page that draws only a text label (also on the second page), a draw turned into a comment, a box painted over the image or an image
 	 *                 shrunk to a dot keeps the image; the page content is read token by token (testThePageContentMustDrawAnImage) (SST-1085).
+	 *                 Codex round 5: a crop box that hides the image (also on page 2 only, or inherited from the tree), an annotation, optional content, a flattening
+	 *                 /Decode and a colour-key mask keep the image (SST-1085).
 	 */
 	final class bilagFileHandling extends TestCase
 	{
@@ -660,10 +662,11 @@ namespace {
 		 * $pages pages, each page drawing one 2 x 2 grey image (Flate), a cross-reference table with the real offsets and
 		 * a trailer. $imageStream replaces the image's compressed bytes (a damaged image). $options (SST-1085, Codex round
 		 * 3): 'image' replaces the image's entries (size, colour space, filter), 'content' the page content, 'xobjects' the
-		 * page's XObject entries, 'lastContents' the last page's /Contents reference (round 4), and 'extra' adds objects by
-		 * number (numbers left out of the table are free entries).
+		 * page's XObject entries, 'lastContents' the last page's /Contents reference (round 4), 'lastPage' and 'tree' more
+		 * entries for the last page and the page tree (round 5), and 'extra' adds objects by number (numbers left out of
+		 * the table are free entries).
 		 *
-		 * @param array{image?: string, content?: string, xobjects?: string, lastContents?: string, extra?: array<int, string>} $options
+		 * @param array{image?: string, content?: string, xobjects?: string, lastContents?: string, lastPage?: string, tree?: string, extra?: array<int, string>} $options
 		 */
 		private static function wholePdf(int $pages = 1, ?string $imageStream = null, array $options = array()): string
 		{
@@ -676,14 +679,15 @@ namespace {
 			}
 			$objects = array(
 				1 => '<< /Type /Catalog /Pages 2 0 R >>',
-				2 => '<< /Type /Pages /Kids [' . implode(' ', $kids) . "] /Count $pages >>",
+				2 => '<< /Type /Pages /Kids [' . implode(' ', $kids) . "] /Count $pages " . ($options['tree'] ?? '') . '>>',
 				3 => "<< /Type /XObject /Subtype /Image $entries /Length " . strlen($image) . " >>\nstream\n$image\nendstream",
 				4 => '<< /Length ' . strlen($content) . " >>\nstream\n$content\nendstream",
 				5 => '<< /XObject << ' . ($options['xobjects'] ?? '/Im0 3 0 R') . ' >> >>',
 			);
 			for ($page = 0; $page < $pages; $page++) {
 				$contents = ($page === $pages - 1) ? ($options['lastContents'] ?? '4 0 R') : '4 0 R';
-				$objects[6 + $page] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources 5 0 R /Contents $contents >>";
+				$entries = ($page === $pages - 1) ? ($options['lastPage'] ?? '') : '';
+				$objects[6 + $page] = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] /Resources 5 0 R /Contents $contents $entries>>";
 			}
 			$objects += $options['extra'] ?? array();
 			ksort($objects);
@@ -758,6 +762,13 @@ namespace {
 				'the second page of two draws only a text label' => array(self::wholePdf(2, null, array('lastContents' => '30 0 R', 'extra' => array(
 					30 => "<< /Length 31 >>\nstream\nBT /F1 8 Tf 2 2 Td (Scan) Tj ET\nendstream",
 				)))),
+				'a crop box that hides the image' => array(self::wholePdf(1, null, array('content' => 'q 10 0 0 10 0 0 cm /Im0 Do Q', 'lastPage' => '/CropBox [10 10 20 20] '))),
+				'a crop box on the second page only' => array(self::wholePdf(2, null, array('lastPage' => '/CropBox [0 0 20 5] '))),
+				'a crop box the pages inherit from the tree' => array(self::wholePdf(1, null, array('tree' => '/CropBox [0 0 20 5] '))),
+				'an annotation on the page' => array(self::wholePdf(1, null, array('lastPage' => '/Annots [ ] '))),
+				'the image hidden as optional content' => array(self::wholePdf(1, null, array('image' => '/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /OC 40 0 R'))),
+				'a /Decode that flattens the image to white' => array(self::wholePdf(1, null, array('image' => '/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Decode [1 1] /Filter /FlateDecode'))),
+				'a colour-key mask' => array(self::wholePdf(1, null, array('image' => '/Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [0 255] /Filter /FlateDecode'))),
 			);
 		}
 
@@ -766,7 +777,7 @@ namespace {
 		 * and reports nothing. Image data that does not decode to its end, or that the check cannot decode, keeps the
 		 * image byte for byte; so does a page that does not draw its image over the whole page (round 4: a text label
 		 * gave gs a drawn area), on the old page and through the helper the Bilagspulje calls: no pdf, no hidden file, no
-		 * reload. The data check runs before gs, so no case here needs the real one.
+		 * reload. The structure and data checks run before gs, so no case here needs the real one.
 		 */
 		#[DataProvider('incompleteImageData')]
 		public function testAPdfWhoseImageDataStopsEarlyKeepsTheImage(string $pdf): void
@@ -782,8 +793,7 @@ namespace {
 			$this->assertSame('', bilagPoolConvertImage($pool, 'scan.png', $GLOBALS['exec_path']));
 			$this->assertSame(array('scan.png'), array_values(array_diff(scandir($this->pool()), array('.', '..'))));
 			$read = bilagPdfRead($this->root . '/bin/whole.pdf');
-			$this->assertNotNull($read, 'the structure itself is sound; only the data check refuses it');
-			$this->assertFalse(bilagPdfDataComplete($read['pdf'], $read['objects'], $read['pages']));
+			$this->assertTrue($read === null || !bilagPdfDataComplete($read['pdf'], $read['objects'], $read['pages']), 'refused before Ghostscript runs');
 		}
 
 		/** @return array<string, array{string}> Name => a pdf whose image data is whole. */
@@ -834,6 +844,7 @@ namespace {
 			$this->assertFalse($draws("q 298 0 0 421 0 0 cm /Im1 Do Q"), 'an image the page does not name');
 			$this->assertFalse($draws("q 298 0 0 421 0 0 cm /Im0 Do"), 'unbalanced q');
 			$this->assertFalse($draws("q 298 0.5 0 421 0 0 cm /Im0 Do Q"), 'skewed');
+			$this->assertFalse($draws("q 298 0 0 421 0 0 cm /Im0 Do Q BT /F0 900 Tf 0 0 Td (X) Tj ET"), 'text painted over the image');
 		}
 
 		/**

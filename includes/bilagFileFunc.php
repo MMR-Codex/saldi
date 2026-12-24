@@ -48,6 +48,8 @@
 //                 convert gets -compress (JPEG for a jpg, Zip otherwise), so the image data is Flate (zlib to its end and checksum, exactly width x height) or baseline JPEG (every block decoded, EOI last).
 //                 Every page must name only images from the table; any other encoding or colour space is not trusted and the image is kept.
 //                 Codex round 4: each page's content is read token by token and must draw one of its checked images inside the page (bilagPdfContentDrawsImage()); only labels may stand beside it.
+//                 Codex round 5: the image must lie inside the part a reader shows (MediaBox cut to the page's CropBox); an inherited CropBox, annotations, /ImageMask, /Mask, /OC, /Alternates and a flattening /Decode are not trusted.
+//                 A label is accepted only before the first Do, as ImageMagick writes it, so no text can be painted over the image.
 
 /**
  * A voucher file name as a folder holds it: a bare name, never a path.
@@ -558,7 +560,8 @@ function bilagPdfRead($path) {
 
 /**
  * Counts the pages below one node of a pdf's page tree: a /Type /Page is one page; a /Type /Pages node lists its
- * children in /Kids (references only), every child must be there, and the pages below it must add up to its /Count.
+ * children in /Kids (references only), every child must be there, and the pages below it must add up to its /Count. A
+ * /Pages node with a /CropBox (its pages would inherit it unseen) is not trusted (round 5).
  *
  * @param string $pdf The whole pdf.
  * @param array<int, array{0: int, 1: int}> $objects Object number => offset and generation, from the table.
@@ -577,7 +580,7 @@ function bilagPdfPageTree($pdf, array $objects, $number, $generation, $depth, ar
 		$pages[] = array((int) $number, (int) $generation);
 		return 1;
 	}
-	if (!preg_match('#/Type\s*/Pages(?![A-Za-z])#', $node) || !preg_match('#/Count\s+(\d+)#', $node, $count)) return -1;
+	if (!preg_match('#/Type\s*/Pages(?![A-Za-z])#', $node) || !preg_match('#/Count\s+(\d+)#', $node, $count) || preg_match('#/CropBox(?![A-Za-z])#', $node)) return -1;
 	if (!preg_match('#/Kids\s*\[([^\]]*)\]#', $node, $kids) || trim(preg_replace('#\d+\s+\d+\s+R#', '', $kids[1])) !== '') return -1;
 	preg_match_all('#(\d+)\s+(\d+)\s+R#', $kids[1], $refs, PREG_SET_ORDER);
 	$below = 0;
@@ -643,7 +646,9 @@ function bilagPdfDataComplete($pdf, array $objects, array $pages) {
  * Whether one page of a converted pdf draws one of its checked images (SST-1085, Codex round 4: a page that names an
  * image but draws only a text label still gave Ghostscript a drawn area). Every entry of the page's /XObject must be an
  * image object from the table, the page needs a /MediaBox, and its /Contents (streams from the table, decoded to their
- * end, read together) must draw at least one of those images (bilagPdfContentDrawsImage()).
+ * end, read together) must draw at least one of those images (bilagPdfContentDrawsImage()) inside the part a reader
+ * shows: the MediaBox cut to the page's own /CropBox (round 5: a crop box can hide the scan and leave only a label). A
+ * page with /Annots (an annotation can cover the image) is not trusted.
  *
  * @param string $pdf The whole pdf.
  * @param array<int, array{0: int, 1: int}> $objects Object number => offset and generation, from the table.
@@ -666,6 +671,11 @@ function bilagPdfPageDrawsImages($pdf, array $objects, array $images, $number, $
 	$value = '[-+]?(?:\d+\.?\d*|\.\d+)';
 	if (!preg_match("#/MediaBox\\s*\\[\\s*($value)\\s+($value)\\s+($value)\\s+($value)\\s*\\]#", $node, $box)) return false;
 	$page = array(min((float) $box[1], (float) $box[3]), min((float) $box[2], (float) $box[4]), max((float) $box[1], (float) $box[3]), max((float) $box[2], (float) $box[4]));
+	if (preg_match('#/CropBox(?![A-Za-z])#', $node)) {
+		if (!preg_match("#/CropBox\\s*\\[\\s*($value)\\s+($value)\\s+($value)\\s+($value)\\s*\\]#", $node, $crop)) return false;
+		$page = array(max($page[0], min((float) $crop[1], (float) $crop[3])), max($page[1], min((float) $crop[2], (float) $crop[4])), min($page[2], max((float) $crop[1], (float) $crop[3])), min($page[3], max((float) $crop[2], (float) $crop[4])));
+	}
+	if ($page[2] <= $page[0] || $page[3] <= $page[1] || preg_match('#/Annots(?![A-Za-z])#', $node)) return false;
 	if (!preg_match('#/Contents\s*(\d+\s+\d+\s+R|\[[^\]]*\])#', $node, $contents) || !preg_match_all('#(\d+)\s+(\d+)\s+R#', $contents[1], $parts, PREG_SET_ORDER)) return false;
 	if (trim(preg_replace('#\d+\s+\d+\s+R#', '', trim($contents[1], '[]'))) !== '') return false;
 	$drawing = '';
@@ -681,13 +691,14 @@ function bilagPdfPageDrawsImages($pdf, array $objects, array $images, $number, $
 /**
  * Reads a page's content as a pdf reader does, token by token (comments skipped, strings read whole), and answers
  * whether it draws an image (SST-1085, Codex round 4). Only what convert writes is accepted: q / Q, one cm per level
- * (b = c = 0, a and d above 0), the image's Do, and a label in BT ... ET (text operators only). Each Do must name one of
+ * (b = c = 0, a and d above 0), the image's Do, and a label in BT ... ET (text operators only) before the first Do, as
+ * ImageMagick writes it, so no text is painted over the image. Each Do must name one of
  * the page's checked images, drawn inside the page (1 pt slack) and at most at 2400 dpi (not shrunk to a dot). Paths,
  * fills, inline images, other operators or an unbalanced q / BT are not trusted.
  *
  * @param string $content The page's decoded content.
  * @param array<string, array{0: int, 1: int}> $names The page's images: "/<name>" => width and height in pixels.
- * @param array{0: float, 1: float, 2: float, 3: float} $page The /MediaBox: left, bottom, right, top.
+ * @param array{0: float, 1: float, 2: float, 3: float} $page The part of the page a reader shows: left, bottom, right, top.
  * @return bool True when at least one image is drawn and nothing else but labels.
  */
 function bilagPdfContentDrawsImage($content, array $names, array $page) {
@@ -720,7 +731,7 @@ function bilagPdfContentDrawsImage($content, array $names, array $page) {
 				} elseif (!in_array($operator, $text, true)) {
 					return false;
 				}
-			} elseif ($operator === 'BT' && !$operands) {
+			} elseif ($operator === 'BT' && !$operands && $drawn === 0) {
 				$inText = true;
 			} elseif ($operator === 'q' && !$operands && count($matrices) < 8) {
 				$matrices[] = $matrix;
@@ -899,9 +910,11 @@ function bilagPdfStreamData($pdf, array $objects, $dict, $data, $keep) {
 
 /**
  * Whether one image stream of a pdf holds a whole image (SST-1085): /Width and /Height (1 to 65535), 8 bits per
- * component for JPEG (1, 2, 4, 8 or 16 otherwise), a colour space whose number of components is known (DeviceGray,
- * DeviceRGB, DeviceCMYK, or ICCBased with /N 1, 3 or 4), or /ImageMask true (one bit). JPEG data must decode to its last
- * block (bilagJpegComplete()); other data must decode to exactly height rows of width x components x bits.
+ * component for JPEG (1, 2, 4, 8 or 16 otherwise) and a colour space whose number of components is known (DeviceGray,
+ * DeviceRGB, DeviceCMYK, or ICCBased with /N 1, 3 or 4). JPEG data must decode to its last block (bilagJpegComplete());
+ * other data must decode to exactly height rows of width x components x bits. Entries that can hide or flatten an image
+ * convert does not write are not trusted (round 5): /ImageMask, a colour-key or stencil /Mask, optional content (/OC),
+ * /Alternates, and a /Decode other than [0 1] or [1 0] per component (/SMask, convert's alpha, is checked as an image).
  *
  * @param string $pdf The whole pdf.
  * @param array<int, array{0: int, 1: int}> $objects Object number => offset and generation, from the table.
@@ -913,14 +926,19 @@ function bilagPdfImageComplete($pdf, array $objects, $dict, $data) {
 	$width = bilagPdfDictValue($pdf, $objects, $dict, 'Width');
 	$height = bilagPdfDictValue($pdf, $objects, $dict, 'Height');
 	if (!preg_match('/^\d{1,5}$/', $width) || !preg_match('/^\d{1,5}$/', $height) || (int) $width < 1 || (int) $height < 1 || (int) $width > 65535 || (int) $height > 65535) return false;
-	if (bilagPdfDictValue($pdf, $objects, $dict, 'ImageMask') === 'true') {
-		$components = 1;
-		$bits = '1';
-	} else {
-		$bits = bilagPdfDictValue($pdf, $objects, $dict, 'BitsPerComponent');
-		$components = bilagPdfComponents($pdf, $objects, bilagPdfDictValue($pdf, $objects, $dict, 'ColorSpace'));
-	}
+	if (preg_match('#/(ImageMask|Mask|OC|Alternates)(?![A-Za-z0-9])#', $dict)) return false;
+	$bits = bilagPdfDictValue($pdf, $objects, $dict, 'BitsPerComponent');
+	$components = bilagPdfComponents($pdf, $objects, bilagPdfDictValue($pdf, $objects, $dict, 'ColorSpace'));
 	if ($components < 1 || !in_array($bits, array('1', '2', '4', '8', '16'), true)) return false;
+	if (preg_match('#/Decode(?![A-Za-z0-9])#', $dict)) {
+		$decode = bilagPdfDictValue($pdf, $objects, $dict, 'Decode');
+		if (!preg_match('#^\[\s*((?:[01](?:\.0*)?\s*)*)\]$#', $decode, $pairs)) return false;
+		$values = preg_split('/\s+/', trim($pairs[1]));
+		if (count($values) !== 2 * $components) return false;
+		for ($i = 0; $i < count($values); $i += 2) {
+			if ((float) $values[$i] == (float) $values[$i + 1]) return false;
+		}
+	}
 	$decoded = bilagPdfStreamData($pdf, $objects, $dict, $data, 0);
 	if ($decoded === null) return false;
 	if ($decoded[2] === 'DCTDecode') return $bits === '8' && bilagJpegComplete($decoded[1], (int) $width, (int) $height, $components);
