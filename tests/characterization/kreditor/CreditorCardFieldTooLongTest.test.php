@@ -14,7 +14,10 @@
 // so the user can shorten the field and press Gem/opdatér again. An existing
 // card keeps the version it was drawn with, so a colleague's save in between is
 // still refused at the next Gem (includes/stdFunc/accountCardVersion.php).
-// A field within its width is saved as before.
+// A field within its width is saved as before. The contact persons come back
+// as they were posted too: a new order (javascript/kontaktSortable.js renumbers
+// the Pos. fields and puts the top name in the hidden kontakt) and a "-" that
+// deletes a contact survive the refused Gem and are saved by the corrected one.
 //
 // The card is drawn and saved through the page itself (support/run_account_card_page.php),
 // with the fields a browser posts for the drawn form.
@@ -23,6 +26,7 @@
 //
 // History:
 // 20261224 CL/MMR SST-1211 Created.
+// 20261224 CL/MMR SST-1211 Codex r1: the contact persons' posted order, Pos. values and primary name survive a refused Gem.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -44,11 +48,13 @@ final class CreditorCardFieldTooLongTest extends CharacterizationTestCase
         parent::setUpBeforeClass();
         // The ledger as includes/opretfunc.php creates it, whatever the test tenant's own history gave the column
         self::rows('ALTER TABLE adresser ALTER COLUMN bank_fi TYPE varchar(15)');
+        self::rows('ALTER TABLE adresser ALTER COLUMN mobile TYPE varchar(15)');
     }
 
     protected function tearDown(): void
     {
         foreach ($this->accounts as $id) {
+            self::rows('DELETE FROM ansatte WHERE konto_id = $1', [$id]);
             self::rows('DELETE FROM adresser WHERE id = $1', [$id]);
         }
         $this->accounts = [];
@@ -140,6 +146,81 @@ final class CreditorCardFieldTooLongTest extends CharacterizationTestCase
         $res = $this->request(self::PAGE, $again['query'], $this->typed($again, ['bank_fi' => '87654321']));
         $this->assertContains(self::STALE, $res['alerts'], 'the Gem from the card drawn before the colleague\'s save is refused');
         $this->assertSame(['notes' => 'Kollegaens note', 'tlf' => null], self::one('SELECT notes, tlf FROM adresser WHERE id = $1', [$id]));
+    }
+
+    public function test_a_new_contact_order_survives_the_refused_gem_and_is_saved_by_the_corrected_one(): void
+    {
+        $id = $this->creditor();
+        [$anna, $bent] = $this->contacts($id);
+        $form = $this->draw('id=' . $id);
+        $contactsBefore = self::rows('SELECT id, navn, posnr FROM ansatte WHERE konto_id = $1 ORDER BY id', [$id]);
+
+        // Bent dragged above Anna: the rows are posted in the new order, renumbered, and Anna's row carries kontakt = Bent
+        $posted = $this->withContacts($this->typed($form, ['bank_fi' => self::FI_LINE]), [
+            ['posnr[2]', '1'], ['ans_id[2]', (string)$bent], ['posnr[1]', '2'], ['ans_id[1]', (string)$anna], ['kontakt', 'Bent SST1211'],
+        ]);
+        $res = $this->request(self::PAGE, $form['query'], $posted);
+        $this->assertContains(self::TOO_LONG, $res['alerts']);
+        $this->assertSame($contactsBefore, self::rows('SELECT id, navn, posnr FROM ansatte WHERE konto_id = $1 ORDER BY id', [$id]), 'no contact is written');
+        $this->assertNull(self::one('SELECT kontakt FROM adresser WHERE id = $1', [$id])['kontakt']);
+
+        $again = self::formOf($res['html']);
+        $contactFields = array_values(array_filter($again['fields'], static fn(array $f): bool => preg_match('/^(posnr|ans_id)\[|^kontakt$/', $f[0]) === 1));
+        $this->assertSame([['posnr[1]', '1'], ['ans_id[1]', (string)$bent], ['kontakt', 'Bent SST1211'], ['posnr[2]', '2'], ['ans_id[2]', (string)$anna]], $contactFields,
+            'the card shows the contacts in the posted order, with the posted primary name');
+
+        $res = $this->request(self::PAGE, $again['query'], $this->typed($again, ['bank_fi' => '87654321']));
+        $this->assertNotContains(self::TOO_LONG, $res['alerts']);
+        $this->assertSame([['id' => (string)$bent, 'posnr' => '1'], ['id' => (string)$anna, 'posnr' => '2']],
+            self::rows('SELECT id, posnr FROM ansatte WHERE konto_id = $1 ORDER BY posnr', [$id]));
+        $this->assertSame(['kontakt' => 'Bent SST1211', 'bank_fi' => '87654321'], self::one('SELECT kontakt, bank_fi FROM adresser WHERE id = $1', [$id]));
+    }
+
+    public function test_a_contact_marked_for_deletion_keeps_its_minus_through_the_refused_gem(): void
+    {
+        $id = $this->creditor();
+        [$anna, $bent] = $this->contacts($id);
+        $form = $this->draw('id=' . $id);
+        $res = $this->request(self::PAGE, $form['query'], $this->typed($form, ['posnr[2]' => '-', 'bank_fi' => self::FI_LINE, 'mobile' => '+45 1234 5678 9012']));
+
+        $this->assertContains('Kreditoren er ikke gemt, fordi disse felter er for lange: Mobil (højst 15 tegn), FI kreditor nr. (højst 15 tegn). Ret dem, og klik Gem/opdatér igen.', $res['alerts']);
+        $this->assertCount(2, self::rows('SELECT id FROM ansatte WHERE konto_id = $1', [$id]), 'no contact is deleted yet');
+
+        $again = self::formOf($res['html']);
+        $this->assertSame('-', self::field($again, 'posnr[2]'));
+        $this->assertSame((string)$bent, self::field($again, 'ans_id[2]'));
+        $res = $this->request(self::PAGE, $again['query'], $this->typed($again, ['bank_fi' => '87654321', 'mobile' => '12345678']));
+        $this->assertNotContains(self::TOO_LONG, $res['alerts']);
+        $this->assertSame([['id' => (string)$anna]], self::rows('SELECT id FROM ansatte WHERE konto_id = $1', [$id]), 'the corrected Gem deletes the marked contact');
+        $this->assertSame(['mobile' => '12345678', 'bank_fi' => '87654321'], self::one('SELECT mobile, bank_fi FROM adresser WHERE id = $1', [$id]));
+    }
+
+    /**
+     * Two contact persons, Anna at Pos. 1 and Bent at Pos. 2.
+     *
+     * @return array{0:int, 1:int} their ansatte.id
+     */
+    private function contacts(int $id): array
+    {
+        $anna = self::one("INSERT INTO ansatte (konto_id, navn, posnr) VALUES ($1, 'Anna SST1211', 1) RETURNING id", [$id]);
+        $bent = self::one("INSERT INTO ansatte (konto_id, navn, posnr) VALUES ($1, 'Bent SST1211', 2) RETURNING id", [$id]);
+        return [(int)$anna['id'], (int)$bent['id']];
+    }
+
+    /**
+     * The posted fields with the contact rows' fields replaced by $contacts, where the rows were (before ans_ant).
+     *
+     * @param list<array{0:string, 1:string}> $fields
+     * @param list<array{0:string, 1:string}> $contacts
+     * @return list<array{0:string, 1:string}>
+     */
+    private function withContacts(array $fields, array $contacts): array
+    {
+        $kept = array_values(array_filter($fields, static fn(array $f): bool => preg_match('/^(posnr|ans_id)\[|^kontakt$/', $f[0]) !== 1));
+        $at = array_search('ans_ant', array_column($kept, 0), true);
+        $this->assertNotFalse($at, 'the form has ans_ant');
+        array_splice($kept, $at, 0, $contacts);
+        return $kept;
     }
 
     private function creditor(): int

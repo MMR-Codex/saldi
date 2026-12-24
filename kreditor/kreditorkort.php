@@ -62,6 +62,13 @@
 // 20261224 CL/MMR SST-1211 A field longer than its column in adresser (FI kreditor nr. is varchar(15) in a ledger created with includes/opretfunc.php) stopped Gem with "value too long".
 //                 Gem now saves nothing, says which fields are too long and how many characters they may have, and draws the card again with what was typed.
 //                 An existing card keeps the version it was drawn with, so a colleague's save since then is still refused at the next Gem.
+//                 The contact persons come back in the posted order, with the posted Pos. values (a "-" too) and primary name, so the corrected Gem saves them (Codex r1).
+
+/**
+ * Injected by ../includes/online.php, included below:
+ * @var string $charset
+ * @var int|string $sprog_id
+ */
 
 @session_start();
 $s_id = session_id();
@@ -601,13 +608,45 @@ if ($id) {
 	// through the parser; a moved row loses that, hence the explicit form='kreditorkortForm'.
 	$dragTitle = htmlentities(findtekst('5455|Træk for at ændre rækkefølgen. Husk at gemme kortet bagefter', $sprog_id), ENT_COMPAT, $charset);
 	print "<tbody id='kontaktpersoner'>\n";
+	$contacts = array();
 	while ($r = db_fetch_array($q)) {
+		$contacts[] = $r;
+	}
+	$primaryName = null;
+	if (!empty($keepTyped)) {
+		// SST-1211: after a refused Gem the contact persons come back in the order they were posted, with the Pos. values
+		// (a "-" too) and the primary name (kontakt) as posted, so the corrected Gem saves what was asked for.
+		// Only this creditor's contacts are drawn; one added since the card was drawn follows with its own position.
+		$byId = array();
+		foreach ($contacts as $contact) {
+			$byId[(int)$contact['id']] = $contact;
+		}
+		$postedIds = ifset($_POST, 'ans_id', array());
+		$postedPos = ifset($_POST, 'posnr', array());
+		$ordered = array();
+		foreach (is_array($postedIds) ? $postedIds : array() as $key => $ansId) {
+			$ansId = is_scalar($ansId) ? (int)$ansId : 0;
+			if (isset($byId[$ansId])) {
+				$pos = is_array($postedPos) ? ifset($postedPos, $key, '') : '';
+				$byId[$ansId]['typed_pos'] = is_scalar($pos) ? trim((string)$pos) : '';
+				$ordered[] = $byId[$ansId];
+				unset($byId[$ansId]);
+			}
+		}
+		$contacts = array_merge($ordered, array_values($byId));
+		$postedKontakt = ifset($_POST, 'kontakt', null);
+		if (is_string($postedKontakt)) {
+			$primaryName = $postedKontakt;
+		}
+	}
+	foreach ($contacts as $r) {
 		$x++;
 		($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
-		print "<tr bgcolor=$bg><td width=10 nowrap><span class='kontakt-drag-handle' title=\"$dragTitle\">&#x2630;</span><input class=\"inputbox\" type=text size=2 name=posnr[$x] value=\"$x\" form='kreditorkortForm'>";
+		$shownPos = isset($r['typed_pos']) ? htmlspecialchars($r['typed_pos'], ENT_QUOTES, $charset) : $x;
+		print "<tr bgcolor=$bg><td width=10 nowrap><span class='kontakt-drag-handle' title=\"$dragTitle\">&#x2630;</span><input class=\"inputbox\" type=text size=2 name=posnr[$x] value=\"$shownPos\" form='kreditorkortForm'>";
 		print "<input type=hidden name=ans_id[$x] value=$r[id] form='kreditorkortForm'>";
 		if ($x == 1) {
-			print "<input type=hidden name=kontakt value=\"" . htmlentities($r['navn'], ENT_QUOTES, $charset) . "\" form='kreditorkortForm'>";
+			print "<input type=hidden name=kontakt value=\"" . htmlentities($primaryName ?? $r['navn'], ENT_QUOTES, $charset) . "\" form='kreditorkortForm'>";
 		}
 		print "</td><td><a href=ansatte.php?returside=$retursideParam&ordre_id=$ordre_id&fokus=$fokus&konto_id=$id&id=$r[id]>" . htmlentities($r['navn'], ENT_COMPAT, $charset) . "</a></td>\n";
 		print "<td>$r[tlf]</td><td>$r[mobil]</td><td> $r[email]</td><td></td></tr>\n";
