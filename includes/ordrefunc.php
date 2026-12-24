@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-22 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -216,6 +216,9 @@
 // 20261222 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped (live twin of #1568).
 //                The surcharge is given to opret_ordrelinje() at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
+// 20261224 CL/MMR SST-1247 levering(): a serial number marked for return whose copy is already back in stock (serial_return_pending()) is not taken back again, so a second credit note or return line of the same invoice line no longer puts it in stock twice.
+//                 krediter() puts a returned serial number back only for a POS order (art PO), which levering() does not check for serial numbers; with batch control every other return got a second copy.
+//                 The POS copy is escaped and skips a mark that is already back in stock.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -235,6 +238,20 @@ require_once __DIR__ . '/applicationLog.php';
 function delivery_date_before_order_date($art, $levdate, $ordredate)
 {
 	return !$levdate || ($art !== 'DK' && $levdate < $ordredate);
+}
+
+/**
+ * SQL condition: a serial number marked for return (serienr.salgslinje_id = minus the sold line) that is not back in
+ * stock yet. levering() puts it back as a new row of the same item and serial number and leaves the mark as it is, so
+ * a newer row of the same item and serial number means it is back already; a second return of the line, or a second
+ * return line, must not put it back again (SST-1247).
+ *
+ * @param string $alias The serienr table name or alias in the outer query.
+ * @return string A condition for the outer query's where clause.
+ */
+function serial_return_pending($alias)
+{
+	return "not exists (select 1 from serienr sn_back where sn_back.vare_id = $alias.vare_id and sn_back.serienr = $alias.serienr and sn_back.id > $alias.id)";
 }
 
 /**
@@ -491,10 +508,13 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 					}
 					if ($leveres[$x] < 0) {
 						$sn_antal[$x] = 0;
-						if ($art == 'DK')
-							$qtxt = "select * from serienr where salgslinje_id = $kred_linje_id[$x]*-1";# 20121001 Rettet KO til DK 
-						else
-							$qtxt = "select * from serienr where salgslinje_id <0 and vare_id=$vare_id[$x]";
+						# A mark stays after its serial number is back in stock; serial_return_pending() leaves those out, so a
+						# second return of the same line does not put the serial number back again.
+						if ($art == 'DK') {
+							$qtxt = "select * from serienr where salgslinje_id = $kred_linje_id[$x]*-1 and " . serial_return_pending('serienr');# 20121001 Rettet KO til DK
+						} else {
+							$qtxt = "select * from serienr where salgslinje_id <0 and vare_id=$vare_id[$x] and " . serial_return_pending('serienr');
+						}
 						$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 						while ($row = db_fetch_array($q)) {
 							db_modify("insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('$vare_id[$x]','$kred_linje_id[$x]','0','0','0','$row[serienr]')", __FILE__ . " linje " . __LINE__);
@@ -1072,11 +1092,20 @@ function krediter($id, $levdate, $beholdning, $vare_id, $antal, $pris, $linje_id
 	#	$q = db_select("select id from batch_kob where linje_id=$kred_linje_id",__FILE__ . " linje " . __LINE__);
 	#	$batch_kob_id=$r['id'];
 	lagerstatus($vare_id, $variant_id, $lager, -$antal);
-	if ($serienr || $serienr == '0') {
-		$q = db_select("select * from serienr where salgslinje_id=-$kred_linje_id", __FILE__ . " linje " . __LINE__);
-		while ($r = db_fetch_array($q)) {
-			$serienr = $r['serienr'];
-			db_modify("insert into serienr (kobslinje_id, vare_id, batch_kob_id, serienr, batch_salg_id, salgslinje_id) values ('$linje_id','$vare_id', '0', '$r[serienr]','0','0')", __FILE__ . " linje " . __LINE__);
+	// levering() puts a returned serial number back in stock for every order but a POS order (art PO), whose lines it
+	// does not check for serial numbers; a second copy here let the serial number be sold twice. Only a credited line
+	// has marks to take back.
+	$kred_linje_id = (int)$kred_linje_id;
+	if (($serienr || $serienr == '0') && $kred_linje_id > 0) {
+		$r = db_fetch_array(db_select("select art from ordrer where id = '" . (int)$id . "'", __FILE__ . " linje " . __LINE__));
+		if ($r && $r['art'] == 'PO') {
+			$qtxt = "select serienr from serienr where salgslinje_id = '" . ($kred_linje_id * -1) . "' and vare_id = '" . (int)$vare_id . "'";
+			$qtxt .= " and " . serial_return_pending('serienr');
+			$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+			while ($r = db_fetch_array($q)) {
+				$qserienr = db_escape_string($r['serienr'], false); # read from serienr: already in the connection encoding
+				db_modify("insert into serienr (kobslinje_id, vare_id, batch_kob_id, serienr, batch_salg_id, salgslinje_id) values ('" . (int)$linje_id . "','" . (int)$vare_id . "', '0', '$qserienr','0','0')", __FILE__ . " linje " . __LINE__);
+			}
 		}
 	}
 	#xit;
