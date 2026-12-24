@@ -259,7 +259,7 @@
 // 20261224 CL/MMR SST-1239 levering(): with $webservice set, the stops for serial numbers (delivery and return), an item variant, too much to deliver and an item without varegruppe return their text to the caller instead of printing an alert and a redirect and ending the request, as the missing delivery date already did.
 //                 The order page is unchanged. Braces added to the brace-less bodies in levering().
 //                 The order id is cast, and the order's ref and a returned serial number are escaped before they go into SQL (Codex).
-//                 A return line (credit note or ordinary order) takes back only serial numbers marked from its credited line, of its item; without a credited line none (Codex rounds 2-3).
+//                 A return line without a credited line (empty or 0) takes back no serial number; with one the lookups are unchanged (Codex rounds 2-4).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -564,13 +564,15 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 					}
 					if ($leveres[$x] < 0) {
 						$sn_antal[$x] = 0;
-						# SST-1239 only the serial numbers debitor/serienummer.php marked for return from the credited line
-						# (salgslinje_id = -<credited line>), of this item, on a credit note and on an ordinary order alike.
-						# Without a credited line nothing is taken back: salgslinje_id 0 is unsold stock, and other negative
-						# rows are marked for other returns (the queries used to fail on an empty kred_linje_id).
+						# SST-1239 without a credited line nothing is taken back: debitor/serienummer.php marks serial numbers
+						# for return only from a credited line, salgslinje_id 0 is unsold stock, and other negative rows are
+						# marked for other returns (these queries used to fail on an empty kred_linje_id). With a credited
+						# line the lookups are the ones they were.
 						$qtxt = '';
-						if ((int) $kred_linje_id[$x] > 0) {
-							$qtxt = "select * from serienr where salgslinje_id = " . ((int) $kred_linje_id[$x] * -1) . " and vare_id = " . (int) $vare_id[$x];# 20121001 Rettet KO til DK
+						if ((int) $kred_linje_id[$x] > 0 && $art == 'DK') {
+							$qtxt = "select * from serienr where salgslinje_id = " . ((int) $kred_linje_id[$x] * -1);# 20121001 Rettet KO til DK
+						} elseif ((int) $kred_linje_id[$x] > 0) {
+							$qtxt = "select * from serienr where salgslinje_id <0 and vare_id=" . (int) $vare_id[$x];
 						}
 						$q = $qtxt ? db_select($qtxt, __FILE__ . " linje " . __LINE__) : false;
 						while ($q && ($row = db_fetch_array($q))) {
