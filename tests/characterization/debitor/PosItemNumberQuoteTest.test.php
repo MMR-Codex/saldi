@@ -17,6 +17,8 @@
 //
 // History:
 // 20261219 CL/MMR SST-1175 Created.
+// 20261223 CL/MMR SST-1175 Review on #1538/#1539: an 11-character number with an apostrophe that starts like a letter barcode (a12345...) sells as typed.
+//                 A genuine letter barcode is still read as its number, and the zero-price notice is one JavaScript string.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -76,13 +78,15 @@ final class PosItemNumberQuoteTest extends CharacterizationTestCase
             'backslash'              => ['SST1175\\3', ''],
             'plain, as before'       => ['SST1175PLAIN4', ''],
             'plain barcode, as before' => ['SST1175PLAIN5', '1175005'],
+            // 11 characters, 12 once the apostrophe is escaped: the letter-barcode rule (a12345... -> 1012345...) must not rewrite it.
+            'apostrophe, starts like a letter barcode' => ["a12345A'BCD", ''],
         ];
     }
 
-    /** @return array{id:int, varenr:string} an item with this number, 40,00 kr. ex VAT (50,00 kr. with 25 % VAT) */
-    private function item(string $varenr, string $barcode = ''): array
+    /** @return array{id:int, varenr:string} an item with this number, 40,00 kr. ex VAT (50,00 kr. with 25 % VAT) unless another price is given */
+    private function item(string $varenr, string $barcode = '', float $price = 40.00): array
     {
-        $item = self::$fx->item(['varenr' => $varenr, 'salgspris' => 40.00, 'beholdning' => 10]);
+        $item = self::$fx->item(['varenr' => $varenr, 'salgspris' => $price, 'beholdning' => 10]);
         $this->items[] = (int)$item['id'];
         if ($barcode !== '') {
             self::rows('UPDATE varer SET stregkode = $1 WHERE id = $2', [$barcode, (int)$item['id']]);
@@ -225,5 +229,47 @@ final class PosItemNumberQuoteTest extends CharacterizationTestCase
             'the menu button\'s handler is one quoted JavaScript string');
         parse_str((string)parse_url(html_entity_decode($m[1], ENT_QUOTES), PHP_URL_QUERY), $query);
         $this->assertSame($typed, ifset($query, 'varenr_ny'), 'the link carries the item number as typed');
+    }
+
+    /** A letter and five digits at length 12 is still read as a barcode: a12345XYZXYZ sells the item 1012345XYZXYZ. */
+    public function test_a_letter_barcode_is_still_read_as_its_number(): void
+    {
+        $item = $this->item('1012345XYZXYZ');
+
+        $first = $this->till('id=0&kasse=1', ['varenr_ny' => 'a12345XYZXYZ', 'fokus' => 'varenr_ny']);
+        $this->assertAtQuantity($first, '1012345XYZXYZ', 'Enter after the letter barcode');
+
+        $saved = $this->confirmQuantity($first);
+        $this->assertSame([], self::sqlErrors($saved), 'Enter after the quantity runs no broken SQL');
+        $this->assertSame([['vare_id' => (string)$item['id'], 'varenr' => '1012345XYZXYZ', 'antal' => '1', 'pris' => '40']],
+            $this->lines(), 'one line of the item the barcode stands for');
+    }
+
+    /**
+     * An item sold at 0,00 kr.: the notice «Obs, vare X sælges til kr 0,00» is one JavaScript string,
+     * so an item number with an apostrophe or </script> stays text inside the alert.
+     */
+    public function test_the_zero_price_notice_keeps_the_item_number_as_text(): void
+    {
+        $varenr = "SST1175</script>'6";
+        $item = $this->item($varenr, '', 0.00);
+
+        $first = $this->till('id=0&kasse=1', ['varenr_ny' => $varenr, 'fokus' => 'varenr_ny']);
+        $this->assertSame([], self::sqlErrors($first), 'Enter after the item number runs no broken SQL');
+        // An item without a price: after the quantity the till asks for the price, and the cashier types 0,00.
+        $askPrice = $this->confirmQuantity($first);
+        $this->assertSame([], self::sqlErrors($askPrice), 'Enter after the quantity runs no broken SQL');
+        $form = self::form($askPrice);
+        $this->assertSame('pris_ny', ifset($form['fields'], 'fokus'), 'the till asks for the price');
+        $form['fields']['pris_ny'] = '0,00';
+        $saved = $this->till($form['query'], $form['fields']);
+        $this->assertSame([], self::sqlErrors($saved), 'Enter after the price runs no broken SQL');
+        $this->assertSame([['vare_id' => (string)$item['id'], 'varenr' => $varenr, 'antal' => '1', 'pris' => '0']],
+            $this->lines(), 'one line of the item at 0,00 kr.');
+
+        $this->assertSame(1, preg_match('/<script>alert\(("[^"<>\']*")\);<\/script>/', $saved['html'], $m),
+            'the notice is one quoted JavaScript string with no < > or apostrophe in its source');
+        $this->assertSame("Obs, vare $varenr sælges til kr 0,00", json_decode($m[1]), 'the notice shows the item number as stored');
+        $this->assertStringNotContainsString("Obs, vare SST1175</script>", $saved['html'], 'the notice never closes the script block');
     }
 }
