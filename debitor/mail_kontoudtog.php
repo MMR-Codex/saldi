@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/mail_kontoudtog.php --- ver 5.1.1 --- 2026-12-17 ---
+// --- debitor/mail_kontoudtog.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -54,6 +54,9 @@
 //                 A statement that alone passes the limit is not sent when the box is ticked; posted account ids are cast to whole numbers.
 //                 Where only the old mailer exists, «Send som PDF» sends the statement as before and says the invoices need «Send mail(s)».
 //                 When the statement PDF cannot be made or attached, nothing goes to that recipient and the page says so.
+// 20261222 CL/SS SST-1225 An address with a space is cleaned in adresser.email only when it came from there, and escaped (CodeRabbit).
+//                A Kontoudtog row was written to the account's e-mail, and an apostrophe broke the update.
+// 20261223 CL/SS SST-1225 That cleanup compares the stored address exactly (a MySQL collation ignores case) and keeps its bytes, and the preview's e-mail field is escaped (CodeRabbit).
 
 @session_start();
 $s_id=session_id();
@@ -256,6 +259,7 @@ for($x=1; $x<=$kontoantal; $x++) {
 	$r = db_fetch_array($query);
 	if (!$email[$x]) $email[$x] = getKontaktEmail($konto_id[$x], 'kontoudtog');
 	$accountId[$x]=$r['id'];
+	$accountEmail[$x]=(string)$r['email'];
 	$r2=db_fetch_array(db_select("select box3 from grupper where art='DG' and kodenr='$r[gruppe]'",__FILE__ . " linje " . __LINE__));
 	$kontovaluta[$x]=$r2['box3'];
 	if (!$kontovaluta[$x]) $kontovaluta[$x]='DKK';
@@ -307,9 +311,13 @@ for($x=1; $x<=$kontoantal; $x++) {
 		$fromdate[$x]=usdate($fra[$x]);
 	}
 	if (strpos($email[$x]," ")) {
+		$email_found = $email[$x];
 		$email[$x]=str_replace(" ","",$email[$x]);
-		$qtxt="update adresser set email='$email[$x]' where id='$accountId[$x]'";
-		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+		// 20261222 CL/SS SST-1225 Only adresser.email itself is cleaned, when it holds this address byte for byte; a Kontoudtog or main e-mail row is not written to it.
+		if ($email_found === $accountEmail[$x]) {
+			$qtxt="update adresser set email='" . db_escape_string($email[$x], false) . "' where id='" . (int)$accountId[$x] . "' and email='" . db_escape_string($email_found, false) . "'";
+			db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+		}
 	}
 	$query = db_select("select * from openpost where konto_id=$konto_id[$x] and transdate<='$todate[$x]'" . ($kilde == 'openpost' ? " and (udlignet != '1' or udlignet is null)" : "") . " order by transdate, faktnr",__FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($query)) {
@@ -393,7 +401,7 @@ for($x=1; $x<=$kontoantal; $x++) {
 		print "<tr><td></td><td></td><td></td><td> ".findtekst(1165, $sprog_id)."</td><td></td><td></td><td></td><td align=right> $tmp</td></tr>";
 	}
 	print "<tr><td colspan=8><hr></td></tr>";
-	print "<tr><td colspan=8> email til: <input type=text name=email[$x] value=$email[$x]> Periode: <input type=text style=\"text-align:right\" size=10 name=fra[$x] value=$fra[$x]> - <input type=text style=\"text-align:right\" size=10 name=til[$x] value=$til[$x]></td></tr>";
+	print "<tr><td colspan=8> email til: <input type=text name=email[$x] value='" . htmlspecialchars((string)$email[$x], ENT_QUOTES, $charset) . "'> Periode: <input type=text style=\"text-align:right\" size=10 name=fra[$x] value=$fra[$x]> - <input type=text style=\"text-align:right\" size=10 name=til[$x] value=$til[$x]></td></tr>";
 	print "<tr><td colspan=8><hr style=\"height: 10px; background-color: rgb(200, 200, 200);\"></td></tr>";
 	print "<tr><td colspan=8><hr></td></tr>";
 	print "<input type = hidden name=konto_id[$x] value=$konto_id[$x]>";
