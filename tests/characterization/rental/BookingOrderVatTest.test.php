@@ -56,6 +56,7 @@
 //                 An approval of an order invoiced elsewhere clears the hold's expiry too, and rental/rental.php keeps an expired hold whose order is invoiced (status 3, or status 2 with an invoice number) and removes the other expired ones.
 // 20261208 CL/LH Merge of master into #1199: approvals pay through a loopback Vibrant (support/VibrantMock.php), as updateBooking approves only a payment Vibrant confirms (SST-841).
 //                A refused invoice leaves the paid booking approved (no expiry), as master's update_booking_payment() retries it later.
+// 20261224 CL/MMR SST-1250 A product whose sales VAT code has no VAT account: the hold gets no order, as before, and the page says why.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/support/PublicBookingDatabase.php';
@@ -429,6 +430,60 @@ final class BookingOrderVatTest extends CharacterizationTestCase
         $this->assertEqualsWithDelta(self::$fixture['rate'], $order['items'][0]['momssats'], 0.001, "the item line has the product's VAT rate, not 0");
         $this->assertEqualsWithDelta($order['header']['sum'] * self::$fixture['rate'] / 100, $order['header']['moms'], 0.01, "the order's VAT is the product's rate of its sum");
         $this->assertEqualsWithDelta($order['header']['moms'], $order['linesVat'], 0.01, "the order's VAT is its lines' VAT, so opening it in debitor/ordre.php keeps it");
+    }
+
+    /**
+     * SST-1250: the product's sales VAT code has no VAT account. opret_ordrelinje() adds no line, as when its insert
+     * failed on the empty account before, and the request stops before the hold gets the order; now it says why.
+     */
+    #[DataProvider('publicScripts')]
+    public function test_a_vat_code_without_a_vat_account_gives_the_hold_no_order_and_says_why(string $script): void
+    {
+        $conn = CharacterizationEnv::connect(self::$booking);
+        try {
+            $sm = CharacterizationEnv::one(
+                $conn,
+                "SELECT sm.id, sm.kodenr, sm.box1 FROM varer v
+                   JOIN grupper vg ON vg.art = 'VG' AND vg.kodenr::text = v.gruppe::text AND vg.fiscal_year = $2
+                   JOIN kontoplan k ON k.kontonr::text = vg.box4 AND k.regnskabsaar = $2
+                   JOIN grupper sm ON sm.art = 'SM' AND sm.kodenr::text = substr(trim(k.moms), 2) AND sm.fiscal_year = $2
+                  WHERE v.varenr = $1",
+                [self::$fixture['sku'], self::$regnaar]
+            );
+            $this->assertNotNull($sm, "the product's sales VAT code");
+            CharacterizationEnv::rows($conn, "UPDATE grupper SET box1 = '' WHERE id = $1", [(int) $sm['id']]);
+        } finally {
+            pg_close($conn);
+        }
+        try {
+            $customer = self::$fixture['customer'];
+            $visitor = self::visitor($script);
+            if ($script === 'remoteBooking/api.php') {
+                $customer = rental_booking_customer_issue($visitor['session'], self::$booking, $customer);
+            }
+            $body = json_encode([
+                'product_id' => 1, 'start_date' => '2027-03-01', 'end_date' => '2027-03-08', 'weeks' => 1, 'price' => 100,
+                'item_id' => self::$fixture['stand'], 'cust_id' => $customer, 'sku' => self::$fixture['sku'], 'unit' => 'stk',
+            ]);
+            $res = $this->runChildJson('run_public_booking_api.php', [$script, 'createBooking&' . self::param($script) . '=' . rawurlencode(self::$booking), $body, $visitor['sid'], json_encode($visitor['session'])]);
+
+            $conn = CharacterizationEnv::connect(self::$booking);
+            try {
+                $linked = CharacterizationEnv::rows($conn, 'SELECT id FROM rentalperiod WHERE order_id > 0');
+            } finally {
+                pg_close($conn);
+            }
+            $this->assertSame([], $linked, 'no hold gets an order, as before');
+            $this->assertStringContainsString('Manglende konto for salgsmoms: momskode S' . $sm['kodenr'], (string) $res['body'], 'the page says why');
+            $this->assertStringNotContainsString('invalid input syntax', (string) $res['body'], 'no SQL error');
+        } finally {
+            $conn = CharacterizationEnv::connect(self::$booking);
+            try {
+                CharacterizationEnv::rows($conn, 'UPDATE grupper SET box1 = $1 WHERE id = $2', [(string) $sm['box1'], (int) $sm['id']]);
+            } finally {
+                pg_close($conn);
+            }
+        }
     }
 
     #[DataProvider('publicScripts')]

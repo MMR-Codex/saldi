@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-21 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -256,8 +256,15 @@
 // 20261221 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped.
 // 20261221 CL/SZ SST-1167 CodeRabbit: bogfor() gives opret_ordrelinje() the surcharge at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
+// 20261225 CL/MMR SST-1250 opret_ordrelinje(): when the VAT code that applies (the department's with maxDepVatRate_<afd>, or the sales account's) has no VAT account, the line is not added.
+//                 The user gets "Manglende konto for salgsmoms: momskode S.. (Varenr: .. er ikke indsat)" (built with jsString(), the item number as the item card has it) and the request stops, as the failed insert stopped it before; an API caller gets the text back, in UTF-8, also in $GLOBALS['opretOrdrelinjeRefusal'].
+//                 Before, the insert wrote an empty vat_account, which Postgres refused ("Uforudset hændelse" and an error mail).
+//                 A line the existing warning adds without VAT (sales account without a VAT code) also gets vat_price without VAT; before, it kept the VAT computed before the warning.
+//                 That warning is a browser alert only when the caller is not a web service (REST/SOAP/import), so their answer stays as before (e.g. the REST API's JSON).
+//                 The found-item block has braces on its multiline if bodies (the same lines as SST-1238).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
+include_once(__DIR__ . '/stdFunc/jsString.php'); # jsString() - the VAT account stop in opret_ordrelinje() (SST-1250)
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
 require_once __DIR__ . '/sharedFile.php';
 require_once __DIR__ . '/orderFuncIncludes/commissionSettlement.php';
@@ -3304,8 +3311,9 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 		$varegruppe = (int) $r['gruppe'];
 		$samlevare = $r['samlevare'];
 		$varerabatgruppe = $r['dvrg'] * 1;
-		if (!$pris && $b2b)
+		if (!$pris && $b2b) {
 			$pris = $r['tier_price'] * 1;
+		}
 		$specialType = $r['specialtype'];
 		$special_price = $r['special_price'] * 1;
 		$special_from_date = $r['special_from_date'];
@@ -3316,8 +3324,9 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 		$beholdning = ($r['beholdning']) * 1;
 		(strpos($r['m_antal'], ';')) ? list($m_antal, $temp) = explode(";", $r['m_antal'], 2) : $m_antal = $r['m_antal'];
 		$m_antal = trim($m_antal);
-		if (!is_numeric($m_antal))
+		if (!is_numeric($m_antal)) {
 			$m_antal = 0;
+		}
 		// SST-959 A variant's own price, as the quick search shows it, takes the item's place. 0 is no price:
 		// the webshop sync creates variants with variant_salgspris 0 when the shop sends none. Not on an item
 		// with a quantity discount: m_rabat() only discounts lines at the item's price, so the line would lose it.
@@ -3333,8 +3342,9 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 		}
 		if ($folgevare) {
 			$qtxt = "select varenr from varer where id='$folgevare'";
-			if (!db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__)))
+			if (!db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 				$folgevare = 0;
+			}
 		}
 		if (!$beskrivelse) {
 			$beskrivelse = db_escape_string(trim($r['beskrivelse']));
@@ -3342,15 +3352,17 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 				$r2 = db_fetch_array(db_select("select kodenr from grupper where art='VSPR' and box1 = '$formularsprog'", __FILE__ . " linje " . __LINE__));
 				$kodenr = $r2['kodenr'] * 1;
 				$r2 = db_fetch_array(db_select("select tekst from varetekster where sprog_id='$kodenr' and vare_id='$vare_id'", __FILE__ . " linje " . __LINE__));
-				if ($r2['tekst'])
+				if ($r2['tekst']) {
 					$beskrivelse = db_escape_string($r2['tekst']);
+				}
 			}
 		}
 		#		if (!$posnr && $art!='PO' && $r2=db_fetch_array(db_select("select max(posnr) as posnr from ordrelinjer where ordre_id = '$id'",__FILE__ . " linje " . __LINE__))) {
 		if (!$posnr && $r2 = db_fetch_array(db_select("select max(posnr) as posnr from ordrelinjer where ordre_id = '$id'", __FILE__ . " linje " . __LINE__))) {
 			$posnr = $r2['posnr'] + 1;
-		} elseif (!$posnr)
+		} elseif (!$posnr) {
 			$posnr = 1;
+		}
 		$qtxt = "select box4,box6,box7,box8 from grupper ";
 		$qtxt .= "where art = 'VG' and kodenr = '$varegruppe' and fiscal_year = '$regnaar'";
 		if (!$r2 = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
@@ -3359,23 +3371,31 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 		}
 		$bogfkto = $r2['box4'];
 		$omvare = $r2['box6'];
-		if (!$momsfri)
+		if (!$momsfri) {
 			$momsfri = $r2['box7']; #20170207
+		}
 		$lagerfort = $r2['box8'];
 		if (!$bogfkto) {
 			$alerttekst = findtekst(319, $sprog_id) . " " . $varegruppe . "!";
 			print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
 			return ("$alerttekst");
 		}
+		$vatAccount = 0;
+		$missingVatAccount = ''; # SST-1250 set when the VAT code that applies has no VAT account: the line is not added (it ran into an SQL error before)
 		if ($bogfkto && !$momsfri) {
 			$qtxt = "select var_value from settings where var_name = 'maxDepVatRate_" . $afd . "'"; #20241228
 			if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 				$qtxt = "select box1,box2 from grupper where fiscal_year = '$regnaar' and kodenr = '$afd' and art = 'SM'";
 				if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-					if ($r['box1'])
+					if ($r['box1']) {
 						$vatAccount = (int) $r['box1'];
-					if ($r['box2'])
+					}
+					if ($r['box2']) {
 						$varemomssats = (float) $r['box2'];
+					}
+				}
+				if (!$vatAccount) {
+					$missingVatAccount = "momskode S" . (int) $afd . " for afdeling " . (int) $afd;
 				}
 			} else {
 				$qtxt = "select moms from kontoplan where kontonr = '$bogfkto' and regnskabsaar = '$regnaar'";
@@ -3383,10 +3403,15 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 				if ($tmp = (int) substr($r['moms'], 1)) {
 					$qtxt = "select box1,box2 from grupper where art = 'SM' and kodenr = '$tmp' and fiscal_year = '$regnaar'";
 					$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-					if ($r['box1'])
+					if ($r['box1']) {
 						$vatAccount = (int) $r['box1'];
-					if ($r['box2'])
+					}
+					if ($r['box2']) {
 						$varemomssats = (float) $r['box2'];
+					}
+					if (!$vatAccount) {
+						$missingVatAccount = "momskode S$tmp";
+					}
 				} else {
 					$varemomssats = $momssats;
 					$vatAccount = 0;
@@ -3396,16 +3421,33 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 			$varemomssats = 0;
 			$vatAccount = 0;
 		}
+		if ($missingVatAccount) {
+			# SST-1250 the item number as the item card has it ($varenr is escaped for SQL by now)
+			$r = db_fetch_array(db_select("select varenr from varer where id = '" . (int) $vare_id . "'", __FILE__ . " linje " . __LINE__));
+			$itemNo = $r ? (string) $r['varenr'] : '';
+			if ($webservice) {
+				# SST-1250 an API caller gets the reason and no line. The reason is UTF-8: the item number is converted from the
+				# connection's encoding (as db_normalize_encoding() tells it), so an API can put it in JSON as it is.
+				global $connection, $db_encode, $db_type;
+				$utf8Connection = ($db_type == 'mysql' || $db_type == 'mysqli') ? ($db_encode == 'UTF8') : (pg_client_encoding($connection) == 'UTF8');
+				$GLOBALS['opretOrdrelinjeRefusal'] = "Manglende konto for salgsmoms: $missingVatAccount (Varenr: " . ($utf8Connection ? $itemNo : mb_convert_encoding($itemNo, 'UTF-8', 'ISO-8859-15')) . " er ikke indsat)";
+				return $GLOBALS['opretOrdrelinjeRefusal'];
+			}
+			print "<script>alert(" . jsString(array("Manglende konto for salgsmoms: $missingVatAccount (Varenr: ", $itemNo, " er ikke indsat)")) . ");</script>\n";
+			exit; # SST-1250 the request stops here as the failed insert stopped it before, now with the reason; bogfor_nu() stops the same way on a VAT type without an account
+		}
 		$SpecialPeriod = 0;
 
 		if (
 			($special_from_date < $dd || ($special_from_date == $dd && $special_from_time <= $tt)) &&
 			($special_to_date > $dd || ($special_to_date == $dd && $special_to_time >= $tt))
-		)
+		) {
 			$SpecialPeriod = 1;
+		}
 		if ($SpecialPeriod && $special_price && $specialType == 'percent') {
-			if ($rabat_ny == 0)
+			if ($rabat_ny == 0) {
 				$rabat_ny = $special_price;
+			}
 			$special_price = 0;
 		}
 		if (!$pris) {
@@ -3421,30 +3463,35 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 				$pris = $special_price;
 				$kostpris = $campaignCost * 1;
 			} else {
-				if ($pris != '0')
+				if ($pris != '0') {
 					$pris = $productPrice; #20140124
+				}
 				$kostpris = $productCost * 1;
-				if ($pris == 0 && $kostpris < 1)
+				if ($pris == 0 && $kostpris < 1) {
 					$fast_db = $kostpris;
+				}
 			}
 		} elseif ($momsfri) {
 			$kostpris = $productCost * 1;
 		} else {
 			$ms = $varemomssats;
-			if ($momssats < $varemomssats)
+			if ($momssats < $varemomssats) {
 				$varemomssats = $momssats;
-			if ($incl_moms && $varemomssats)
+			}
+			if ($incl_moms && $varemomssats) {
 				$pris = $pris - ($pris * $varemomssats / (100 + $varemomssats)); # 20190111 fjernet: $art=='PO' &&
-			else
+			} else {
 				$pris *= 1; #20140124
+			}
 			$kostpris = $productCost * 1;
 		}
 		#		fwrite($log,__line__." Pris $pris\n");
 		if ($pris && $r['salgspris'] == 0 && $kostpris < 1 && $kostpris > 0) {
 			$fast_db = $kostpris;
 			$kostpris = ($pris - $pris * $rabat_ny / 100) * $kostpris;
-		} else
+		} else {
 			$fast_db = 0;
+		}
 	} elseif (!$kopi) {
 		if ($webservice) { #20150218
 			if ($varenr) {
@@ -3564,8 +3611,11 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 			sharedFilePutContents("../temp/$db/momslog.log", "varenr $varenr - Varemoms $varemomssats Momskto $vatAccount\n", true);
 			if ($varemomssats && !$vatAccount) {
 				$alerttxt = __LINE__ . " Manglende konto for salgsmoms (Varenr: $varenr indsat uden moms)";
-				alert($alerttxt);
+				if (!$webservice) {
+					alert($alerttxt); # SST-1250 a browser alert; an API or import caller gets its normal answer (the line is in momslog.log above with Momskto 0)
+				}
 				$varemomssats = 0;
+				$VatPrice = $pris; # SST-1250 added without VAT, so the price incl. VAT is the net price, as on a VAT-free line
 				#				return ('0');
 				#				exit;
 			}
