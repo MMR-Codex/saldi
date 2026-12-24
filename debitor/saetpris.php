@@ -26,6 +26,7 @@
 // 20260916 SS Declared $permission_key (roles & permissions, phase 3)
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261224 CL/MMR SST-1241 The set item's text from the item card is escaped once (db_escape_string(..., false)) before opret_ordrelinje(), which stores it and may look a line up by it.
+//                 A set item without a text (NULL) is passed as an empty text, so the escaping raises no deprecation.
 @session_start();
 $s_id=session_id();
 $css="../css/standard.css";
@@ -132,7 +133,7 @@ if ($saet=$_POST['saetvalg']) {
 	if ($ny_saetpris) {
 		if (!db_fetch_array(db_select("select id from ordrelinjer where ordre_id='$id' and varenr='$svnr' and saet='$saet'",__FILE__ . " linje " . __LINE__))){
 			$r=db_fetch_array(db_select("select * from varer where varenr='$svnr'",__FILE__ . " linje " . __LINE__));
-			opret_ordrelinje($id,$r['id'],$r['varenr'],1,db_escape_string($r['beskrivelse'], false),0,0,100,$art,'','','0','on','','','',$saet,'','','',''); # SST-1241 escaped once
+			opret_ordrelinje($id,$r['id'],$r['varenr'],1,db_escape_string((string)($r['beskrivelse'] ?? ''), false),0,0,100,$art,'','','0','on','','','',$saet,'','','',''); # SST-1241 escaped once
 			db_modify("update ordrelinjer set posnr='99',samlevare='on',lev_varenr='$ny_saetpris' where ordre_id='$id' and saet='$saet' and varenr='$svnr'",__FILE__ . " linje " . __LINE__);
 		}
 		$ny_rabat=$normalsum-$ny_saetpris;
