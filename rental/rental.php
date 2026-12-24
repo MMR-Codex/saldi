@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordreliste.php --- ver 5.1.1 --- 2026-11-23 ---
+// --- debitor/ordreliste.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -47,6 +47,8 @@
 // 20261116 CL/ASR The clean-up of expired holds keeps a hold whose order is invoiced (status 3 or more, or an invoice number) and ends its expiry (expiry_time NULL), instead of deleting the booking of an invoice.
 //                 Whether the order is invoiced is asked in SQL that PostgreSQL, MySQL and MariaDB run alike; the expiry is compared with TO_TIMESTAMP() as before.
 // 20261123 CL/ASR Integration: remoteBookingLink() builds the link on the scheme, host and port the page was opened on (20261105), with the account in ?db= (SST-992).
+// 20261225 CL/MMR SST-1253 opret_ordrelinje() reads a variant's types as ids joined by a tab, as includes/ordrefunc.php does, so the line gets the text of every type.
+//                 It read them as one number, which gave «A non-numeric value» on PHP 8 and only the first type's text.
     @session_start();
     $s_id=session_id();
     $header = "nix";
@@ -1589,11 +1591,21 @@
         if (strlen($varenr)==12 && is_numeric($varenr)) $qtxt.=" or variant_stregkode='0$varenr'";
         if ($r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
             $vare_id=$r['vare_id'];
-            $variant_type=$r['variant_type']*1;
+            $variant_type=$r['variant_type'];
             $variant_id=$r['id'];
-            $qtxt="SELECT beskrivelse FROM variant_typer WHERE id = '$variant_type'";
-            $r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-            $variantText=$r['beskrivelse'];
+            // A variant of several types holds their ids joined by a tab (variant_varer.variant_type); the line gets every type's text. SST-1253
+            $variantTexts = array();
+            foreach (explode(chr(9), (string)$variant_type) as $typeId) {
+                $typeId = (int)$typeId;
+                if (!$typeId) {
+                    continue;
+                }
+                $qtxt="SELECT beskrivelse FROM variant_typer WHERE id = '$typeId'";
+                if ($r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
+                    $variantTexts[] = db_escape_string($r['beskrivelse']); // goes into the order line's insert with the description
+                }
+            }
+            $variantText=implode(' ', $variantTexts);
         } else {
             $variant_id=0;
             $variant_type=$variantText=NULL;

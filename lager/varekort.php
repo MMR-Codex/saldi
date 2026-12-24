@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -152,6 +152,7 @@
 //                 It stopped the card with «Unsupported operand types» on PHP 8.
 //                 The total and the stock-change question count it with its current stock, and OK books nothing for it.
 // 20261223 CL/ASR With prices shown with VAT, Gem takes the VAT out with the rate of the fiscal year the card was shown in (hidden field vatYear), so a year switch in another tab does not change the stored price.
+// 20261225 CL/MMR SST-1253 Saving a new variant no longer reads $variantsum, which nothing sets («Undefined variable» on every new variant); the value it chose was not used.
 ob_start(); //Starts output buffering
 
 @session_start();
@@ -745,10 +746,7 @@ if ($saveItem || $submit = trim($submit)) {
             if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
                 alert("stregkode $var_type_stregk eller variant allerde allerede i brug.");
             } else {
-                // Set initial inventory for this variant
-                ($variantsum) ? $var_type_beh = 0 : $var_type_beh = $beholdning * 1;
-
-                // Insert the new variant
+                // Insert the new variant, with stock 0
                 $qtxt = "insert into variant_varer(vare_id,variant_type,variant_stregkode,variant_beholdning) values ('$id','$ny_variant_type','$var_type_stregk','0')";
                 db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 
