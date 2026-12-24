@@ -15,6 +15,7 @@
 // 20261224 CL/MMR SST-1247 Created.
 // 20261224 CL/MMR SST-1247 Another row with the same serial number, a line flag of '0' and an earlier krediter() copy (Codex round 1).
 // 20261224 CL/MMR SST-1247 A return of one sale does not take another sale's pending mark (Codex round 2).
+// 20261224 CL/MMR SST-1247 A return line without a credited sale line takes no serial number and stops (Codex round 3).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -324,6 +325,58 @@ final class SerialReturnRestoreTest extends CharacterizationTestCase
 
         self::assertSame('OK', $this->deliver($noteB, 'page')['returned']);
         self::assertSame(['SN-A', 'SN-B'], $this->inStock($item));
+    }
+
+    /** @return array<string, array{bool, string, ?int, bool}> batch control, art, credited line, the mark already back */
+    public static function unlinkedReturns(): array
+    {
+        $cases = [];
+        foreach (['DO' => 'order', 'DK' => 'credit note'] as $art => $name) {
+            foreach ([[-1, '-1 (Opret som indkøb)'], [0, '0'], [null, 'none']] as [$kred, $kredName]) {
+                foreach ([false, true] as $batch) {
+                    foreach ([false, true] as $back) {
+                        $label = "$name, credited line $kredName, " . ($batch ? 'with' : 'without') . ' batch control, mark ' . ($back ? 'back already' : 'pending');
+                        $cases[$label] = [$batch, $art, $kred, $back];
+                    }
+                }
+            }
+        }
+        return $cases;
+    }
+
+    /**
+     * A return line without a credited sale line (none, 0, or -1 from "Opret som indkøb" in the batch window) has no
+     * serial number to take back: it stops and changes nothing, whether the item's mark is pending on a credit note or
+     * already back in stock, and an unsold serial number stays where it is. The pending credit note then puts its serial
+     * number back once.
+     */
+    #[DataProvider('unlinkedReturns')]
+    public function testAReturnWithoutACreditedLineTakesNoSerialNumber(bool $batch, string $art, ?int $kred, bool $back): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem($batch);
+        $saleLine = $this->soldSerials($debtor, $item, ['SN-A']);
+        $note = $this->returnOrder($debtor, $item, [$saleLine], 'DK');
+        $this->markForReturn($item, ['SN-A'], $saleLine);
+        if ($back) {
+            self::assertSame('OK', $this->deliver($note, 'page')['returned']);
+        }
+        self::rows('INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, 0, 0, 0, $2)', [$item['id'], 'SN-UNSOLD']);
+        $before = $this->serialRows($item);
+
+        $unlinked = $this->returnOrder($debtor, $item, [$saleLine], $art);
+        self::rows('UPDATE ordrelinjer SET kred_linje_id = $1 WHERE ordre_id = $2', [$kred, $unlinked]);
+        $res = $this->deliver($unlinked, 'page');
+
+        self::assertSame($before, $this->serialRows($item), 'serial numbers changed: ' . json_encode($res));
+        self::assertTrue($res['exited'], 'the return was delivered: ' . json_encode($res));
+        self::assertStringContainsString("alert('Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 1)')", $res['printed']);
+        self::assertSame([], self::rows('SELECT id FROM batch_salg WHERE ordre_id = $1', [$unlinked]), 'a delivery row is left');
+
+        if (!$back) {
+            self::assertSame('OK', $this->deliver($note, 'page')['returned']);
+        }
+        self::assertSame(['SN-A', 'SN-UNSOLD'], $this->inStock($item));
     }
 
     /**
