@@ -17,6 +17,7 @@
 // 20261224 CL/MMR SST-1247 A return of one sale does not take another sale's pending mark (Codex round 2).
 // 20261224 CL/MMR SST-1247 A return line without a credited sale line takes no serial number and stops (Codex round 3).
 // 20261224 CL/MMR SST-1247 A POS line or a line flag of '0' without a credited sale line stops in krediter() and saves nothing (Codex round 4).
+// 20261224 CL/MMR SST-1247 A stopped return writes nothing without a transaction, as mass invoicing delivers (Codex round 5).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -430,6 +431,65 @@ final class SerialReturnRestoreTest extends CharacterizationTestCase
     }
 
     /**
+     * Mass invoicing (debitor/massefakt.php) delivers without a transaction, so a stop must come before any write. Two
+     * return lines of the same sale line on one order with one marked serial number: the second line stops and nothing
+     * is written (the first line's copy is not inserted yet). With the second line removed the order delivers once.
+     */
+    #[DataProvider('batchControl')]
+    public function testAStoppedReturnWritesNothingWithoutATransaction(bool $batch): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem($batch);
+        $saleLine = $this->soldSerials($debtor, $item, ['SN-A']);
+        $order = $this->returnOrder($debtor, $item, [$saleLine, $saleLine], 'DO');
+        $this->markForReturn($item, ['SN-A'], $saleLine);
+        $before = $this->stockState($item);
+
+        $res = $this->deliverWithoutTransaction($order);
+
+        self::assertSame($before, $this->stockState($item), 'the stopped delivery wrote something: ' . json_encode($res));
+        self::assertTrue($res['exited'], 'the order was delivered: ' . json_encode($res));
+        self::assertStringContainsString("alert('Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 2)')", $res['printed']);
+
+        self::rows('DELETE FROM ordrelinjer WHERE id = $1', [self::lineIds($order)[1]]);
+        self::assertSame('OK', $this->deliverWithoutTransaction($order)['returned']);
+        self::assertSame(['SN-A'], $this->inStock($item));
+    }
+
+    /** @return array<string, array{string, string, int}> art, line flag, credited line */
+    public static function fallbackWithoutTransaction(): array
+    {
+        return [
+            "order, line flag '0', credited line -1"      => ['DO', '0', -1],
+            "order, line flag '0', credited line 0"       => ['DO', '0', 0],
+            "credit note, line flag '0', credited line -1" => ['DK', '0', -1],
+            "POS order, line flag 'on', credited line 0"  => ['PO', 'on', 0],
+        ];
+    }
+
+    /** The krediter() case (POS or a line flag of '0' without a credited line) stops before any write, also without a transaction. */
+    #[DataProvider('fallbackWithoutTransaction')]
+    public function testAKrediterReturnWithoutACreditedLineWritesNothingWithoutATransaction(string $art, string $flag, int $kred): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem(true);
+        $saleLine = $this->soldSerials($debtor, $item, ['SN-A']);
+        $note = $this->returnOrder($debtor, $item, [$saleLine], 'DK');
+        $this->markForReturn($item, ['SN-A'], $saleLine);
+        $before = $this->stockState($item);
+
+        $unlinked = $this->returnOrder($debtor, $item, [$saleLine], $art);
+        self::rows('UPDATE ordrelinjer SET serienr = $1, kred_linje_id = $2 WHERE ordre_id = $3', [$flag, $kred, $unlinked]);
+        $res = $this->deliverWithoutTransaction($unlinked);
+
+        self::assertSame($before, $this->stockState($item), 'the stopped delivery wrote something: ' . json_encode($res));
+        self::assertTrue($res['exited'], 'the return was delivered: ' . json_encode($res));
+        self::assertStringContainsString("alert('Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 1)')", $res['printed']);
+        self::assertSame('OK', $this->deliver($note, 'page')['returned']);
+        self::assertSame(['SN-A'], $this->inStock($item));
+    }
+
+    /**
      * A stock item with serial numbers, in an item group with batch control when asked.
      *
      * @return array{id:int, varenr:string, salgspris:float, kostpris:float, gruppe:int}
@@ -528,6 +588,12 @@ final class SerialReturnRestoreTest extends CharacterizationTestCase
             'batch_salg' => self::rows('SELECT id, antal FROM batch_salg WHERE vare_id = $1 ORDER BY id', [$item['id']]),
             'serienr' => $this->serialRows($item),
         ];
+    }
+
+    /** @return array{returned: ?string, printed: string, exited: bool} As debitor/massefakt.php delivers: no transaction. */
+    private function deliverWithoutTransaction(int $orderId): array
+    {
+        return $this->runChildJson('run_levering_no_transaction.php', [$orderId, CharacterizationEnv::testDb()]);
     }
 
     /** @return array{returned: ?string, printed: string, exited: bool, writeFailed: bool} */
