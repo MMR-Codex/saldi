@@ -14,6 +14,7 @@
 // History:
 // 20261224 CL/MMR SST-1247 Created.
 // 20261224 CL/MMR SST-1247 Another row with the same serial number, a line flag of '0' and an earlier krediter() copy (Codex round 1).
+// 20261224 CL/MMR SST-1247 A return of one sale does not take another sale's pending mark (Codex round 2).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -292,6 +293,37 @@ final class SerialReturnRestoreTest extends CharacterizationTestCase
         self::assertTrue($res['exited']);
         self::assertStringContainsString("alert('Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 1)')", $res['printed']);
         self::assertSame($before, $this->serialRows($item));
+    }
+
+    /**
+     * Two sales of the item: A is returned on a credit note, B is marked on a credit note not delivered yet. A return
+     * line on an order crediting A's sale line finds A back already and must not take B's mark: it stops and changes
+     * nothing. B's own credit note then puts B back once.
+     */
+    #[DataProvider('batchControl')]
+    public function testAReturnOfOneSaleDoesNotTakeAnotherSalesPendingMark(bool $batch): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem($batch);
+        $lineA = $this->soldSerials($debtor, $item, ['SN-A']);
+        $lineB = $this->soldSerials($debtor, $item, ['SN-B']);
+        $noteA = $this->returnOrder($debtor, $item, [$lineA], 'DK');
+        $this->markForReturn($item, ['SN-A'], $lineA);
+        self::assertSame('OK', $this->deliver($noteA, 'page')['returned']);
+        $noteB = $this->returnOrder($debtor, $item, [$lineB], 'DK');
+        $this->markForReturn($item, ['SN-B'], $lineB);
+        $before = $this->serialRows($item);
+
+        $orderA = $this->returnOrder($debtor, $item, [$lineA], 'DO');
+        $res = $this->deliver($orderA, 'page');
+
+        self::assertSame(['SN-A'], $this->inStock($item), 'the return of A put another serial number back: ' . json_encode($res));
+        self::assertTrue($res['exited'], 'the return of A was delivered: ' . json_encode($res));
+        self::assertStringContainsString("alert('Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 1)')", $res['printed']);
+        self::assertSame($before, $this->serialRows($item), 'serial numbers changed');
+
+        self::assertSame('OK', $this->deliver($noteB, 'page')['returned']);
+        self::assertSame(['SN-A', 'SN-B'], $this->inStock($item));
     }
 
     /**
