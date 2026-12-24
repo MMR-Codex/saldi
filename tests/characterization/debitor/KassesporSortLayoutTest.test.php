@@ -12,7 +12,8 @@
 // 2. Layout. The column titles had fixed pixel widths, and the column titles, the search row, the receipt
 //    rows and the sum rows had different numbers of cells: without the Rabat column the BA value stood in a
 //    column without a title. Now every row of the table has the same columns and BA is under its title,
-//    with and without Rabat, also on the extra line of a split payment.
+//    with and without Rabat, also on the extra line of a split payment. The filter fields get their width from
+//    the page's style in every layout, also the old one that draws the title and filter rows in tbody.
 // 3. The page still writes the shown HH:MM back only for the rows it lists (at most 10000), as before; the sort
 //    reads the shown time without writing. Every page run fails on a PHP warning the page did not have before.
 //
@@ -23,6 +24,7 @@
 // 20261218 CL/MMR SST-1149 Created.
 // 20261218 CL/MMR SST-1149 Codex round 1: no write-back beyond the listed rows; the runner's warnings are checked, not swallowed.
 // 20261223 CL/MMR SST-1149 Review: a sort saved before the new default (old default, no format field) gives the new default.
+// 20261224 CL/MMR SST-1149 Review: filter field width in the old layout; Tidspkt sorts on the shown HH:MM of a stored date and time.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -138,6 +140,40 @@ final class KassesporSortLayoutTest extends CharacterizationTestCase
             $this->names(['old_1610_b', 'old_1610_a', 'old_unix_1230', 'old_1156', 'old_1126', 'new_0905']),
             $this->receiptOrder('nysort=tidspkt&sort=tidspkt', '-')
         );
+    }
+
+    /**
+     * A tidspkt stored as a date and a time is shown as its last five characters (HH:MM), and the Tidspkt order within
+     * the day follows that shown time, not the whole stored text.
+     */
+    public function testTheTimeOrderFollowsTheShownTimeOfAStoredDateAndTime(): void
+    {
+        $item = self::$fx->item();
+        $debtor = self::$fx->debtor();
+        $added = [];
+        foreach (['d28_1610' => '16:10', 'd28_dated_1345' => '2026-10-28 13:45', 'd28_0900' => '09:00'] as $name => $time) {
+            $order = self::$fx->order($debtor, [['item' => $item, 'pris' => 100]], ['art' => 'PO', 'status' => 3, 'ordredate' => '2026-10-28']);
+            self::rows("UPDATE ordrer SET fakturadate = '2026-10-28', tidspkt = $1, fakturanr = $2, felt_5 = '1', nr = NULL, ref = 'chartest' WHERE id = $3",
+                [$time, (string)(7000 + $order['id']), $order['id']]);
+            self::rows("INSERT INTO pos_betalinger (ordre_id, betalingstype, amount) VALUES ($1, 'Kontant', 125)", [$order['id']]);
+            self::$receipts[$name] = $added[$name] = $order['id'];
+        }
+        try {
+            $cookie = ';;281026:281026;;;;;;;;;;;;;;50;;;2'; // a Bondato filter on 28/10, no saved sort
+            $this->assertSame(['d28_1610', 'd28_dated_1345', 'd28_0900'], $this->receiptOrder('', $cookie), 'the default: Tidspkt newest first within the day');
+            $this->assertSame(['d28_0900', 'd28_dated_1345', 'd28_1610'], $this->receiptOrder('nysort=tidspkt&sort=fakturadate', $cookie), 'Tidspkt oldest first');
+            $shown = $this->page('', $cookie)->query("//table[@id='ksGridTable']/tbody/tr[td[2]/a[normalize-space(.)='{$added['d28_dated_1345']}']]/td[4]")->item(0);
+            $this->assertNotNull($shown);
+            $this->assertSame('13.45', trim($shown->textContent), 'the page shows the HH:MM of the stored date and time');
+        } finally {
+            foreach (array_keys($added) as $name) {
+                unset(self::$receipts[$name]);
+            }
+            $ids = '{' . implode(',', $added) . '}';
+            self::rows('DELETE FROM pos_betalinger WHERE ordre_id = ANY($1::int[])', [$ids]);
+            self::rows('DELETE FROM ordrelinjer WHERE ordre_id = ANY($1::int[])', [$ids]);
+            self::rows('DELETE FROM ordrer WHERE id = ANY($1::int[])', [$ids]);
+        }
     }
 
     public function testASavedSortIsStillUsed(): void
@@ -292,6 +328,89 @@ final class KassesporSortLayoutTest extends CharacterizationTestCase
         foreach ($xpath->query('tfoot/tr', $table) as $row) {
             $this->assertSame($columns, self::width(self::cells($row)), 'sum row: ' . trim($row->textContent));
         }
+    }
+
+    /** @return array<string, array{string}> layout (grupper USET box3) */
+    public static function allLayouts(): array
+    {
+        return ['side menu' => ['S'], 'top menu' => ['T'], 'old layout' => ['']];
+    }
+
+    /**
+     * The filter fields have no inline width; the page's style gives them one. Every field in the filter row, and every
+     * column title, must be reached by that style in each layout, also the old one where the rows are in tbody.
+     */
+    #[DataProvider('allLayouts')]
+    public function testTheFilterFieldsAndTitlesGetTheirStyleInEveryLayout(string $layout): void
+    {
+        $this->setLayout($layout);
+        $xpath = $this->page('', '-');
+        $rules = [];
+        foreach ($xpath->query('//style') as $style) {
+            preg_match_all('/([^{}]+)\{([^}]*)\}/', $style->textContent, $m, PREG_SET_ORDER);
+            foreach ($m as [, $selectors, $declarations]) {
+                foreach (explode(',', $selectors) as $selector) {
+                    $rules[] = [trim($selector), preg_replace('/\s+/', '', $declarations)];
+                }
+            }
+        }
+        $sizing = array_values(array_filter($rules, static fn ($r) => str_contains($r[1], 'min-width:100%')));
+        $this->assertNotEmpty($sizing, 'a style rule sizes the filter fields');
+        $fields = $xpath->query("//table[@id='ksGridTable']//tr[contains(concat(' ', @class, ' '), ' ksSearch ')]//*[contains(concat(' ', @class, ' '), ' inputbox ')]");
+        $this->assertSame(11, $fields->length, 'the filter row\'s fields');
+        foreach ($fields as $field) {
+            $matched = array_filter($sizing, static fn ($r) => self::selectorMatches($r[0], $field));
+            $this->assertNotEmpty($matched, 'the sizing rule reaches the field ' . $field->getAttribute('name'));
+            $this->assertDoesNotMatchRegularExpression('/width\s*:/i', (string)$field->getAttribute('style'), 'no inline width: ' . $field->getAttribute('name'));
+        }
+        $padding = array_values(array_filter($rules, static fn ($r) => str_contains($r[1], 'padding-top:20px')));
+        $titles = $xpath->query("//table[@id='ksGridTable']//tr[contains(concat(' ', @class, ' '), ' ksTitles ')]/th");
+        $this->assertGreaterThanOrEqual(13, $titles->length, 'the column titles');
+        foreach ($titles as $title) {
+            $this->assertNotEmpty(array_filter($padding, static fn ($r) => self::selectorMatches($r[0], $title)), 'the title style reaches ' . trim($title->textContent));
+        }
+    }
+
+    /**
+     * Whether a CSS selector made of descendant parts like `#id`, `tag`, `tag.class` or `.class` matches $element.
+     */
+    private static function selectorMatches(string $selector, DOMElement $element): bool
+    {
+        $parts = preg_split('/\s+/', trim($selector));
+        $node = $element;
+        for ($i = count($parts) - 1; $i >= 0; $i--) {
+            while ($node instanceof DOMElement && !self::partMatches($parts[$i], $node)) {
+                if ($i === count($parts) - 1) {
+                    return false; // the last part must match the element itself
+                }
+                $node = $node->parentNode;
+            }
+            if (!$node instanceof DOMElement) {
+                return false;
+            }
+            $node = $node->parentNode;
+        }
+        return true;
+    }
+
+    private static function partMatches(string $part, DOMElement $node): bool
+    {
+        if (!preg_match('/^([a-z]*)(?:#([\w-]+))?((?:\.[\w-]+)*)$/i', $part, $m)) {
+            return false;
+        }
+        if ($m[1] !== '' && strtolower($node->nodeName) !== strtolower($m[1])) {
+            return false;
+        }
+        if (($m[2] ?? '') !== '' && $node->getAttribute('id') !== $m[2]) {
+            return false;
+        }
+        $classes = preg_split('/\s+/', trim($node->getAttribute('class')));
+        foreach (array_filter(explode('.', $m[3] ?? '')) as $class) {
+            if (!in_array($class, $classes, true)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public function testColumnTitlesHaveNoFixedPixelWidths(): void

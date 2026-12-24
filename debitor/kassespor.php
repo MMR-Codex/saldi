@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/kassespor.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- debitor/kassespor.php --- ver 5.1.1 --- 2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -65,6 +65,8 @@
 //                 Every row has the same columns, so BA is under its title with and without the Rabat column.
 // 20261223 CL/MMR SST-1149: A sort saved by OK before the new default (old default «tidspkt desc», no format field) gives the new default.
 //                 Other saved filters and sorts are kept.
+// 20261224 CL/MMR SST-1149: The filter fields get their width in the old layout too (selectors without thead).
+//                 Tidspkt sorts on the last five characters of tidspkt, the HH:MM the page shows.
 
 ob_start();
 @session_start();
@@ -403,14 +405,15 @@ if ($menu == 'S') {
 }
 // SST-1149: the columns follow their content and the table the screen width (no fixed widths). Every row has
 // $ks_columns columns: Status .. Byttepenge, Rabat when it is shown, and BA, so each value is under its title.
+// The rows are matched by class, not by thead: the old layout (menu neither T nor S) draws them in tbody.
 $ks_rabat = ($rabat_varenr && $vis_saet);
 $ks_columns = ($ks_rabat) ? 14 : 13;
 print "<style>
 #ksGridTable { width:100%; }
 #ksGridTable th, #ksGridTable td { padding:2px 4px; white-space:nowrap; }
-#ksGridTable thead tr.ksTitles th { padding-top:20px; }
-#ksGridTable thead tr.ksSearch th { min-width:3em; }
-#ksGridTable thead .inputbox { width:0; min-width:100%; box-sizing:border-box; height:30px; font-size:12px; text-align:right; }
+#ksGridTable tr.ksTitles th { padding-top:20px; }
+#ksGridTable tr.ksSearch th { min-width:3em; }
+#ksGridTable tr.ksSearch .inputbox { width:0; min-width:100%; box-sizing:border-box; height:30px; font-size:12px; text-align:right; }
 #ksGridTable td.ksWrap { white-space:normal; }
 </style>\n";
 print "<table id='ksGridTable' cellpadding=1 cellspacing=1 border=0 valign = top class='dataTable'>";
@@ -588,11 +591,11 @@ function udskriv($fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fa
 	$sort_desc = (substr($sort, -5) == ' desc') ? ' desc' : '';
 	$sort_column = ($sort_desc) ? substr($sort, 0, -5) : $sort;
 	$sort_tiebreak = array('fakturadate' => array('tidspkt'), 'tidspkt' => array('fakturadate'), 'logdate' => array('logtime'));
-	// Tidspkt is sorted on the time the page shows: a tidspkt that is not HH:MM (debitor/pos_ordre.php stores Unix
-	// time until the receipt is finished) is shown, and repaired further down, as the HH:MM of the last sale line
-	// (batch_salg.modtime). Read here without writing; the repair further down writes only the rows this query
+	// Tidspkt is sorted on the time the page shows: the last five characters of tidspkt (a stored date and time
+	// shows only its HH:MM). When those hold no time (debitor/pos_ordre.php stores Unix time until the receipt is
+	// finished) it is shown, and repaired further down, as the HH:MM of the last sale line (batch_salg.modtime). Read here without writing; the repair further down writes only the rows this query
 	// returns (at most 10000, in this order), as before.
-	$tidspkt_shown = "(CASE WHEN ordrer.tidspkt LIKE '_%:%' THEN ordrer.tidspkt ELSE COALESCE((SELECT SUBSTRING(CAST(MAX(batch_salg.modtime) AS CHAR(19)) FROM 12 FOR 5) FROM batch_salg WHERE batch_salg.ordre_id = ordrer.id), '') END)";
+	$tidspkt_shown = "(CASE WHEN RIGHT(ordrer.tidspkt, 5) LIKE '_%:%' THEN RIGHT(ordrer.tidspkt, 5) ELSE COALESCE((SELECT SUBSTRING(CAST(MAX(batch_salg.modtime) AS CHAR(19)) FROM 12 FOR 5) FROM batch_salg WHERE batch_salg.ordre_id = ordrer.id), '') END)";
 	$sort_sql = array('tidspkt' => $tidspkt_shown);
 	$order_by = ifset($sort_sql, $sort_column, $sort_column) . $sort_desc;
 	foreach (if_array($sort_tiebreak, $sort_column) as $tiebreak_column) {
