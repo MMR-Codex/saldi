@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- kreditor/mail_kontoudtog.php --- ver 5.1.1 --- 2026-11-13 ---
+// --- kreditor/mail_kontoudtog.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -46,6 +46,9 @@
 // 20260706 MJ Use kontakt_emails 'kontoudtog' address when sending account statements.
 // 20261103 CL/ASR QA round 2: gated on the kreditor right ($modulnr 13, kreditor.rapporter) instead of the debitor one, so Indkøb opens the page and Salg does not.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261222 CL/SS SST-1225 An address with a space is cleaned in adresser.email only when it came from there, and escaped (CodeRabbit).
+//                A Kontoudtog row was written to the account's e-mail, and an apostrophe broke the update.
+// 20261223 CL/SS SST-1225 That cleanup compares the stored address exactly (a MySQL collation ignores case) and keeps its bytes (CodeRabbit).
 @session_start();
 $s_id=session_id();
 
@@ -263,6 +266,7 @@ for($x=1; $x<=$kontoantal; $x++) {
 	$r = db_fetch_array($query);
 	if (!$email[$x]) $email[$x] = getKontaktEmail($konto_id[$x], 'kontoudtog');
 	$accountId[$x]=$r['id'];
+	$accountEmail[$x]=(string)$r['email'];
 	$r2=db_fetch_array(db_select("select box3 from grupper where art='DG' and kodenr='$r[gruppe]'",__FILE__ . " linje " . __LINE__));
 	$kontovaluta[$x]=$r2['box3'];
 	if (!$kontovaluta[$x]) $kontovaluta[$x]='DKK';
@@ -300,9 +304,13 @@ for($x=1; $x<=$kontoantal; $x++) {
 		$fromdate[$x]=usdate($fra[$x]);
 	}
 	if (strpos($email[$x]," ")) {
+		$email_found = $email[$x];
 		$email[$x]=str_replace(" ","",$email[$x]);
-		$qtxt="update adresser set email='$email[$x]' where id='$accountId[$x]'";
-		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+		// 20261222 CL/SS SST-1225 Only adresser.email itself is cleaned, when it holds this address byte for byte; a Kontoudtog or main e-mail row is not written to it.
+		if ($email_found === $accountEmail[$x]) {
+			$qtxt="update adresser set email='" . db_escape_string($email[$x], false) . "' where id='" . (int)$accountId[$x] . "' and email='" . db_escape_string($email_found, false) . "'";
+			db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+		}
 	}
 	$query = db_select("select * from openpost where konto_id=$konto_id[$x] and transdate<='$todate[$x]' order by transdate, faktnr",__FILE__ . " linje " . __LINE__);
 	while ($r = db_fetch_array($query)) {
