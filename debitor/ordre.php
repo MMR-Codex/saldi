@@ -318,6 +318,8 @@
 // 20261223 CL/MMR SST-1063 Review: the alert for a line that could not be added converts its text from ISO-8859-15 only when it is not valid UTF-8.
 //                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
 // 20261224 CL/MMR SST-1216 The quantity discount line under an item line has the same columns as the header (drag handle, Lager, Procent).
+// 20261224 CL/MMR SST-1216 The O/B checkbox of a reverse charge customer stays on the item line when it has a quantity discount line.
+//                 The discount line passes the line's serial number flag to var2str(), so it raises no string offset warning.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -8074,6 +8076,8 @@ function ordrelinjer($x, $sum, $dbsum, $blandet_moms, $moms, $antal_ialt, $lever
 		print "var __swF=document.getElementsByName('ordre')[0]; if(__swF){__swF.dataset.swSkipPreflight='1';} ";
 		print "document.getElementsByName('ordre')[0].submit.click(); }\">$delBtn</button></td>\n";
 	} else print "<td></td>";
+	// SST-1216 The O/B cell belongs to the item line, so it is printed before the quantity discount line starts its own row.
+	if ($omkunde) print "<td valign = 'top'><input class = 'inputbox' type=\"checkbox\" style=\"background: none repeat scroll 0 0 #e4e4ee\" name=\"omvbet[$x]\" onchange=\"javascript:docChange = true;\" $omvbet></td>\n";
 	if (!$rabat && $m_rabat && !$rabatgruppe) {
 		print "</tr><tr>\n";
 		// SST-1216 Same columns as the header and the item line: an empty cell under the drag handle (⋮⋮),
@@ -8087,7 +8091,7 @@ function ordrelinjer($x, $sum, $dbsum, $blandet_moms, $moms, $antal_ialt, $lever
 		$rabatpct = afrund($m_rabat * 100 / $pris, 2);
 		($rabatart == 'amount') ? $rabattxt = findtekst('466|Mængderabat', $sprog_id) : $rabattxt = findtekst('467|Mængderabat $rabatpct %', $sprog_id);
 		$rabattxt = str_replace('$rabatpct', $rabatpct, $rabattxt);
-		$title = var2str($rabattxt, $id, $posnr, $varenr, $dkantal, $enhed, $dkpris, $dkprocent, $serienr[$x], $varemomssats, $dkrabat);
+		$title = var2str($rabattxt, $id, $posnr, $varenr, $dkantal, $enhed, $dkpris, $dkprocent, $serienr, $varemomssats, $dkrabat);
 		print "<td title=\"$title\"><input class = 'inputbox' readonly=\"readonly\" size=\"58\" value=\"$rabattxt\"></td>\n";
 		if ($momsfri != 'on') {
 			$moms += afrund($m_rabat * $antal * $varemomssats / 100, 2);
@@ -8100,8 +8104,6 @@ function ordrelinjer($x, $sum, $dbsum, $blandet_moms, $moms, $antal_ialt, $lever
 		if ($procentfakt) print "<td></td>\n";
 		print "<td><input class = 'inputbox' readonly=\"readonly\" style=\"text-align:right\" size=\"10\" value=\"" . dkdecimal($m_rabat * $antal, 2) . "\"></td>\n";
 	}
-
-	if ($omkunde) print "<td valign = 'top'><input class = 'inputbox' type=\"checkbox\" style=\"background: none repeat scroll 0 0 #e4e4ee\" name=\"omvbet[$x]\" onchange=\"javascript:docChange = true;\" $omvbet></td>\n";
 
 	print "</tr>\n";
 	if ($readonly) {

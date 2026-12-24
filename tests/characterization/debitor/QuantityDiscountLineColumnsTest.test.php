@@ -10,12 +10,15 @@
 // Pins: the discount row has as many visible cells as the item line up to I alt, its text stands under Beskrivelse,
 // the discount per unit under Pris and the line total under I alt; with one warehouse and without percentage
 // invoicing, and with two warehouses and percentage invoicing. The amounts are unchanged.
+// For a reverse charge customer (O/B) the checkbox stays on the item line, the discount line has none, and drawing
+// the discount line raises no PHP warning (it passed $serienr[$x], an offset into a string, to var2str()).
 //
 // Runs against the test group's own tenant through support/run_debitor_order_page.php and skips cleanly when the
 // database stack is not reachable.
 //
 // History:
 // 20261224 CL/MMR SST-1216 Created.
+// 20261224 CL/MMR SST-1216 The O/B checkbox of a reverse charge customer and no warnings from the discount line.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -95,7 +98,7 @@ final class QuantityDiscountLineColumnsTest extends CharacterizationTestCase
 	/**
 	 * Open the order and return the visible cells of the header, the item line and the discount line.
 	 *
-	 * @return array{header: list<string>, item: list<\DOMElement>, discount: list<\DOMElement>}
+	 * @return array{header: list<string>, item: list<\DOMElement>, discount: list<\DOMElement>, warnings: list<string>}
 	 */
 	private function rowsOf(int $order): array
 	{
@@ -120,7 +123,8 @@ final class QuantityDiscountLineColumnsTest extends CharacterizationTestCase
 		$itemRows = $xp->query("//tr[contains(concat(' ', normalize-space(@class), ' '), ' ordrelinje ')]");
 		$this->assertGreaterThan(0, $itemRows->length, 'the item line was drawn');
 
-		return array('header' => $header, 'item' => self::visibleCells($itemRows->item(0)), 'discount' => self::visibleCells($discountRow));
+		return array('header' => $header, 'item' => self::visibleCells($itemRows->item(0)), 'discount' => self::visibleCells($discountRow),
+			'warnings' => array_map('strval', (array)$result['warnings']));
 	}
 
 	/** @return list<\DOMElement> the row's own td cells that take a column (not display:none). */
@@ -166,6 +170,40 @@ final class QuantityDiscountLineColumnsTest extends CharacterizationTestCase
 
 		$item = array_map(array(self::class, 'cellValue'), $rows['item']);
 		$this->assertSame('40,00', $item[$ialt], 'the item line itself is unchanged: 40,00 under I alt');
+		$this->assertSame(array(), array_values(array_filter($rows['warnings'], static fn(string $w) => str_contains($w, 'ordre.php'))),
+			'drawing the order lines raises no warning in debitor/ordre.php');
+	}
+
+	/** @param list<\DOMElement> $cells @return list<string> the names of the checkboxes in the cells */
+	private static function checkboxes(array $cells): array
+	{
+		$names = array();
+		foreach ($cells as $td) {
+			foreach ($td->getElementsByTagName('input') as $input) {
+				if ($input->getAttribute('type') === 'checkbox') {
+					$names[] = $input->getAttribute('name');
+				}
+			}
+		}
+		return $names;
+	}
+
+	public function testReverseChargeCheckboxStaysOnTheItemLine(): void
+	{
+		self::setPercentageInvoicing(false);
+		self::setWarehouses(1);
+		$order = $this->order();
+		self::rows("UPDATE ordrer SET omvbet = 'on' WHERE id = $1", array($order));
+		$rows = $this->rowsOf($order);
+		$this->assertContains('O/B', $rows['header'], 'the header has the O/B column: ' . implode(' | ', $rows['header']));
+
+		$this->assertSame(array('omvbet[1]'), self::checkboxes($rows['item']), 'the item line has its O/B checkbox');
+		$last = $rows['item'][count($rows['item']) - 1];
+		$this->assertSame(array('omvbet[1]'), self::checkboxes(array($last)), 'as the last cell of the item line, as on a line without discount');
+		$this->assertSame(array(), self::checkboxes($rows['discount']), 'the quantity discount line has no O/B checkbox');
+		$this->assertSame('-4,00', self::cellValue($rows['discount'][count($rows['discount']) - 1]), 'the discount line still ends with its total under I alt');
+		$this->assertSame(array(), array_values(array_filter($rows['warnings'], static fn(string $w) => str_contains($w, 'ordre.php'))),
+			'drawing the order lines raises no warning in debitor/ordre.php');
 	}
 
 	public function testOneWarehouseWithoutPercentageInvoicing(): void
