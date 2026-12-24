@@ -18,6 +18,7 @@
 // 20261224 CL/MMR SST-1247 A return line without a credited sale line takes no serial number and stops (Codex round 3).
 // 20261224 CL/MMR SST-1247 A POS line or a line flag of '0' without a credited sale line stops in krediter() and saves nothing (Codex round 4).
 // 20261224 CL/MMR SST-1247 A stopped return writes nothing without a transaction, as mass invoicing delivers (Codex round 5).
+// 20261224 CL/MMR SST-1247 A serial number with an apostrophe is put back once on a credit note or order line (Codex round 6).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -487,6 +488,32 @@ final class SerialReturnRestoreTest extends CharacterizationTestCase
         self::assertStringContainsString("alert('Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 1)')", $res['printed']);
         self::assertSame('OK', $this->deliver($note, 'page')['returned']);
         self::assertSame(['SN-A'], $this->inStock($item));
+    }
+
+    /**
+     * A serial number with an apostrophe, returned on a credit note or an order line crediting its sale, is put back once
+     * with its exact text, and a second return of the line does not put it back again.
+     */
+    #[DataProvider('secondReturns')]
+    public function testASerialNumberWithAnApostropheIsPutBackOnce(bool $batch, string $art): void
+    {
+        $sn = "SN'7";
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem($batch);
+        $saleLine = $this->soldSerials($debtor, $item, [$sn]);
+        $first = $this->returnOrder($debtor, $item, [$saleLine], $art);
+        $this->markForReturn($item, [$sn], $saleLine);
+
+        $res = $this->deliver($first, 'page');
+
+        self::assertSame(['returned' => 'OK', 'printed' => '', 'exited' => false, 'writeFailed' => false], $res);
+        self::assertSame([$sn], $this->inStock($item));
+
+        $second = $this->returnOrder($debtor, $item, [$saleLine], $art);
+        $again = $this->deliver($second, 'page');
+        self::assertSame([$sn], $this->inStock($item), 'a second return put it back again: ' . json_encode($again));
+        self::assertTrue($again['exited']);
+        self::assertStringNotContainsString('Uforudset', $again['printed']);
     }
 
     /**
