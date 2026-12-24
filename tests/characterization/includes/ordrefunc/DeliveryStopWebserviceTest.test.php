@@ -13,7 +13,7 @@
 // 20261224 CL/MMR SST-1239 Created.
 // 20261224 CL/MMR SST-1239 The order's ref and a returned serial number with an apostrophe reach SQL escaped (Codex).
 // 20261224 CL/MMR SST-1239 A return line (credit note or ordinary order) takes back only its credited line's own mark, else none (Codex rounds 2-5).
-//                 A returned serial number with a quote or a backslash is the return stop, not an SQL error (Codex round 6).
+//                 A returned serial number with an apostrophe is the return stop, not an SQL error; one with a backslash is taken back as before (Codex rounds 6-7).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -145,8 +145,8 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
      * Return lines (-1 of a serial item) on a credit note (DK) and on an ordinary order (DO, alone or after a sold line),
      * with credited line NULL, 0 or 77, and the serial numbers marked for return (salgslinje_id -<sold line>) of the
      * item or of another item. Unsold serial numbers of both items (salgslinje_id 0) are always in stock.
-     * Only a line whose credited line has exactly its own mark takes a serial number back (one with a quote or a
-     * backslash, whose copy insert always failed, stays a stop).
+     * Only a line whose credited line has exactly its own mark takes a serial number back (one with an apostrophe,
+     * whose copy insert always failed, stays a stop; a backslash is taken back as before).
      *
      * @return array<string, array{string, ?int, bool, list<array{string, int, string}>, bool}> art, credited line, after a sold line, marks, delivers
      */
@@ -167,7 +167,8 @@ final class DeliveryStopWebserviceTest extends CharacterizationTestCase
             'order, 77 but only another sale marked'         => ['DO', 77, false, [$otherSale], false],
             'order, 77 but only another sale marked, plain'  => ['DO', 77, false, [$otherSalePlain], false],
             'order, 77 and another sale marked'              => ['DO', 77, false, [$own, $otherSale], false],
-            'order, 77 own mark with a backslash'            => ['DO', 77, false, [['item', -77, 'SOLD\\77']], false],
+            'order, 77 own mark with a backslash'            => ['DO', 77, false, [['item', -77, 'SOLD\\77']], true],
+            'credit note, 77 own mark with a backslash'      => ['DK', 77, false, [['item', -77, 'SOLD\\77']], true],
             'mixed order, no credited line'                  => ['DO', null, true, [$own, $otherSale], false],
             'mixed order, credited line 77'                  => ['DO', 77, true, [$own], true],
         ];
