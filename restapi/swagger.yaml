@@ -2649,6 +2649,13 @@ paths:
                     success: false
                     message: "Product group with code number '1' already exists"
                     data: null
+                unknown_account:
+                  summary: Account not in the chart of accounts
+                  description: A sent account must exist in the group's fiscal year; nothing is saved
+                  value:
+                    success: false
+                    message: "sellOutsideEuAccount: account 9998 does not exist in the chart of accounts"
+                    data: null
         '401':
           description: Authentication failed
           content:
@@ -2728,6 +2735,7 @@ paths:
                   description: "Updated Electronics"
               update_accounts:
                 summary: Update Accounts
+                description: Account fields left out keep the account stored on the group
                 value:
                   id: 1
                   description: "Electronics & Components"
@@ -2772,6 +2780,14 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                unknown_account:
+                  summary: Account not in the chart of accounts
+                  description: A sent account must exist in the group's fiscal year; nothing is saved
+                  value:
+                    success: false
+                    message: "sellOutsideEuAccount: account 9998 does not exist in the chart of accounts"
+                    data: null
         '401':
           description: Authentication failed
           content:

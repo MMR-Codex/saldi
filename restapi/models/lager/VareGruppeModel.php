@@ -24,6 +24,19 @@ class VareGruppeModel
     private $buyOutsideEuAccount;
     private $sellOutsideEuAccount;
 
+    // 20261224 CL/MMR SST-1229 A PUT emptied every account slot whose stored account is not in the chart of accounts, also slots it did not send.
+    //                 save() wrote all six from the AccountModel objects, and one for an unknown number has no kontonr.
+    //                 A slot the request did not send now keeps the stored number, and a sent number that is not in the group's fiscal year is refused.
+    // Account property => grupper column
+    private static $accountColumns = array(
+        'buyAccount' => 'box3', 'sellAccount' => 'box4', 'buyEuAccount' => 'box11',
+        'sellEuAccount' => 'box12', 'buyOutsideEuAccount' => 'box13', 'sellOutsideEuAccount' => 'box14',
+    );
+    // grupper column => the value as loaded
+    private $storedAccounts = array();
+    // Account property => the value a setter was given
+    private $sentAccounts = array();
+
     /**
      * Constructor - can create an empty Vare or load an existing one by ID
      * 
@@ -74,6 +87,7 @@ class VareGruppeModel
             //                Both loaders read box2 (Lagertræk), so GET showed that account and a PUT without the field copied it into box13.
             $this->buyOutsideEuAccount = $r['box13'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box13']) : NULL;
             $this->sellOutsideEuAccount = $r['box14'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box14']) : NULL;
+            $this->rememberStoredAccounts($r);
 
             return true;
         }
@@ -112,6 +126,7 @@ class VareGruppeModel
             $this->sellEuAccount = $r['box12'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box12']) : NULL;
             $this->buyOutsideEuAccount = $r['box13'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box13']) : NULL;
             $this->sellOutsideEuAccount = $r['box14'] != "" ? new AccountModel($id = NULL, $kontonr = $r['box14']) : NULL;
+            $this->rememberStoredAccounts($r);
 
             return true;
         }
@@ -127,15 +142,22 @@ class VareGruppeModel
      */
     public function save()
     {
-        global $regnaar;        if ($this->id) {
+        global $regnaar;
+
+        $year = $this->id && (int)$this->fiscalYear ? (int)$this->fiscalYear : (int)$regnaar;
+        $accounts = $this->accountColumnsForSave($year);
+        if (is_string($accounts)) {
+            return $accounts;
+        }
+        $buy_account_val = db_escape_string($accounts['box3']);
+        $sell_account_val = db_escape_string($accounts['box4']);
+        $buy_eu_account_val = db_escape_string($accounts['box11']);
+        $sell_eu_account_val = db_escape_string($accounts['box12']);
+        $buy_outside_eu_account_val = db_escape_string($accounts['box13']);
+        $sell_outside_eu_account_val = db_escape_string($accounts['box14']);
+
+        if ($this->id) {
             // Update existing item
-            $buy_account_val = is_object($this->buyAccount) ? $this->buyAccount->getKontonr() : $this->buyAccount;
-            $sell_account_val = is_object($this->sellAccount) ? $this->sellAccount->getKontonr() : $this->sellAccount;
-            $buy_eu_account_val = is_object($this->buyEuAccount) ? $this->buyEuAccount->getKontonr() : $this->buyEuAccount;
-            $sell_eu_account_val = is_object($this->sellEuAccount) ? $this->sellEuAccount->getKontonr() : $this->sellEuAccount;
-            $buy_outside_eu_account_val = is_object($this->buyOutsideEuAccount) ? $this->buyOutsideEuAccount->getKontonr() : $this->buyOutsideEuAccount;
-            $sell_outside_eu_account_val = is_object($this->sellOutsideEuAccount) ? $this->sellOutsideEuAccount->getKontonr() : $this->sellOutsideEuAccount;
-            
             $qtxt = "UPDATE grupper SET 
                 beskrivelse = '$this->description', 
                 kodenr = '$this->codeNo', 
@@ -157,13 +179,6 @@ class VareGruppeModel
             return explode("\t", $q)[0] == "0";
         } else {
             // Insert new item
-            $buy_account_val = is_object($this->buyAccount) ? $this->buyAccount->getKontonr() : $this->buyAccount;
-            $sell_account_val = is_object($this->sellAccount) ? $this->sellAccount->getKontonr() : $this->sellAccount;
-            $buy_eu_account_val = is_object($this->buyEuAccount) ? $this->buyEuAccount->getKontonr() : $this->buyEuAccount;
-            $sell_eu_account_val = is_object($this->sellEuAccount) ? $this->sellEuAccount->getKontonr() : $this->sellEuAccount;
-            $buy_outside_eu_account_val = is_object($this->buyOutsideEuAccount) ? $this->buyOutsideEuAccount->getKontonr() : $this->buyOutsideEuAccount;
-            $sell_outside_eu_account_val = is_object($this->sellOutsideEuAccount) ? $this->sellOutsideEuAccount->getKontonr() : $this->sellOutsideEuAccount;
-
             $qtxt = "INSERT INTO grupper (
                 art, 
                 beskrivelse, 
@@ -208,6 +223,59 @@ class VareGruppeModel
             // If insert is successful, set the new ID
             return explode("\t", $q)[0] == "0";
         }
+    }
+
+    /**
+     * Keep the six account columns of a loaded grupper row as they are stored
+     *
+     * @param array<string, string|null> $r The grupper row
+     * @return void
+     */
+    private function rememberStoredAccounts($r)
+    {
+        foreach (self::$accountColumns as $column) {
+            $this->storedAccounts[$column] = (string)($r[$column] ?? '');
+        }
+    }
+
+    /**
+     * The six account columns as save() writes them
+     *
+     * A slot no setter was given keeps the stored value of an existing group, also when that account is not in the
+     * chart of accounts, and is empty on a new one. null or '' empties the slot. Any other value must be the number
+     * of an account in the chart of accounts of $year, as the product group settings page requires.
+     *
+     * @param int $year Fiscal year (kodenr of a grupper RA row) a sent account must exist in
+     * @return array<string, string>|string grupper column => value, or the refusal of a sent account
+     */
+    private function accountColumnsForSave($year)
+    {
+        $columns = array();
+        foreach (self::$accountColumns as $property => $column) {
+            if (!array_key_exists($property, $this->sentAccounts)) {
+                $columns[$column] = $this->id ? ($this->storedAccounts[$column] ?? '') : '';
+                continue;
+            }
+            $sent = $this->sentAccounts[$property];
+            if ($sent === null || $sent === '') {
+                $columns[$column] = '';
+                continue;
+            }
+            if ($sent instanceof AccountModel) {
+                $sent = $sent->getKontonr();
+            }
+            $number = (is_int($sent) || is_float($sent) || is_string($sent)) ? (string)$sent : '';
+            if (!preg_match('/^[0-9]+$/', $number)) {
+                return "$property must be an account number";
+            }
+            $qtxt = "SELECT kontonr FROM kontoplan WHERE kontonr = '" . db_escape_string($number) . "' AND regnskabsaar = " . (int)$year;
+            $r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+            if (!$r) {
+                return "$property: account $number does not exist in the chart of accounts";
+            }
+            $columns[$column] = (string)$r['kontonr'];
+        }
+        return $columns;
     }
 
     /**
@@ -432,6 +500,7 @@ class VareGruppeModel
     }
     public function setBuyAccount($buyAccount)
     {
+        $this->sentAccounts['buyAccount'] = $buyAccount;
         if (is_numeric($buyAccount) && $buyAccount != "") {
             $this->buyAccount = new AccountModel($id = NULL, $kontonr = $buyAccount);
         } elseif (is_object($buyAccount)) {
@@ -442,6 +511,7 @@ class VareGruppeModel
     }
     public function setSellAccount($sellAccount)
     {
+        $this->sentAccounts['sellAccount'] = $sellAccount;
         if (is_numeric($sellAccount) && $sellAccount != "") {
             $this->sellAccount = new AccountModel($id = NULL, $kontonr = $sellAccount);
         } elseif (is_object($sellAccount)) {
@@ -452,6 +522,7 @@ class VareGruppeModel
     }
     public function setBuyEuAccount($buyEuAccount)
     {
+        $this->sentAccounts['buyEuAccount'] = $buyEuAccount;
         if (is_numeric($buyEuAccount) && $buyEuAccount != "") {
             $this->buyEuAccount = new AccountModel($id = NULL, $kontonr = $buyEuAccount);
         } elseif (is_object($buyEuAccount)) {
@@ -462,6 +533,7 @@ class VareGruppeModel
     }
     public function setSellEuAccount($sellEuAccount)
     {
+        $this->sentAccounts['sellEuAccount'] = $sellEuAccount;
         if (is_numeric($sellEuAccount) && $sellEuAccount != "") {
             $this->sellEuAccount = new AccountModel($id = NULL, $kontonr = $sellEuAccount);
         } elseif (is_object($sellEuAccount)) {
@@ -472,6 +544,7 @@ class VareGruppeModel
     }
     public function setBuyOutsideEuAccount($buyOutsideEuAccount)
     {
+        $this->sentAccounts['buyOutsideEuAccount'] = $buyOutsideEuAccount;
         if (is_numeric($buyOutsideEuAccount) && $buyOutsideEuAccount != "") {
             $this->buyOutsideEuAccount = new AccountModel($id = NULL, $kontonr = $buyOutsideEuAccount);
         } elseif (is_object($buyOutsideEuAccount)) {
@@ -482,6 +555,7 @@ class VareGruppeModel
     }
     public function setSellOutsideEuAccount($sellOutsideEuAccount)
     {
+        $this->sentAccounts['sellOutsideEuAccount'] = $sellOutsideEuAccount;
         if (is_numeric($sellOutsideEuAccount) && $sellOutsideEuAccount != "") {
             $this->sellOutsideEuAccount = new AccountModel($id = NULL, $kontonr = $sellOutsideEuAccount);
         } elseif (is_object($sellOutsideEuAccount)) {
