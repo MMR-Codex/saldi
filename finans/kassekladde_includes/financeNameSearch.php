@@ -86,17 +86,17 @@ function kkResolveReturnedAccountName($kladde_id, $id, $column, $type, $value, $
  * @param int          $row       Form row (tmpkassekl.lobenr).
  * @param string       $field     'debe' or 'kred', the form field's prefix.
  * @param list<string> $find      The matching account numbers, the accounts Finansopslag lists.
+ * @param string       $text      The name as typed (not escaped), so a refused save can show it again
+ *                                (kkFinanceLookupQueueRestore()).
  * @return bool Whether it was queued (a row number is needed to come back to the line).
  */
-function kkQueueFinanceLookup($kladde_id, $row, $field, $find) {
+function kkQueueFinanceLookup($kladde_id, $row, $field, $find, $text) {
 	$kladde_id = (int)$kladde_id;
 	$row = (int)$row;
 	if ($kladde_id <= 0 || $row <= 0 || !in_array($field, array('debe', 'kred'), true)) {
 		return false;
 	}
-	// The text as typed, so a refused save can show it again (kkFinanceLookupQueueRestore())
-	$text = trim((string)ifset($_POST, $field . $row, ''));
-	$_SESSION['kk_lookup_queue'][$kladde_id][] = array('row' => $row, 'field' => $field, 'find' => array_values($find), 'text' => $text);
+	$_SESSION['kk_lookup_queue'][$kladde_id][] = array('row' => $row, 'field' => $field, 'find' => array_values($find), 'text' => (string)$text);
 	return true;
 }
 
@@ -114,8 +114,8 @@ function kkFinanceLookupQueued($kladde_id) {
 function kkFinanceLookupQueueRestore($kladde_id) {
 	$kladde_id = (int)$kladde_id;
 	$columns = array('debe' => 'debet', 'kred' => 'kredit');
-	foreach ((array)ifset($_SESSION['kk_lookup_queue'], $kladde_id, array()) as $entry) {
-		$column = $columns[$entry['field']] ?? null;
+	foreach (if_array($_SESSION, array('kk_lookup_queue', $kladde_id)) as $entry) {
+		$column = ifset($columns, ifset($entry, 'field', ''), null);
 		if ($column) {
 			$qtxt = "update tmpkassekl set $column = '" . db_escape_string((string)$entry['text']) . "' ";
 			$qtxt.= "where kladde_id = $kladde_id and lobenr = " . (int)$entry['row'];

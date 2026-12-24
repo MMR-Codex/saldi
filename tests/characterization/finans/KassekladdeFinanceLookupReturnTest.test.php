@@ -12,7 +12,9 @@
 // Pins: the save checks every line first and then opens Finansopslag for the line with the name; the account picked
 // there and every typed line are saved; Tilbage saves the typed lines and leaves the searched field as it was saved;
 // a second line with an ambiguous name gets its own Finansopslag right after the first; a line the save refuses opens
-// no lookup and keeps the typed name; and the Opslag button's Tilbage saves the typed lines.
+// no lookup and keeps the typed name; and the Opslag button's Tilbage saves the typed lines. A line marked "-" is deleted
+// only when the last Finansopslag comes back (not while it is on screen, not when it is left, not on a refused save),
+// and a name in Kredit is looked up also when Debet holds one.
 //
 // Requires the docker-compose stack (or the local PostgreSQL the env points at) - skips cleanly otherwise.
 //
@@ -29,6 +31,9 @@ final class KassekladdeFinanceLookupReturnTest extends CharacterizationTestCase
     private const ACCOUNT_A = 991201;
     private const ACCOUNT_B = 991202;
     private const NAME = 'Sst1212 el';
+    /** An open account whose name UNIQUE matches alone. */
+    private const ACCOUNT_C = 991203;
+    private const UNIQUE = 'Sst1212 enkelt';
 
     /** @var list<int> The plain accounts the journal lines are credited to; the typed debit accounts. */
     private array $plain = [];
@@ -38,8 +43,8 @@ final class KassekladdeFinanceLookupReturnTest extends CharacterizationTestCase
 
     protected function setUp(): void
     {
-        self::rows('DELETE FROM kontoplan WHERE kontonr IN ($1, $2) AND regnskabsaar = $3', [self::ACCOUNT_A, self::ACCOUNT_B, self::$regnaar]);
-        foreach ([self::ACCOUNT_A => self::NAME . 'forbrug', self::ACCOUNT_B => self::NAME . 'afgift'] as $kontonr => $name) {
+        self::rows('DELETE FROM kontoplan WHERE kontonr IN ($1, $2, $3) AND regnskabsaar = $4', [self::ACCOUNT_A, self::ACCOUNT_B, self::ACCOUNT_C, self::$regnaar]);
+        foreach ([self::ACCOUNT_A => self::NAME . 'forbrug', self::ACCOUNT_B => self::NAME . 'afgift', self::ACCOUNT_C => self::UNIQUE . 'e konto'] as $kontonr => $name) {
             self::rows(
                 "INSERT INTO kontoplan (kontonr, beskrivelse, kontotype, moms, lukket, primo, saldo, regnskabsaar, genvej)
                  VALUES ($1, $2, 'D', '', '', 0, 0, $3, '')",
@@ -55,7 +60,7 @@ final class KassekladdeFinanceLookupReturnTest extends CharacterizationTestCase
         foreach ($this->menus as $row) {
             self::rows('UPDATE grupper SET box3 = $1 WHERE id = $2', [$row['box3'], $row['id']]);
         }
-        self::rows('DELETE FROM kontoplan WHERE kontonr IN ($1, $2) AND regnskabsaar = $3', [self::ACCOUNT_A, self::ACCOUNT_B, self::$regnaar]);
+        self::rows('DELETE FROM kontoplan WHERE kontonr IN ($1, $2, $3) AND regnskabsaar = $4', [self::ACCOUNT_A, self::ACCOUNT_B, self::ACCOUNT_C, self::$regnaar]);
     }
 
     /** An open journal with $count lines: Kredit filled in (the bank's control account), Debet empty, 100.00 each. */
@@ -206,6 +211,15 @@ final class KassekladdeFinanceLookupReturnTest extends CharacterizationTestCase
         return html_entity_decode($m[1], ENT_QUOTES);
     }
 
+    /** The query string of the Finansopslag link that puts $kontonr in Kredit. */
+    private static function creditLink(string $html, int $kontonr): string
+    {
+        if (!preg_match("/href='kassekladde\\.php\\?([^']*&kredit=$kontonr&[^']*)'/", $html, $m)) {
+            throw new RuntimeException("Finansopslag has no Kredit link for account $kontonr");
+        }
+        return html_entity_decode($m[1], ENT_QUOTES);
+    }
+
     /** The query string of Finansopslag's Tilbage link (accesskey L). */
     private static function backLink(string $html): string
     {
@@ -334,5 +348,92 @@ final class KassekladdeFinanceLookupReturnTest extends CharacterizationTestCase
             $this->lines($kladdeId),
             'Tilbage saves the typed accounts with every menu'
         );
+    }
+
+    /** The form for the line deletion cases: a name on voucher 1, voucher 2 marked "-", $debit4 on voucher 4. */
+    private function deletionForm(int $kladdeId, string $debit4): array
+    {
+        $fields = $this->typedForm($kladdeId, [1 => self::NAME, 3 => $this->plain[1], 4 => $debit4]);
+        $fields['bila' . self::rowOf($fields, 2)] = '-';
+        $fields['fokus'] = 'debe' . self::rowOf($fields, 1);
+        $fields['save'] = 'Gem';
+        return $fields;
+    }
+
+    public function test_a_line_marked_for_deletion_is_deleted_only_when_the_last_finansopslag_comes_back(): void
+    {
+        $kladdeId = $this->journal(4);
+        $untouched = [1 => [0, $this->plain[0]], 2 => [0, $this->plain[0]], 3 => [0, $this->plain[0]], 4 => [0, $this->plain[0]]];
+
+        $lookup = $this->post($this->deletionForm($kladdeId, (string)$this->plain[2]));
+        $this->assertTrue(self::isFinanceLookup($lookup), 'Finansopslag opens for the name on voucher 1');
+        $this->assertSame($untouched, $this->lines($kladdeId), 'while it is on screen, voucher 2 is still there and nothing is saved');
+
+        $this->get("kladde_id=$kladdeId");
+        $this->assertSame($untouched, $this->lines($kladdeId), 'the lookup left by opening the journal again: nothing is deleted or saved');
+
+        $lookup = $this->post($this->deletionForm($kladdeId, (string)$this->plain[2]));
+        $this->assertTrue(self::isFinanceLookup($lookup), 'Finansopslag opens again');
+        $this->get(self::accountLink($lookup, self::ACCOUNT_A));
+        $this->assertSame(
+            [1 => [self::ACCOUNT_A, $this->plain[0]], 3 => [$this->plain[1], $this->plain[0]], 4 => [$this->plain[2], $this->plain[0]]],
+            $this->lines($kladdeId),
+            'back with an account: voucher 2 is deleted and the other lines are saved'
+        );
+    }
+
+    public function test_a_refused_save_with_a_name_deletes_no_line(): void
+    {
+        $kladdeId = $this->journal(4);
+
+        $page = $this->post($this->deletionForm($kladdeId, '99999991'));
+
+        $this->assertFalse(self::isFinanceLookup($page), 'voucher 4 has an account that does not exist: no Finansopslag');
+        $this->assertSame(
+            [1 => [0, $this->plain[0]], 2 => [0, $this->plain[0]], 3 => [0, $this->plain[0]], 4 => [0, $this->plain[0]]],
+            $this->lines($kladdeId),
+            'the refused save deletes no line'
+        );
+    }
+
+    public function test_a_name_in_kredit_is_looked_up_also_when_debet_holds_a_name(): void
+    {
+        $kladdeId = $this->journal(4);
+        $fields = $this->typedForm($kladdeId, [1 => $this->plain[1], 4 => self::NAME]);
+        $row = self::rowOf($fields, 4);
+        $fields['kred' . $row] = self::UNIQUE;
+        $fields['fokus'] = 'debe' . $row;
+        $fields['save'] = 'Gem';
+
+        $lookup = $this->post($fields);
+        $this->assertTrue(self::isFinanceLookup($lookup), 'the Debet name matches two accounts: Finansopslag opens');
+        $this->get(self::accountLink($lookup, self::ACCOUNT_B));
+
+        $lines = $this->lines($kladdeId);
+        $this->assertSame([$this->plain[1], $this->plain[0]], $lines[1], 'the typed account is saved');
+        $this->assertSame([self::ACCOUNT_B, self::ACCOUNT_C], $lines[4], 'Debet gets the picked account and Kredit the one account its name matches');
+    }
+
+    public function test_names_in_debet_and_kredit_of_one_line_get_a_finansopslag_each(): void
+    {
+        $kladdeId = $this->journal(3);
+        $fields = $this->typedForm($kladdeId, [1 => $this->plain[1], 3 => self::NAME]);
+        $row = self::rowOf($fields, 3);
+        $fields['kred' . $row] = strtoupper(self::NAME);
+        $fields['fokus'] = 'debe' . $row;
+        $fields['save'] = 'Gem';
+
+        $first = $this->post($fields);
+        $this->assertStringContainsString("fokus=debe$row&", $first, 'Finansopslag opens for Debet first');
+
+        [$second] = $this->get(self::accountLink($first, self::ACCOUNT_A));
+        $this->assertStringContainsString("fokus=kred$row&", $second, 'then for Kredit of the same line');
+        $this->assertStringContainsString('&debet=' . self::ACCOUNT_A . '&', $second, 'carrying the Debet account picked first');
+
+        $this->get(self::creditLink($second, self::ACCOUNT_B));
+
+        $lines = $this->lines($kladdeId);
+        $this->assertSame([$this->plain[1], $this->plain[0]], $lines[1], 'the typed account is saved');
+        $this->assertSame([self::ACCOUNT_A, self::ACCOUNT_B], $lines[3], 'both picked accounts are on the line');
     }
 }
