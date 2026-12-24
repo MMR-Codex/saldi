@@ -256,7 +256,8 @@
 // 20261219 CL/MMR SST-1132 Kredit through the case exception (SST-967) gives the credit note the case's sag_id, so it stands on the case and the same user can open it again.
 //                 It also gets its creation time (datotid) and the credited order's nr and tilbudnr, as a copy on the case does, so the case page dates and names it (Codex round 1).
 //                 The credited order's tilbudnr is kept whole («81-04» on an upgraded regnskab, where the column is text) (Codex round 2).
-// 20261224 CL/MMR SST-1132 Review: on Kredit through the case exception the posted credited order (kred_ord_id) must belong to the admitted case (sag_workflow_order_ok()), or the request is refused before it writes anything.
+// 20261224 CL/MMR SST-1132 Review: on Kredit through the case exception the posted credited order (kred_ord_id) must belong to the admitted case (sag_workflow_order_ok()), or the request is refused (403) before the page prints or writes anything.
+//                 The pressed button is read by ordre_posted_button(), for that check and for the submit handler.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -362,6 +363,14 @@ crm_guard_lead_accounts(
 	array('inframe' => $_GET['inframe'] ?? $_POST['inframe'] ?? null, 'popup' => $_GET['popup'] ?? $_POST['popup'] ?? null),
 	(string) ($charset ?? 'UTF-8')
 );
+# SST-1132 on Kredit the posted credited order (kred_ord_id) wins over the order's own id, and through the case exception
+# (SST-967) its numbers are copied onto a credit note the case can open, so it must belong to the admitted case like every
+# other posted id. Checked here, before the page prints anything (online.php's output is still held above) or writes
+# anything, so the refusal is a clean 403 and the open order is left as it was. Other buttons do not use the posted value.
+# (ordre_posted_button() and sag_workflow_order_ok() are defined further down; the case id is the one online.php set.)
+if (!empty($sag_workflow_case_id) && strstr((string) ordre_posted_button($_POST), 'Kred') && !empty($_POST['kred_ord_id']) && !sag_workflow_order_ok($_POST['kred_ord_id'])) {
+	sag_workflow_refuse();
+}
 echo $crmLeadBootstrap;
 unset($crmLeadBootstrap);
 
@@ -465,6 +474,25 @@ function sag_workflow_refuse() {
 	include_once(__DIR__ . '/../includes/std_func.php');
 	include_once(__DIR__ . '/../includes/permissions.php');
 	perm_refuse('sag workflow ' . (int) $sag_workflow_case_id, isset($_SERVER['REQUEST_URI']) ? (string) $_SERVER['REQUEST_URI'] : '');
+}
+
+/**
+ * The button a POST of the order form pressed, read the way the submit handler further down reads it.
+ *
+ * @param array<string, mixed> $post The request body.
+ * @return mixed The button ('Kopier', 'Krediter', 'Slet', 'doInvoice', 'Lever', 'Opslag', 'Udskriv', 'Gem', 'Send'), else the
+ *               posted b_submit ('Credit' read as 'Krediter'), null when there is none.
+ */
+function ordre_posted_button(array $post) {
+	$buttons = array('copy' => 'Kopier', 'credit' => 'Krediter', 'delete' => 'Slet', 'doInvoice' => 'doInvoice', 'deliver' => 'Lever',
+		'receive' => 'Lever', 'lookUp' => 'Opslag', 'print' => 'Udskriv', 'save' => 'Gem', 'send' => 'Send');
+	foreach ($buttons as $field => $button) {
+		if (isset($post[$field]) && $post[$field]) {
+			return $button;
+		}
+	}
+	$button = ifset($post, 'b_submit', null);
+	return $button == 'Credit' ? 'Krediter' : $button;
 }
 
 include_once(__DIR__ . '/orderIncludes/defaultInvoiceDate.php');
@@ -1314,18 +1342,7 @@ if (isset($_POST['orderNoteText']) && $id) {
 	$orderNoteText = if_isset($r, NULL, 'notes');
 }
 
-if (isset($_POST['copy']) && $_POST['copy']) $b_submit = 'Kopier';
-elseif (isset($_POST['credit']) && $_POST['credit']) $b_submit = 'Krediter';
-elseif (isset($_POST['delete']) && $_POST['delete']) $b_submit = 'Slet';
-elseif (isset($_POST['doInvoice']) && $_POST['doInvoice']) $b_submit = 'doInvoice';
-elseif (isset($_POST['deliver']) && $_POST['deliver']) $b_submit = 'Lever';
-elseif (isset($_POST['receive']) && $_POST['receive']) $b_submit = 'Lever';
-elseif (isset($_POST['lookUp']) && $_POST['lookUp']) $b_submit = 'Opslag';
-elseif (isset($_POST['print']) && $_POST['print']) $b_submit = 'Udskriv';
-elseif (isset($_POST['save']) && $_POST['save']) $b_submit = 'Gem';
-elseif (isset($_POST['send']) && $_POST['send']) $b_submit = 'Send';
-else $b_submit  = if_isset($_POST, NULL, 'b_submit');
-if ($b_submit == 'Credit') $b_submit = 'Krediter';
+$b_submit = ordre_posted_button($_POST); # SST-1132 one reading of the pressed button, shared with the case check above
 // MB-74: fingerprint of a POST that adds a new order line, remembered once the line is committed.
 $orderLineReplayKey = orderLineReplayKey($_POST, (string)$db, (string)$brugernavn);
 $orderLineSaved = false;
@@ -1481,12 +1498,6 @@ if ($b_submit) {
 	if (strstr($b_submit, "Del ordre")) $b_submit = "del_ordre";
 	$ordrenr = $_POST['ordrenr'];
 	$kred_ord_id = $_POST['kred_ord_id'];
-	# SST-1132 on Kredit the posted credited order wins over the page's own id, and through the case exception (SST-967)
-	# its numbers are copied onto a credit note the case can open, so it must belong to the admitted case like every
-	# other posted id. Checked before the request writes anything; other buttons do not use the posted value.
-	if ($sag_workflow_case_id && strstr((string) $b_submit, 'Kred') && $kred_ord_id && !sag_workflow_order_ok($kred_ord_id)) {
-		sag_workflow_refuse();
-	}
 	$art = $_POST['art'];
 	$kontonr = db_escape_string(if_isset($_POST, 0, 'kontonr')); //don't cast to int, until tables are all updated such that no values like; 002343, 0048322, etc. which are currently valid, but would be changed if cast to int. # SD-639: was raw request input reaching the SQL below unescaped
 	$rb = if_isset($_POST, 0, 'konto_id');
