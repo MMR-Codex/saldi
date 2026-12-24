@@ -262,6 +262,7 @@
 //                 A return line takes back only its credited sale line's marks of its item; without a credited line (empty, 0 or -1) it takes none and stops (Codex rounds 2-3).
 //                 In krediter() a POS line or a line flag of '0' without a credited line stops with the same alert instead of an SQL error (Codex round 4).
 //                 levering() checks every line before it writes: the serial copies are inserted after the checks, an earlier line's mark is not counted again, and the krediter() stop is checked there first (Codex round 5).
+//                 levering()'s serial copy escapes the serial number and casts the ids, so a serial number with an apostrophe is put back instead of an SQL error (Codex round 6).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -577,7 +578,8 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 								continue; # an earlier return line of this order takes this mark back
 							}
 							$serial_marks_taken[] = (int) $row['id'];
-							$serial_copies[] = "insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('$vare_id[$x]','$kred_linje_id[$x]','0','0','0','$row[serienr]')";
+							$qserienr = db_escape_string($row['serienr'], false); # read from serienr: already in the connection encoding
+							$serial_copies[] = "insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('" . (int) $vare_id[$x] . "','" . (int) $kred_linje_id[$x] . "','0','0','0','$qserienr')";
 							$sn_antal[$x]++;
 						}
 						if ($leveres[$x] + $sn_antal[$x] != 0) {
