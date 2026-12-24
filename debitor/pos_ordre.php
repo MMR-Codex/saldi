@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.09 ---
+// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -159,6 +159,7 @@
 // 20261209 CL/MMR SST-1116: function posbogfor: only sales from the active fiscal year are posted again (fakturadate >= regnstart), as before 20261117.
 //                 Unposted sales from earlier years were posted into those years without a warning, and the opening-balance carry then rewrote the primo of every following year up to the active one.
 //                 posCloseCarries() gets the same lower bound, so an old unposted sale no longer makes the close wait for the carry's lock.
+// 20261224 CL/MMR SST-1241 The item text read from the till's temporary file (pos<id>.txt) is escaped once before opret_ordrelinje(), which looks up a repeated scan's line by the escaped text.
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -896,17 +897,22 @@ if ($vare_id_ny && !$vare_id) {
 		if (file_exists("../temp/$db/pos$id.txt")) {
 			list($barcodeNew,$b,$pris_ny) = explode('|',file_get_contents("../temp/$db/pos$id.txt"));
 			unlink ("../temp/$db/pos$id.txt");
-		} else $b = NULL;
+			$b = db_escape_string((string)$b); # SST-1241 opret_ordrelinje() gets its text escaped once, as the till's text field
+		} else {
+			$b = NULL;
+		}
 		$sum = opret_ordrelinje($id, $vare_id, $r['varenr'], 1, $b, $pris_ny, 0, 100, 'PO', '', '', '0', 'on', '', '', '', '', '', '0', $lager_ny, __LINE__); #20140426
 		if ($folger && $vare_id_ny) {
 			$qtxt = "select max(id) as linje_id from ordrelinjer where ordre_id='$id' and vare_id='$vare_id'";
 			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-			if (isset($_GET['tilfravalgNy']) && $_GET['tilfravalgNy'])
+			if (isset($_GET['tilfravalgNy']) && $_GET['tilfravalgNy']) {
 				$tilfravalgNy = str_replace('|', chr(9), $_GET['tilfravalgNy']);
+			}
 			($tilfravalgNy) ? $tilfravalgNy .= chr(9) . $vare_id_ny : $tilfravalgNy = $vare_id_ny;
 			$qtxt = "update ordrelinjer set tilfravalg='$tilfravalgNy'";
-			if ($antal_ny)
+			if ($antal_ny) {
 				$qtxt .= ", antal='$antal_ny'"; #20210320
+			}
 			$qtxt .= " where id='$r[linje_id]'";
 			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 			$vare_id_ny = NULL;
