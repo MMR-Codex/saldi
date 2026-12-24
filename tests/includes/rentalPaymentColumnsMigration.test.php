@@ -16,6 +16,7 @@ use PHPUnit\Framework\TestCase;
  * 20261202 CL/MMR Created (SST-841, review on PR #969).
  * 20261202 CL/MMR Codex round 31: the doubles keep their state in a class and read keys through ifset(), no $GLOBALS lookups.
  * 20261203 CL/MMR SST-913: the block after it adds payment_amount the same way; the logins run both blocks.
+ * 20261221 CDX/NTR Limit this fixture to SST-841. DatabaseEnsureTest covers the typed payment_amount migration.
  */
 final class rentalPaymentColumnsDb
 {
@@ -87,7 +88,9 @@ final class rentalPaymentColumnsMigration extends TestCase
         $src = (string)file_get_contents(__DIR__ . '/../../includes/betweenUpdates.php');
         $start = strpos($src, '// 20261029 CL/MMR SST-841: rentalperiod.payment_id and payment_url hold');
         self::assertNotFalse($start, 'the rentalperiod block is in includes/betweenUpdates.php');
-        $block = substr($src, $start, strrpos($src, '?>') - $start);
+        $end = strpos($src, '// 20261210 CL/MMR A company the migration left without an Administrator', $start);
+        self::assertNotFalse($end, 'the following migration marks the end of the rentalperiod block');
+        $block = substr($src, $start, $end - $start);
         (static function (string $block, string $db_type): void {
             $db = 'saldi_1';
             eval($block);
@@ -104,7 +107,7 @@ final class rentalPaymentColumnsMigration extends TestCase
     #[DataProvider('databaseTypes')]
     public function testAnExistingTenantGetsTheColumnsOnceAndLaterLoginsChangeNothing(string $dbType): void
     {
-        $this->assertCount(3, self::login($dbType, []), 'the first login adds the three columns');
+        $this->assertCount(2, self::login($dbType, []), 'the first login adds both columns');
         $this->assertSame([], self::login($dbType, rentalPaymentColumnsDb::$columns), 'the second login changes nothing');
         $this->assertSame([], self::login($dbType, rentalPaymentColumnsDb::$columns), 'nor does the third');
     }
@@ -112,25 +115,14 @@ final class rentalPaymentColumnsMigration extends TestCase
     #[DataProvider('databaseTypes')]
     public function testANewTenantWithTheColumnsChangesNothingAtItsFirstLogin(string $dbType): void
     {
-        // includes/opretfunc.php creates rentalperiod with the three columns
-        $this->assertSame([], self::login($dbType, ['payment_id', 'payment_url', 'payment_amount']));
+        $this->assertSame([], self::login($dbType, ['payment_id', 'payment_url']));
     }
 
     #[DataProvider('databaseTypes')]
     public function testATenantWithOneColumnGetsOnlyTheOther(string $dbType): void
     {
-        $alters = self::login($dbType, ['payment_id', 'payment_amount']);
+        $alters = self::login($dbType, ['payment_id']);
         $this->assertCount(1, $alters);
         $this->assertStringContainsString('payment_url', (string)ifset($alters, 0));
-    }
-
-    #[DataProvider('databaseTypes')]
-    public function testATenantWithTheSst841ColumnsGetsOnlyThePaymentAmount(string $dbType): void
-    {
-        // an account that logged in with PR #969 (SST-841) alone
-        $alters = self::login($dbType, ['payment_id', 'payment_url']);
-        $this->assertCount(1, $alters);
-        $this->assertStringContainsString('payment_amount integer', (string)ifset($alters, 0));
-        $this->assertSame([], self::login($dbType, rentalPaymentColumnsDb::$columns), 'a later login changes nothing');
     }
 }

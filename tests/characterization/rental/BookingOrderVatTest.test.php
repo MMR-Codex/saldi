@@ -57,6 +57,7 @@
 // 20261208 CL/LH Merge of master into #1199: approvals pay through a loopback Vibrant (support/VibrantMock.php), as updateBooking approves only a payment Vibrant confirms (SST-841).
 //                A refused invoice leaves the paid booking approved (no expiry), as master's update_booking_payment() retries it later.
 // 20261217 CL/MMR SST-913 Review (CodeRabbit, PR #971): createBooking for an item whose group has no sales account (no item line) answers 500 and leaves no hold and no order.
+// 20261221 CDX/NTR Verify failed booking cleanup only targets its own order when order numbers collide.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/support/PublicBookingDatabase.php';
@@ -754,6 +755,16 @@ final class BookingOrderVatTest extends CharacterizationTestCase
                 [self::$fixture['sku']]
             );
             $this->assertNotEmpty($groups, "the fixture's item group");
+            $otherOrderId = (int) CharacterizationEnv::one(
+                $conn,
+                "INSERT INTO ordrer (art, status, ordrenr) VALUES ('DO', 1, 0) RETURNING id"
+            )['id'];
+            CharacterizationEnv::rows($conn, "INSERT INTO ordrelinjer (ordre_id, beskrivelse) VALUES ($otherOrderId, 'Other checkout')");
+            // Model a second checkout claiming the same number before this insert completes.
+            CharacterizationEnv::rows($conn, "CREATE FUNCTION booking_test_duplicate_number() RETURNS trigger LANGUAGE plpgsql AS
+                'BEGIN UPDATE ordrer SET ordrenr = NEW.ordrenr WHERE id = $otherOrderId; RETURN NEW; END;'");
+            CharacterizationEnv::rows($conn, 'CREATE TRIGGER booking_test_duplicate_number BEFORE INSERT ON ordrer
+                FOR EACH ROW EXECUTE FUNCTION booking_test_duplicate_number()');
             $ordersBefore = (int) CharacterizationEnv::one($conn, 'SELECT count(*) AS n FROM ordrer')['n'];
             foreach ($groups as $group) {
                 CharacterizationEnv::rows($conn, "UPDATE grupper SET box4 = '' WHERE id = $1", [$group['id']]);
@@ -780,6 +791,8 @@ final class BookingOrderVatTest extends CharacterizationTestCase
         } finally {
             $conn = CharacterizationEnv::connect(self::$booking);
             try {
+                CharacterizationEnv::rows($conn, 'DROP TRIGGER booking_test_duplicate_number ON ordrer');
+                CharacterizationEnv::rows($conn, 'DROP FUNCTION booking_test_duplicate_number()');
                 foreach ($groups as $group) {
                     CharacterizationEnv::rows($conn, 'UPDATE grupper SET box4 = $1 WHERE id = $2', [$group['box4'], $group['id']]);
                 }
@@ -794,7 +807,15 @@ final class BookingOrderVatTest extends CharacterizationTestCase
         try {
             $this->assertSame([], CharacterizationEnv::rows($conn, 'SELECT id FROM rentalperiod'), 'no hold is left on the stand');
             $this->assertSame($ordersBefore, (int) CharacterizationEnv::one($conn, 'SELECT count(*) AS n FROM ordrer')['n'], 'the order without its item line is removed');
+            $this->assertNotNull(CharacterizationEnv::one($conn, 'SELECT id FROM ordrer WHERE id = $1', [$otherOrderId]));
+            $this->assertSame(['beskrivelse' => 'Other checkout'], CharacterizationEnv::one(
+                $conn,
+                'SELECT beskrivelse FROM ordrelinjer WHERE ordre_id = $1',
+                [$otherOrderId]
+            ));
         } finally {
+            CharacterizationEnv::rows($conn, 'DELETE FROM ordrelinjer WHERE ordre_id = $1', [$otherOrderId]);
+            CharacterizationEnv::rows($conn, 'DELETE FROM ordrer WHERE id = $1', [$otherOrderId]);
             pg_close($conn);
         }
     }

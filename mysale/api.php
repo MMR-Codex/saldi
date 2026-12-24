@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- mysale/api.php --- ver 5.1.1 --- 2026-12-19 ---
+// --- mysale/api.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -84,6 +84,7 @@
 // 20261217 CL/MMR SST-913 Review (CodeRabbit, PR #971): createBooking answers an error, and removes the hold and the order it made, when CreateOrder() wrote no item line (opret_ordrelinje() writes none when the item's group has no sales account).
 // 20261219 CL/MMR SST-1122 createBooking takes start_date and end_date only as days written YYYY-MM-DD (rental_booking_day()) and answers 400 otherwise, instead of reading anything strtotime() understands.
 //                 The hold is written with booking_query_quiet(), so a failed write answers a JSON error and leaves no hold, instead of Saldi's error box.
+// 20261221 CDX/NTR Keep booking writes and cleanup tied to the primary key returned by the order insert.
 
 $header = "nix";
 $bg = "nix";
@@ -98,6 +99,7 @@ include_once(__DIR__ . "/shopLookup.php");
 include_once(__DIR__ . "/../includes/vibrantPayment.php");
 $db = public_tenant_db(ifset($_GET, "db", ""));
 include(__DIR__ . "/../includes/ordrefunc.php"); // opret_ordrelinje(), and levering() and bogfor() for fakturer_ordre()
+require_once __DIR__ . '/../includes/database/compatibility.php';
 
 $connection = db_connect($sqhost, $squser, $sqpass, $db);
 $query = db_select("SELECT box1, box2, box3, box4, kodenr FROM grupper WHERE art = 'RA'", __FILE__ . " linje " . __LINE__);
@@ -592,12 +594,19 @@ function CreateOrder($data){
     $date = date("Y-m-d");
     $ordrenr = get_next_order_number('DO');
     if($invoiceDate){
-        $query = db_modify("INSERT INTO ordrer (firmanavn, addr1, postnr, bynavn, email, betalingsdage, kontonr, art, valuta, ordredate, fakturadate, levdate, ordrenr, sum, status, konto_id, momssats, nextfakt, moms) VALUES ('$esc[name]', '$esc[address]', '$esc[zip]', '$esc[city]', '$esc[email]', $customer[payment_days], '$esc[account_number]', '$customer[art]', '$customer[valuta]', '$date', '$data[fromDate]', '$data[fromDate]', $ordrenr, $sum, 1, $customer[konto_id], $momssats, '$data[toDate]', $moms)", __FILE__ . " linje " . __LINE__);
+        $insert = "INSERT INTO ordrer (firmanavn, addr1, postnr, bynavn, email, betalingsdage, kontonr, art, valuta, ordredate, fakturadate, levdate, ordrenr, sum, status, konto_id, momssats, nextfakt, moms) VALUES ('$esc[name]', '$esc[address]', '$esc[zip]', '$esc[city]', '$esc[email]', $customer[payment_days], '$esc[account_number]', '$customer[art]', '$customer[valuta]', '$date', '$data[fromDate]', '$data[fromDate]', $ordrenr, $sum, 1, $customer[konto_id], $momssats, '$data[toDate]', $moms)";
     }else{
-        $query = db_modify("INSERT INTO ordrer (firmanavn, addr1, postnr, bynavn, email, betalingsdage, kontonr, art, valuta, ordredate, levdate, ordrenr, sum, status, konto_id, momssats, nextfakt, moms) VALUES ('$esc[name]', '$esc[address]', '$esc[zip]', '$esc[city]', '$esc[email]', $customer[payment_days], '$esc[account_number]', '$customer[art]', '$customer[valuta]', '$date', '$data[fromDate]', $ordrenr, $sum, 1, $customer[konto_id], $momssats, '$data[toDate]', $moms)", __FILE__ . " linje " . __LINE__);
+        $insert = "INSERT INTO ordrer (firmanavn, addr1, postnr, bynavn, email, betalingsdage, kontonr, art, valuta, ordredate, levdate, ordrenr, sum, status, konto_id, momssats, nextfakt, moms) VALUES ('$esc[name]', '$esc[address]', '$esc[zip]', '$esc[city]', '$esc[email]', $customer[payment_days], '$esc[account_number]', '$customer[art]', '$customer[valuta]', '$date', '$data[fromDate]', $ordrenr, $sum, 1, $customer[konto_id], $momssats, '$data[toDate]', $moms)";
     }
-    $query = db_select("SELECT id FROM ordrer WHERE ordrenr = $ordrenr AND art LIKE 'D%'", __FILE__ . " linje " . __LINE__);
-    $order_id = db_fetch_array($query)["id"];
+    try {
+        $order_id = db_with_exceptions(static fn() => db_insert_id($insert, __FILE__ . " linje " . __LINE__));
+    } catch (RuntimeException $error) {
+        error_log("CreateOrder: order insert failed: " . $error->getMessage());
+        return false;
+    }
+    if ($order_id <= 0) {
+        return false;
+    }
     // The customer pays the order header (sum + moms) through Vibrant, so the item line must carry the booking's own discount.
     // $kopi = '1' makes opret_ordrelinje() keep $discount/$rabatart as given, also 0, instead of the account's group discount (rabat table).
     // opret_ordrelinje() is the shared order-line code and can print PHP warnings; createBooking answers JSON, so whatever
