@@ -168,6 +168,10 @@
 // 20261220 CL/MMR SST-1128 Review (Saul 19/12): the side and bottom menu come along from the switch links (includes/posmenufunc.php); an order moved to another table while the dialog was open comes back on that table (posUserSwitchOrder()).
 //                 After the right password a finished sale (a receipt on screen) is not reopened; the till starts the next sale.
 // 20261224 CL/MMR SST-1241 The item text read from the till's temporary file (pos<id>.txt) is escaped once before opret_ordrelinje(), which looks up a repeated scan's line by the escaped text.
+// 20261224 CL/MMR SST-1249 The item text from the hidden field beskrivelse_old (text from the database that varescan() prints after a scan) is escaped without input conversion, so a LATIN9 ledger keeps it byte for byte.
+//                 Before, a text whose bytes are also valid UTF-8 was converted (e.g. "BrÃžd" became "Brød").
+//                 The order branch has braces on its multiline control bodies; the two payment statements after the $modtaget else are indented as the unconditional statements they are.
+//                 beskrivelse_old and rabat_old are read with ifset().
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -1081,18 +1085,21 @@ if ($vare_id) {
 	$indbetal = if_isset($_POST['indbetal']);
 	if ($indbetal || $afslut) {
 		$qtxt = "select kodenr from grupper where art = 'POSBUT' and box6='A'";
-		if ($afd)
+		if ($afd) {
 			$qtxt .= " and (box12='$afd' or box12='') order by box12 desc limit 1";
-		if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__)))
+		}
+		if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 			$sidemenu = $r['kodenr'];
+		}
 	} else $indbetaling = if_isset($_POST['indbetaling']);
 	$sum = if_isset($_POST['sum']);
 	$afrundet = if_isset($_POST['afrundet']);
 	$betaling = if_isset($_POST['betaling']);
-	if (substr($betaling, 0, 9) == "Betalings" && !strpos($betaling, 'på beløb'))
+	if (substr($betaling, 0, 9) == "Betalings" && !strpos($betaling, 'på beløb')) {
 		$betaling = 'Betalingskort'; #20170914
-	elseif (substr($betaling, 0, 8) == "Bet.kort")
+	} elseif (substr($betaling, 0, 8) == "Bet.kort") {
 		$betaling = 'Betalingskort på beløb';
+	}
 	$betaling2 = if_isset($_POST['betaling2']);
 	$kontonr = if_isset($_POST['kontonr']);
 	$modtaget = if_isset($_POST['modtaget']);
@@ -1108,62 +1115,71 @@ if ($vare_id) {
 	if (count($lagernr)) {
 		if ($lager_ny && !is_numeric($lager_ny)) {
 			for ($l = 0; $l < count($lagernr); $l++) {
-				if (strtolower($lager_ny) == strtolower($lagernavn[$l]))
+				if (strtolower($lager_ny) == strtolower($lagernavn[$l])) {
 					$lager_ny = $lagernr[$l];
+				}
 			}
 		}
 		if ($lager_ny && !is_numeric($lager_ny)) {
 			print tekstboks("Lager >$lager_ny< ikke fundet");
 			$lager_ny = $afd_lager;
 		}
-		if (!$lager_ny)
+		if (!$lager_ny) {
 			$lager_ny = $afd_lager;
+		}
 		$lager_ny = (int) $lager_ny;
 	}
 	if ($varenr_ny == 't') {
 		$varenr_ny = NULL;
 		$sidemenu = NULL;
-	} else
+	} else {
 		$afslut = if_isset($_POST['afslut']);
+	}
 
 	$leveret = if_isset($_POST['leveret']);
-	if (isset($_POST['antal_ny']))
+	if (isset($_POST['antal_ny'])) {
 		$antal_ny = strtolower(trim($_POST['antal_ny']));
+	}
 	#checkVoucherBuy($antal_ny);
 	if (if_isset($_POST['antal'], NULL)) { #20140623
-		if (!$antal_ny && $antal_ny != '0')
+		if (!$antal_ny && $antal_ny != '0') {
 			$antal_ny = $_POST['antal'];
-		elseif ($antal_ny == 't' || $antal_ny == 'p' || $antal_ny == 'r' || $antal_ny == 'a')
+		} elseif ($antal_ny == 't' || $antal_ny == 'p' || $antal_ny == 'r' || $antal_ny == 'a') {
 			$antal_ny = $_POST['antal'] . $antal_ny;
-		if ($varenr_ny != 'v')
+		}
+		if ($varenr_ny != 'v') {
 			$fokus = 'antal_ny';
+		}
 	}
 	$pris_ny = if_isset($_POST['pris_ny']);
 	if (!$pris_ny && if_isset($_POST['pris_old'])) {
 		$pris_ny = $_POST['pris_old'];
 	}
 	if (if_isset($_POST['pris']) || $pris_ny) { #20140814 -> 20161013 tilføjet $pris_ny ellers fungerer den ikke med 0 pris?
-		if (isset($_POST['pris_old']))
+		if (isset($_POST['pris_old'])) {
 			countPriceCorrectionSetup($pris_ny, $_POST['pris_old']);
-		if (!$pris_ny && $pris_ny != '0')
+		}
+		if (!$pris_ny && $pris_ny != '0') {
 			$pris_ny = $_POST['pris'];
-		elseif ($pris_ny == 'p' || $pris_ny == 'r' || $pris_ny == 'a') {
+		} elseif ($pris_ny == 'p' || $pris_ny == 'r' || $pris_ny == 'a') {
 			$antal_ny .= $pris_ny;
 			$pris_ny = $_POST['pris'];
 		} elseif (substr($pris_ny, -1) == 'p' || substr($pris_ny, -1) == 'r' || substr($pris_ny, -1) == 'a') {
 			$antal_ny .= substr($pris_ny, -1);
 			$pris_ny = substr($pris_ny, 0, strlen($pris_ny) - 1);
 		}
-		if ($varenr_ny != 'v')
+		if ($varenr_ny != 'v') {
 			$fokus = 'antal_ny';
+		}
 	}
 	$beskrivelse_ny = db_escape_string(trim(if_isset($_POST['beskrivelse_ny'])));
-	$beskrivelse_old = db_escape_string(trim(if_isset($_POST['beskrivelse_old']))); #20210812
+	$beskrivelse_old = db_escape_string(trim(ifset($_POST, 'beskrivelse_old', '')), false); #20210812 SST-1249 text from the database that varescan() printed: already in the connection encoding
 	$barcodeNew = db_escape_string(trim(if_isset($_POST['barcodeNew'])));
 	$momssats = (if_isset($_POST['momssats']));
 	$rabat_ny = if_isset($_POST['rabat_ny']);
-	if (!$rabat_ny && $rabat_ny != '0' && if_isset($_POST['rabat_old']))
+	if (!$rabat_ny && $rabat_ny != '0' && ifset($_POST, 'rabat_old')) {
 		$rabat_ny = $_POST['rabat_old'];
+	}
 	if (strpos($betaling, 'på beløb') && strlen($varenr_ny) > 1) { #20201029
 		$priceNew = (float) usdecimal($pris_ny);
 		if ($varenr_ny && !$priceNew) {
@@ -1171,18 +1187,21 @@ if ($vare_id) {
 		}
 	}
 	if (strpos($betaling, 'på beløb')) {
-		if (!$id || $id == 0)
+		if (!$id || $id == 0) {
 			$id = opret_posordre(NULL, $kasse);
+		}
 		$antal_ny = 1;
 		if ($id && $varenr_ny && strlen($varenr_ny) > 1) {
 			$qtxt = "select id,salgspris,beskrivelse,samlevare from varer where varenr = '$varenr_ny' or stregkode='$varenr_ny'";
-			if (strlen($varenr_ny) == 12 && is_numeric($varenr_ny))
+			if (strlen($varenr_ny) == 12 && is_numeric($varenr_ny)) {
 				$qtxt .= " or stregkode='0$varenr_ny'";
+			}
 			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 			if ($r['samlevare']) {
 				opret_saet($id, $r['id'], usdecimal($pris_ny, 2), $momssats, $antal_ny, 'on', $lager_ny); #20261023
-			} else
+			} else {
 				$linje_id = opret_ordrelinje($id, $r['id'], $varenr_ny, 1, '', usdecimal($pris_ny, 2), 0, 100, 'PO', '', '', '0', 'on', '', '', '', '', '', '0', $lager_ny, __LINE__); #20140226
+			}
 			if ($linje_id && $tilfravalgNy) {
 				db_modify("update ordrelinjer set tilfravalg = '$tilfravalgNy' where id = '$linje_id'", __FILE__ . " linje " . __LINE__);
 			}
@@ -1198,8 +1217,9 @@ if ($vare_id) {
 		$afslut = NULL;
 	}
 	$sum = (float)$sum;
-	if ($kundeordnr && $id)
+	if ($kundeordnr && $id) {
 		db_modify("update ordrer set kundeordnr = '$kundeordnr' where id='$id'", __FILE__ . " linje " . __LINE__);
+	}
 
 	if (strstr($pris_ny, ",")) { #Skaerer orebelob ned til 2 cifre.
 		list($kr, $ore) = explode(",", $pris_ny);
@@ -1216,57 +1236,69 @@ if ($vare_id) {
 	}
 	$xReport = (isset($_POST['xRapport']) && $_POST['xRapport'] == "X-Rapport") ? True : False;
 	$zReport = (isset($_POST['zRapport']) && $_POST['zRapport'] == "Z-Rapport") ? True : False;
-	if (!$id && !$varenr_ny && $kundedisplay)
+	if (!$id && !$varenr_ny && $kundedisplay) {
 		kundedisplay('**** Velkommen ****', '', '1');
+	}
 	if ((isset($_POST['kopi']) && $_POST['kopi'] == "Kopier") || (isset($_POST['proforma']) && $_POST['proforma']) || (isset($_POST['udskriv']) && $_POST['udskriv']) || $xReport || $zReport) {
 		$momssats = (float) $momssats;
 		if ($id && (!$xReport && !$zReport)) {
-			if ($tracelog)
+			if ($tracelog) {
 				fwrite($tracelog, __FILE__ . " " . __LINE__ . " Calls: pos_txt_print($id,$betaling,$betaling2,$modtaget,$modtaget2,$indbetaling)\n");
+			}
 			$delayLoad = pos_txt_print($id, $betaling, $betaling2, $modtaget, $modtaget2, $indbetaling);
-			if ($tracelog)
+			if ($tracelog) {
 				fwrite($tracelog, __FILE__ . " " . __LINE__ . " delayLoad = $delayLoad\n");
+			}
 		} elseif (isset($_POST['kopier']) && $_POST['kopier'] == "Kopier" && $linjeantal > 0) {
 			$tmp = $kasse;
-			if (!$tmp)
+			if (!$tmp) {
 				$tmp = 1;
+			}
 			$qtxt = "select max(id) as id from ordrer where art = 'PO' and status >= '3' and felt_5 = '$tmp'";
 			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-			if ($tracelog)
+			if ($tracelog) {
 				fwrite($tracelog, __FILE__ . " " . __LINE__ . " Calls: pos_txt_print($id,$betaling,$betaling2,$modtaget,$modtaget2,$indbetaling)\n");
+			}
 			$delayLoad = pos_txt_print($r['id'], $betaling, $betaling2, $modtaget, $modtaget2, $indbetaling);
-			if ($tracelog)
+			if ($tracelog) {
 				fwrite($tracelog, __FILE__ . " " . __LINE__ . " delayLoad = $delayLoad\n");
+			}
 		} elseif ($xReport || $zReport) {
 			$reportVar = setReportType($xReport, $zReport);
-			if ($tracelog)
+			if ($tracelog) {
 				fwrite($tracelog, __FILE__ . " " . __LINE__ . " Calls: pos_txt_print($id,$betaling,$betaling2,$modtaget,$modtaget2,$indbetaling,$reportVar)\n");
+			}
 			pos_txt_print($id, $betaling, $betaling2, $modtaget, $modtaget2, $indbetaling, $reportVar);
 		} elseif (getCountry() == "Norway") {
 			printWarningMessage("proforma");
 		} elseif (!$id || $id = '0') {
 			$tmp = $kasse;
-			if (!$tmp)
+			if (!$tmp) {
 				$tmp = 1;
+			}
 			$qtxt = "select max(id) as id from ordrer where art = 'PO' and status >= '3' and felt_5 = '$tmp'";
 			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-			if ($tracelog)
+			if ($tracelog) {
 				fwrite($tracelog, __FILE__ . " " . __LINE__ . " Calls: pos_txt_print($id,$betaling,$betaling2,$modtaget,$modtaget2,$indbetaling)\n");
+			}
 			$delayLoad = pos_txt_print($r['id'], $betaling, $betaling2, $modtaget, $modtaget2, $indbetaling);
 		}
 	} elseif (isset($_POST['udskriv_sidste']) && $_POST['udskriv_sidste']) {
 		$momssats = (float) $momssats;
 		$tmp = $kasse;
-		if (!$tmp)
+		if (!$tmp) {
 			$tmp = 1;
+		}
 		$qtxt = "select id from ordrer where art = 'PO' and fakturadate = '" . date('Y-m-d') . "' and status >= '3' and felt_5 = '$tmp' ";
 		$qtxt .= "order by tidspkt desc limit 1"; #20210903
 		$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-		if ($tracelog)
+		if ($tracelog) {
 			fwrite($tracelog, __FILE__ . " " . __LINE__ . " Calls: pos_txt_print($r[id],$betaling,$betaling2,$modtaget,$modtaget2,$indbetaling)\n");
+		}
 		$delayLoad = pos_txt_print($r['id'], $betaling, $betaling2, $modtaget, $modtaget2, $indbetaling);
-		if ($tracelog)
+		if ($tracelog) {
 			fwrite($tracelog, __FILE__ . " " . __LINE__ . " delayLoad = $delayLoad\n");
+		}
 	}
 	if (isset($_POST['skuffe'])) { #LN 20190218 Remove check of what the skuffe index equals, because we now have different languages
 		aabn_skuffe($id, $kasse);
@@ -1282,26 +1314,31 @@ if ($vare_id) {
 	} elseif (isset($_POST['Udskriv'])) {
 		$_SESSION['creditType'] = 'printReceipt';
 	}
-	if ($fokus == "antal_ny" && $antal_ny != '0' && !$pris_ny && substr($antal_ny, -1) != 't')
+	if ($fokus == "antal_ny" && $antal_ny != '0' && !$pris_ny && substr($antal_ny, -1) != 't') {
 		$antal_ny .= "p";
-	if ($fokus == "pris_ny" && $pris_ny != 'f' && substr($pris_ny, -1) != 'r')
+	}
+	if ($fokus == "pris_ny" && $pris_ny != 'f' && substr($pris_ny, -1) != 'r') {
 		$fokus = "antal_ny"; #20130310 tilføjet: "&& substr($pris_ny,-1)!='r'" samt 2 næste linjer
+	}
 	if ($fokus == "pris_ny" && $pris_ny != 'f' && substr($pris_ny, -1) == 'r') {
 		$pris_ny = str_replace("r", "", $pris_ny);
 		$fokus = 'rabat_ny';
-	} elseif ($fokus == "rabat_ny" && $pris_ny != 'f')
+	} elseif ($fokus == "rabat_ny" && $pris_ny != 'f') {
 		$fokus = "antal_ny";
+	}
 	if ($fokus == "antal_ny" && (substr($antal_ny, -1) == 'p' || substr($antal_ny, -1) == 'r') || substr($antal_ny, -1) == 't') {
-		if (substr($antal_ny, -1) == 'p')
+		if (substr($antal_ny, -1) == 'p') {
 			$fokus = 'pris_ny';
-		elseif (substr($antal_ny, -1) == 't')
+		} elseif (substr($antal_ny, -1) == 't') {
 			$fokus = 'beskrivelse_ny'; #20210810 
-		else
+		} else {
 			$fokus = 'rabat_ny';
-		if (strlen($antal_ny) > 1)
+		}
+		if (strlen($antal_ny) > 1) {
 			$antal_ny = substr($antal_ny, 0, strlen($antal_ny) - 1);
-		else
+		} else {
 			$antal_ny = 1;
+		}
 	} elseif ($fokus == "varenr_ny" && ($varenr_ny == 'a' || $varenr_ny == 'v' || strlen($varenr_ny) > 1)) {
 		if ($varenr_ny == 'v') {
 			vareopslag('PO', "", 'varenr', $id, "", "$ref", "");
@@ -1356,8 +1393,9 @@ if ($vare_id) {
 			if ($moms[$x]) {
 				$r = db_fetch_array(db_select("select * from grupper where art = 'SM' and kodenr = '$moms[$x]'", __FILE__ . " linje " . __LINE__));
 				$momssats = $r['box2'];
-			} else
+			} else {
 				$momssats = '0';
+			}
 			#$nr*=1;
 			$dd = date("Y-m-d");
 			$qtxt = "update ordrer set konto_id='0', kontonr='0',firmanavn='',addr1='',addr2='',postnr='',bynavn='',land='',betalingsdage='0',";
@@ -1375,22 +1413,26 @@ if ($vare_id) {
 			$r = db_fetch_array(db_select("select id from ordrer where id = '$id'", __FILE__ . " linje " . __LINE__));
 			$id = $r['id'];
 		}
-		if ($kundedisplay)
+		if ($kundedisplay) {
 			kundedisplay('', '', '1');
-	} elseif (substr($modtaget, -1) == 't' || substr($modtaget2, -1) == 't')
+		}
+	} elseif (substr($modtaget, -1) == 't' || substr($modtaget2, -1) == 't') {
 		$betaling = "";
+	}
 	#	elseif (substr($modtaget,-1)=='d' && !$betaling) $betaling="creditcard";
-	elseif (substr($modtaget, -1) == 'c' && !$betaling)
+	elseif (substr($modtaget, -1) == 'c' && !$betaling) {
 		$betaling = "kontant";
-	elseif (substr($modtaget, -1) == 'g' && !$betaling)
+	} elseif (substr($modtaget, -1) == 'g' && !$betaling) {
 		$betaling = "voucher";
-	elseif (substr($modtaget, -1) == 'k' || $betaling == "konto") {
-		if (substr($modtaget, 0, 1) == '+')
+	} elseif (substr($modtaget, -1) == 'k' || $betaling == "konto") {
+		if (substr($modtaget, 0, 1) == '+') {
 			$modtaget = $sum + usdecimal(substr($modtaget, 1, strlen($modtaget) - 1), 2);
-		elseif (!is_numeric(substr($modtaget, -1)))
+		} elseif (!is_numeric(substr($modtaget, -1))) {
 			$modtaget = substr($modtaget, 0, strlen($modtaget) - 1);
-		if (!$modtaget || !$kontonr)
+		}
+		if (!$modtaget || !$kontonr) {
 			kontoopslag('PO', "", "kontonr", $id, "", "", "", "", "", "", "", "", "", "", "", "", "");
+		}
 	} elseif (isset($_POST['debitoropslag']) || isset($_POST['kreditoropslag'])) {
 		(isset($_POST['debitoropslag']) && $db != 'test_31') ? $tmp = 'PO' : $tmp = 'KO';
 		kontoopslag($tmp, "", "kontonr", $id, "", "", "", "", "", "", "", "", "", "", "", "", "");
@@ -1436,8 +1478,9 @@ if ($vare_id) {
 				}
 			}
 		} elseif ($fokus == 'modtaget') { #20160418
-			if ($indbetaling && $m == '')
+			if ($indbetaling && $m == '') {
 				$modtaget = $indbetaling; #20161205
+			}
 			if (!is_numeric(str_replace(",", "", $modtaget))) {
 				$b = substr($modtaget, -1);
 				$m = str_replace($b, '', $modtaget);
@@ -1496,83 +1539,97 @@ if ($vare_id) {
 			$modtaget = dkdecimal($sum / $delbetaling, 2);
 			$modtaget .= $sluttegn;
 		}# else $delbetaling=if_isset($_POST['delbetaling']);
-		if (substr($modtaget, 0, 1) == '+')
+		if (substr($modtaget, 0, 1) == '+') {
 			$modtaget = $sum + usdecimal(substr($modtaget, 1, strlen($modtaget) - 1), 2);
-		elseif (strlen($modtaget) == 1 && !is_numeric($modtaget))
+		} elseif (strlen($modtaget) == 1 && !is_numeric($modtaget)) {
 			$modtaget = '';
-		elseif (!is_numeric(substr($modtaget, -1)))
+		} elseif (!is_numeric(substr($modtaget, -1))) {
 			$modtaget = usdecimal(substr($modtaget, 0, strlen($modtaget) - 1), 2);
-		else
+		} else {
 			$modtaget = usdecimal($modtaget, 2);
+		}
 		if (!$modtaget) {
 			$modtaget = $sum;
 			$r = db_fetch_array(db_select("select sum(amount) as amount from pos_betalinger where ordre_id='$id'", __FILE__ . " linje " . __LINE__));
 			$modtaget -= $r['amount'];
 			$rest = $modtaget;
-			if ($betaling == 'Kontant')
+			if ($betaling == 'Kontant') {
 				$modtaget = pos_afrund($modtaget, $difkto, '');
+			}
 			if ($betvalkurs) {
 				$modtaget *= 100 / $betvalkurs;
 				$rest = $modtaget;
 			}
 		} #else $modtaget*=100/$betvalkurs;
-		if (substr($modtaget2, 0, 1) == '+')
+		if (substr($modtaget2, 0, 1) == '+') {
 			$modtaget2 = $sum + usdecimal(substr($modtaget2, 1, strlen($modtaget2) - 1), 2);
-		elseif (!is_numeric(substr($modtaget2, -1)))
+		} elseif (!is_numeric(substr($modtaget2, -1))) {
 			$modtaget2 = usdecimal(substr($modtaget2, 0, strlen($modtaget2) - 1), 2);
-		else
+		} else {
 			$modtaget2 = usdecimal($modtaget2, 2);
+		}
 		$modtaget2 = (float) $modtaget2;
 		#		if (!$modtaget2) $modtaget2=$sum;
-	} else
+	} else {
 		$modtaget = usdecimal($modtaget, 2);
-		$modtaget = floatval($modtaget);
-		$betalt   = $modtaget + $modtaget2;
-	if ($betaling == 'Konto' && $sum && !$modtaget * 1)
+	}
+	$modtaget = floatval($modtaget);
+	$betalt   = $modtaget + $modtaget2;
+	if ($betaling == 'Konto' && $sum && !$modtaget * 1) {
 		$modtaget = $sum;
+	}
 
 	if ($delbetaling) {
-		if ($betaling == 'Kontant')
+		if ($betaling == 'Kontant') {
 			$modtaget = pos_afrund($modtaget, $difkto, '');
+		}
 	}
 	if (($betalt || ($afslut == 'on') && is_numeric($betalt)) || (!$sum && ($afslut || $betaling))) { #20150522 + 20161014 20161017
 		if (!$indbetaling && !$sum && $afslut == "Afslut" && !$betaling) {
 			$betaling = "ukendt";
 		}
 		$afslut = "OK";
-		if (!is_numeric($sum))
+		if (!is_numeric($sum)) {
 			$afslut = NULL;
-		if (!$sum && !$betaling)
+		}
+		if (!$sum && !$betaling) {
 			$afslut = NULL;
+		}
 		#20161014-2 -> 3 linjer		
 #		if  ($betaling == 'Kontant' && $sum > 0 && $betalt < pos_afrund($rest,$difkto,'') && !$indbetaling) $afslut=NULL; #20160611
 #		elseif ($betaling == 'Konto' && $betalingsbet == 'Kontant' && $betalt < pos_afrund($rest,$difkto,'') && !$indbetaling) $afslut=NULL;
 #		elseif ($betaling != 'Kontant' && $betalt < $rest && !$indbetaling) $afslut=NULL; # 20130613 Indsat $betaling != 'Kontant'		
-		if (!$betaling)
+		if (!$betaling) {
 			$afslut = NULL;
-		if (strpos($betaling, 'på beløb'))
+		}
+		if (strpos($betaling, 'på beløb')) {
 			$afslut = NULL;
-		if ($betaling == "ukendt")
+		}
+		if ($betaling == "ukendt") {
 			$afslut = NULL;
-		if ($betaling2 && $betaling2 == "ukendt")
+		}
+		if ($betaling2 && $betaling2 == "ukendt") {
 			$afslut = NULL;
-		if ($modtaget2 && (!$betaling2 || $betaling2 == "ukendt"))
+		}
+		if ($modtaget2 && (!$betaling2 || $betaling2 == "ukendt")) {
 			$afslut = NULL;
-		if ($indbetaling && !$modtaget)
+		}
+		if ($indbetaling && !$modtaget) {
 			$afslut = NULL;
+		}
 		if ($afslut == "OK") {
 			$svar = afslut($id, $betaling, $betaling2, $modtaget, $modtaget2, $indbetaling, NULL, NULL, $receipt_id, __LINE__);
-			if ($svar)
+			if ($svar) {
 				print "<BODY onLoad=\"javascript:alert('$svar')\">\n";
-			else {
+			} else {
 				print "<meta http-equiv=\"refresh\" content=\"0;URL=$php_self\">\n";
 			}
 		} elseif ($delbetaling && $betaling != 'ukendt') {
 			include_once("pos_ordre_includes/paymentFunc/partPayment.php");
 			$svar = delbetal($id, $betaling, $betaling2, $modtaget, $modtaget2, $indbetaling, NULL, NULL, $receipt_id, __LINE__);
-			if ($svar)
+			if ($svar) {
 				print "<BODY onLoad=\"javascript:alert('$svar')\">\n";
-			else {
+			} else {
 				print "<meta http-equiv=\"refresh\" content=\"0;URL=$php_self\">\n";
 			}
 		}
@@ -1597,14 +1654,16 @@ if ($vare_id) {
 			$next_varenr = $antal_ny;
 			$antal_ny = 1;
 		} elseif ($fokus == "antal_ny") {
-			if ($antal_ny == "0")
+			if ($antal_ny == "0") {
 				$varenr_ny = NULL;
-			elseif (!strlen($antal_ny))
+			} elseif (!strlen($antal_ny)) {
 				$antal_ny = 1;
-			else
+			} else {
 				$antal_ny = usdecimal($antal_ny, 2);
-		} elseif ($antal_ny == "0" && if_isset($_POST['antal']))
+			}
+		} elseif ($antal_ny == "0" && if_isset($_POST['antal'])) {
 			$varenr_ny = NULL; #20140623
+		}
 		#if ($varenr_ny && $antal_ny && $fokus!="pris_ny" && $fokus!="rabat_ny") {
 		if ($varenr_ny && $antal_ny && $fokus != "pris_ny" && $fokus != "rabat_ny" && $fokus != "beskrivelse_ny") {# 20210811 beskrivelse_ny added 
 			if (!$id || $id == 0) {
@@ -1669,9 +1728,9 @@ if ($vare_id) {
 					print "<script>document.addEventListener('DOMContentLoaded',function(){if(!window.SaldiStockWarning)return;var el=document.getElementById('saldi-sw-pos-payload');var __sw={};try{__sw=JSON.parse(el.textContent||el.innerText||'{}');}catch(e){return;}__sw.onCancel=function(){var f=document.forms['pos_ordre'];if(f){if(f.elements['antal_ny'])f.elements['antal_ny'].value='';var vn=f.elements['varenr_ny'];if(vn){vn.value='';try{vn.focus();}catch(e2){}}}};SaldiStockWarning.show(__sw);});</script>\n";
 				}
 				if (!$blockOnStockWarning) {
-					if ($r['samlevare'])
+					if ($r['samlevare']) {
 						opret_saet($id, $r['id'], usdecimal($pris_ny, 2), $momssats, $antal_ny, 'on', $lager_ny);
-					else {
+					} else {
 						($beskrivelse_ny) ? $textNew = $beskrivelse_ny : $textNew = $beskrivelse_old; #20210906
 						$svar = opret_ordrelinje($id, '', $varenr_ny, $antal_ny, $textNew, usdecimal($pris_ny, 2), usdecimal($rabat_ny, 2), 100, 'PO', '', '', '0', 'on', '', '', '', '', '', '0', $lager_ny, __LINE__); #20140226 + 20140814 + 20200603
 					}
@@ -1684,8 +1743,9 @@ if ($vare_id) {
 					}
 				}
 				if (!$blockOnStockWarning) {
-					if (usdecimal($pris_ny, 2) == 0.00)
+					if (usdecimal($pris_ny, 2) == 0.00) {
 						$obstxt = "Obs, vare $varenr_ny sælges til kr 0,00";
+					}
 					if ($svar && !is_numeric($svar)) {
 						print "<BODY onLoad=\"javascript:alert('$svar')\">\n";
 						$fokus = "pris_ny";
@@ -1703,8 +1763,9 @@ if ($vare_id) {
 					}
 				}
 			}
-		} elseif ($varenr_ny)
-				$sum = find_pris($varenr_ny);
+		} elseif ($varenr_ny) {
+			$sum = find_pris($varenr_ny);
+		}
 		// else $sum=0;
 	}
 }
