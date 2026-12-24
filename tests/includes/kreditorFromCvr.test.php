@@ -115,6 +115,23 @@ final class kreditorFromCvr extends TestCase
         $this->assertSame(['iban' => '', 'bank_reg' => '1551', 'bank_konto' => '3456789012'], kreditorCvrBankFields('1551-3456789012'));
     }
 
+    public function testForeignIbanLongerThanKontoIsOnlyTheIban(): void
+    {
+        // SST-1233: Reg. nr. and Konto are varchar(15) in a ledger created with includes/opretfunc.php
+        $widths = ['bank_reg' => 15, 'bank_konto' => 15];
+        $this->assertSame(['iban' => 'DE89370400440532013000', 'bank_reg' => '', 'bank_konto' => ''], kreditorCvrBankFields('DE89370400440532013000', $widths));
+        $this->assertSame(['iban' => 'NO9386011117947', 'bank_reg' => '', 'bank_konto' => 'NO9386011117947'], kreditorCvrBankFields('NO9386011117947', $widths));
+        $this->assertSame(['iban' => 'DK5000400440116243', 'bank_reg' => '0040', 'bank_konto' => '0440116243'], kreditorCvrBankFields('DK5000400440116243', $widths));
+        // A column without a width takes the IBAN, as before
+        $this->assertSame(['iban' => 'DE89370400440532013000', 'bank_reg' => '', 'bank_konto' => 'DE89370400440532013000'], kreditorCvrBankFields('DE89370400440532013000', ['bank_reg' => 15]));
+    }
+
+    public function testRegAndKontoAreLeftOutTogetherWhenOneIsTooLong(): void
+    {
+        $this->assertNull(kreditorCvrBankFields('1551-12345678901234567', ['bank_reg' => 15, 'bank_konto' => 15]));
+        $this->assertSame(['iban' => 'DK5000400440116243', 'bank_reg' => '', 'bank_konto' => ''], kreditorCvrBankFields('DK5000400440116243', ['bank_reg' => 3]));
+    }
+
     public function testNoBankDetails(): void
     {
         $this->assertNull(kreditorCvrBankFields(null));
