@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/posmenufunc.php --- ver 5.1.1 --- 2026.12.01 ---
+//--- includes/posmenufunc.php --- ver 5.1.1 --- 2026.12.20 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -61,9 +61,38 @@
 // 20261117 CL/MMR MB-162 The Ekspedient button opens the password dialog with the user preselected (skift_bruger=1) instead of switching user without a password.
 // 20261130 CL/MMR MB-162 The active Ekspedient button is matched as a string, so the user 01 does not also light up the button for 1.
 // 20261201 CDX/NTR Pass the sale, register and window context from both POS delivery-note buttons.
+// 20261220 CL/MMR SST-1128 The user-switch links (the Bruger button, the system button, the till's user button and the Ekspedient button) carry the side and bottom menus shown, so the till goes back to them after the switch (posUserSwitchMenuQuery()).
+//                 The menu a link is drawn in is passed on also when the till chose it itself (no menu in the address) (Codex).
 
 include(__DIR__ . "/posmenufunc_includes/buttonFunc.php");
 require_once __DIR__ . '/stdFunc/navStack.php';
+
+if (!function_exists('posUserSwitchMenuQuery')) {
+	/**
+	 * SST-1128: the side and bottom menus the till shows, for a user-switch link, so the till goes back to them after the switch
+	 * (debitor/pos_ordre.php posUserSwitchReturn()). $menu and $menuId are the menu the link is drawn in, which takes its slot.
+	 * Only whole numbers are passed on.
+	 *
+	 * @param string          $menu   'sidemenu' or 'bundmenu' of the menu drawn, '' outside a menu
+	 * @param int|string|null $menuId that menu's number
+	 * @return string '&sidemenu=..&bundmenu=..' for the menus known, '' for none
+	 */
+	function posUserSwitchMenuQuery($menu = '', $menuId = null): string
+	{
+		global $sidemenu, $bundmenu;
+		$menus = array('sidemenu' => $sidemenu, 'bundmenu' => $bundmenu);
+		if (is_string($menu) && array_key_exists($menu, $menus) && $menuId !== null && $menuId !== '') {
+			$menus[$menu] = $menuId;
+		}
+		$query = '';
+		foreach ($menus as $key => $value) {
+			if (is_scalar($value) && ctype_digit((string) $value)) {
+				$query .= "&$key=" . (int) $value;
+			}
+		}
+		return $query;
+	}
+}
 
 /**
  * Build the POS delivery-note link, with the checkout URL as its print return target.
@@ -353,7 +382,7 @@ if (!function_exists('menubuttons')) {
 						} elseif ($c == '2') {
 							$txt = str_replace('$brugernavn', $brugernavn, $a);
 							$tmp = str_replace("background-color: ;", "background-color: $b;", $stil);
-							print "<td><INPUT $disabled onclick=\"window.location.href='pos_ordre.php?{$posNavigationQuery}id=$id&skift_bruger=1&bordnr=$bordnr'\" type=\"button\" $tmp value= \"$txt\">\n";
+							print "<td><INPUT $disabled onclick=\"window.location.href='pos_ordre.php?{$posNavigationQuery}id=$id&skift_bruger=1&bordnr=$bordnr" . posUserSwitchMenuQuery($menu, $menu_id) . "'\" type=\"button\" $tmp value= \"$txt\">\n";
 						} elseif ($c == '3') {
 							$txt = findtekst('2259|Del bord', $sprog_id);
 							$tmp = str_replace("background-color: ;", "background-color: $b;", $stil);
@@ -411,7 +440,7 @@ if (!function_exists('menubuttons')) {
 							$tmp = str_replace("background-color: ;", "background-color: $b;", $stil);
 							print "<td onclick=\"return confirm('" . findtekst('2398|Slet alt og start forfra', $sprog_id) . "?')\"><INPUT TYPE=\"submit\" $tmp NAME=\"forfra\" VALUE=\"$txt\" OnClick=\"pos_ordre.$fokus.value += 'f';pos_ordre.$fokus.focus();\">\n";
 						} elseif ($c == '14') {
-							$knap = "<input $disabled onclick=\"window.location.href='pos_ordre.php?{$posNavigationQuery}id=$id&skift_bruger=1&brugernavn=" . urlencode($a) . "&bordnr=$bordnr&$menu=$menu_id'\" type=\"button\" $stil value= \"$a\">\n";
+							$knap = "<input $disabled onclick=\"window.location.href='pos_ordre.php?{$posNavigationQuery}id=$id&skift_bruger=1&brugernavn=" . urlencode($a) . "&bordnr=$bordnr" . posUserSwitchMenuQuery($menu, $menu_id) . "'\" type=\"button\" $stil value= \"$a\">\n";
 							if (strtolower($brugernavn) === strtolower($a)) {
 								$knap = str_replace("background-color: ;", "background-color: #00ff00;", $knap);
 							} else {
@@ -676,7 +705,7 @@ if (!function_exists('systemknap')) {
 		global $sprog_id;
 
 		if ($system_id == 2) {
-			$href = "pos_ordre.php?{$posNavigationQuery}id=$id&skift_bruger=1&bordnr=$bordnr";
+			$href = "pos_ordre.php?{$posNavigationQuery}id=$id&skift_bruger=1&bordnr=$bordnr" . posUserSwitchMenuQuery();
 			$return = "onclick=\"window.location.href='$href'\"";
 		} elseif ($system_id == 7) {
 			$href = "pos_ordre.php?{$posNavigationQuery}id=$id&kasse=$kasse&kassebeholdning=on&bordnr=$bordnr";
@@ -762,7 +791,7 @@ if (!function_exists('tastatur')) {
 		print "<tr>\n";
 		$href = "pos_ordre.php?{$posNavigationQuery}id=$id&kasse=?&bordnr=$bordnr";
 		print "<td width=\"$width\"><input $disabled type=\"button\" onclick=\"window.location.href='$href'\" $stil value=\"" . findtekst('931|Kasse', $sprog_id) . ": $kasse\"></td>\n";
-		$href = "pos_ordre.php?{$posNavigationQuery}id=$id&skift_bruger=1&bordnr=$bordnr";
+		$href = "pos_ordre.php?{$posNavigationQuery}id=$id&skift_bruger=1&bordnr=$bordnr" . posUserSwitchMenuQuery();
 		print "<td width=\"$width\"><input $disabled type=\"button\" onclick=\"window.location.href='$href'\" $stil value=\"$brugernavn\"></td>\n";
 		print "<td width=\"$width\">\n";
 		#	if ($optalassist) {
