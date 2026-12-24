@@ -325,6 +325,7 @@
 //                 An edited number drops the pick. The prefilled price follows opret_ordrelinje(): a timed offer (varetilbud) first, then an active campaign price, then the item's or variant's price.
 //                 Codex r6: the pick carries the variant itself (pick_variant0), so a 12-digit barcode beside its 0-padded twin on the same item saves the picked one.
 //                 A B2B customer's tier price (tier_price) comes before offers, as on Gem, and is shown as entered on an order incl. VAT.
+//                 Review: the product note (note_on_orderline) comes from the item Gem saves, the picked one when a variant was picked, so a barcode shared by two items no longer gives the picked item the other item's note.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -3024,6 +3025,8 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 					// Create the orderlinje using opret_ordrelinje
 					// SST-1176 the variant picked in the item lookup, while the number is still its barcode
 					$pickedVariantId = orderPickedVariantId((int)ifset($_POST, 'pick_item0', 0), (int)ifset($_POST, 'pick_variant0', 0), (string)ifset($_POST, 'pick_vsc0', ''), (string)$varenr0Raw);
+					// the item the line is saved for: the picked one, else the one the number matched (its note goes on the line)
+					$lineItemId = $pickedVariantId ? (int)ifset($_POST, 'pick_item0', 0) : (int)$exact_match_check['id'];
 					$svar = opret_ordrelinje($id, "", $varenr0Raw, $antal[0], $beskrivelse[0], $pris[0], $rabat[0], $procent[0], $art, $momsfri[0], $posnr_ny[0], 0, $incl_moms, "", "", 0, "", "", "", $lager[0], __LINE__, $pickedVariantId);
 
 					// If the order is created with an error display
@@ -3046,8 +3049,8 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 							$_noteColExists = !empty($_chk);
 						}
 						if ($_noteColExists) {
-							// by the matched item's id: a variant barcode in $varenr[0] is not in varer, its parent is
-							$noteQtxt = "SELECT notes, note_on_orderline FROM varer WHERE id = '" . (int)$exact_match_check['id'] . "' LIMIT 1";
+							// by the saved item's id: a variant barcode in $varenr[0] is not in varer, its parent is
+							$noteQtxt = "SELECT notes, note_on_orderline FROM varer WHERE id = '" . $lineItemId . "' LIMIT 1";
 							if ($noteVare = db_fetch_array(db_select($noteQtxt, __FILE__ . " linje " . __LINE__))) {
 								$noteEnabled = (
 									$noteVare['note_on_orderline'] === 't' ||
