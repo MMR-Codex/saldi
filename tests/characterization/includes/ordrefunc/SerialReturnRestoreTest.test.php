@@ -16,6 +16,7 @@
 // 20261224 CL/MMR SST-1247 Another row with the same serial number, a line flag of '0' and an earlier krediter() copy (Codex round 1).
 // 20261224 CL/MMR SST-1247 A return of one sale does not take another sale's pending mark (Codex round 2).
 // 20261224 CL/MMR SST-1247 A return line without a credited sale line takes no serial number and stops (Codex round 3).
+// 20261224 CL/MMR SST-1247 A POS line or a line flag of '0' without a credited sale line stops in krediter() and saves nothing (Codex round 4).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -379,6 +380,55 @@ final class SerialReturnRestoreTest extends CharacterizationTestCase
         self::assertSame(['SN-A', 'SN-UNSOLD'], $this->inStock($item));
     }
 
+    /** @return array<string, array{string, string, ?int}> art, line flag, credited line */
+    public static function fallbackWithoutCreditedLine(): array
+    {
+        $cases = [];
+        foreach ([['DO', '0'], ['DK', '0'], ['PO', '0'], ['PO', 'on']] as [$art, $flag]) {
+            foreach ([[-1, '-1'], [0, '0'], [null, 'none']] as [$kred, $kredName]) {
+                $cases["$art, line flag '$flag', credited line $kredName"] = [$art, $flag, $kred];
+            }
+        }
+        return $cases;
+    }
+
+    /**
+     * Where krediter() is the one that takes serial numbers back (a POS order, or a line flag of '0' that levering()
+     * reads as not set), a return line of an item with batch control and serial numbers without a credited sale line
+     * stops with the return alert and saves nothing: stock, batches and serial numbers are as before, and the pending
+     * credit note still puts its serial number back once.
+     */
+    #[DataProvider('fallbackWithoutCreditedLine')]
+    public function testAKrediterReturnWithoutACreditedLineStops(string $art, string $flag, ?int $kred): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem(true);
+        $saleLine = $this->soldSerials($debtor, $item, ['SN-A']);
+        $note = $this->returnOrder($debtor, $item, [$saleLine], 'DK');
+        $this->markForReturn($item, ['SN-A'], $saleLine);
+        self::rows('INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, 0, 0, 0, $2)', [$item['id'], 'SN-UNSOLD']);
+        $before = $this->stockState($item);
+
+        $unlinked = $this->returnOrder($debtor, $item, [$saleLine], $art);
+        self::rows('UPDATE ordrelinjer SET serienr = $1, kred_linje_id = $2 WHERE ordre_id = $3', [$flag, $kred, $unlinked]);
+        $res = $this->deliver($unlinked, 'page');
+
+        self::assertSame($before, $this->stockState($item), 'the return saved something: ' . json_encode($res));
+        self::assertTrue($res['exited'], 'the return was delivered: ' . json_encode($res));
+        if ($kred === null && str_contains($res['printed'], 'Uforudset hændelse')) {
+            // Live's older krediter() reads the credited line's deliveries first and fails there on an empty line, as before;
+            // the delivery is not saved either way (checked above).
+            self::assertStringNotContainsString('valgt 0 serienumre', $res['printed']);
+        } else {
+            self::assertStringContainsString("alert('Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 1)')", $res['printed']);
+            $page = $art === 'PO' ? 'pos_ordre.php' : 'ordre.php';
+            self::assertStringContainsString("<meta http-equiv=\"refresh\" content=\"0;URL=$page?id=$unlinked\">", $res['printed']);
+        }
+
+        self::assertSame('OK', $this->deliver($note, 'page')['returned']);
+        self::assertSame(['SN-A', 'SN-UNSOLD'], $this->inStock($item));
+    }
+
     /**
      * A stock item with serial numbers, in an item group with batch control when asked.
      *
@@ -466,6 +516,18 @@ final class SerialReturnRestoreTest extends CharacterizationTestCase
     private function serialRows(array $item): array
     {
         return self::rows('SELECT id, kobslinje_id, salgslinje_id, batch_salg_id, serienr FROM serienr WHERE vare_id = $1 ORDER BY id', [$item['id']]);
+    }
+
+    /** @return array<string, mixed> The item's stock, lagerstatus, batches, deliveries and serial numbers. */
+    private function stockState(array $item): array
+    {
+        return [
+            'varer' => self::one('SELECT beholdning FROM varer WHERE id = $1', [$item['id']]),
+            'lagerstatus' => self::rows('SELECT id, lager, beholdning FROM lagerstatus WHERE vare_id = $1 ORDER BY id', [$item['id']]),
+            'batch_kob' => self::rows('SELECT id, antal, rest FROM batch_kob WHERE vare_id = $1 ORDER BY id', [$item['id']]),
+            'batch_salg' => self::rows('SELECT id, antal FROM batch_salg WHERE vare_id = $1 ORDER BY id', [$item['id']]),
+            'serienr' => $this->serialRows($item),
+        ];
     }
 
     /** @return array{returned: ?string, printed: string, exited: bool, writeFailed: bool} */
