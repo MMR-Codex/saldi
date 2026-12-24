@@ -5,7 +5,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/opretfunc.php --- ver 5.1.1 --- 2026-12-11 ---
+// --- includes/opretfunc.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -50,6 +50,8 @@
 //                 Without them every write into the Bilagspulje (poolUploadRegisterFile(): norm_amount, ON CONFLICT (filename)) failed in a regnskab created at 5.1, where opdat_5.0.php never runs (Codex SD-815 round 6).
 // 20261211 CL/MMR SD-815 As in SST-1097 (PR #1290): a new regnskab gets the unique filename key on PostgreSQL only, as a utf8mb4 varchar(255) key on MySQL/MariaDB can exceed ROW_FORMAT=COMPACT's 767 bytes and stop the new regnskab.
 //                 There the first login adds the key through ensurePoolFilesSchema() (includes/betweenUpdates.php), which tries it on an empty copy first and logs instead of failing.
+// 20261211 CL/MMR SST-1088 Review (PR #1275): kostpriser gets kostpriser_vare_id_transdate_idx (item and date), as includes/betweenUpdates.php adds it on existing accounts.
+// 20261214 CL/SS MB-222 varer.lukket defaults to '0', as includes/betweenUpdates.php sets it on existing accounts.
 
 /**
  * Create a new regnskab: a master `regnskab` row plus a full dedicated tenant
@@ -371,7 +373,7 @@ if ($db_type=="mysql" or $db_type=="mysqli") {
 	$qtxt = "CREATE TABLE varer ";
 	$qtxt.= "($id_column,varenr text,stregkode text,beskrivelse text,enhed text,enhed2 text,indhold $decimal_type(15,3)";
 	$qtxt.= ",forhold $decimal_type(15,3),gruppe integer,salgspris $decimal_type(15,3),vat_price $decimal_type(15,3),kostpris $decimal_type(15,3),";
-	$qtxt.= "provisionsfri varchar(2),notes text,lukket varchar(2),serienr text,beholdning $decimal_type(15,3),samlevare varchar(2),";
+	$qtxt.= "provisionsfri varchar(2),notes text,lukket varchar(2) default '0',serienr text,beholdning $decimal_type(15,3),samlevare varchar(2),";
 	$qtxt.= "delvare varchar(2),min_lager $decimal_type(15,3),max_lager $decimal_type(15,3), trademark text,location text,";
 	$qtxt.= "retail_price $decimal_type(15,3),special_price $decimal_type(15,3),campaign_cost $decimal_type(15,3),tier_price $decimal_type(15,3),";
 	$qtxt.= "open_colli_price $decimal_type(15,3),colli $decimal_type(15,3),outer_colli $decimal_type(15,3),outer_colli_price $decimal_type(15,3),";
@@ -430,6 +432,7 @@ if ($db_type=="mysql" or $db_type=="mysqli") {
 	db_modify("CREATE TABLE regulering ($id_column,vare_id integer, variant_id integer,lager integer,beholdning $decimal_type(15,3),optalt $decimal_type(15,3),tidspkt text,bogfort bool,transdate date,logtime time,bogfort_af text,PRIMARY KEY (id))",__FILE__ . " linje " . __LINE__);
 	db_modify("CREATE TABLE navigator (bruger_id integer,session_id text,side text,returside text,konto_id integer,ordre_id integer,vare_id integer)",__FILE__ . " linje " . __LINE__);
 	db_modify("CREATE TABLE kostpriser ($id_column,vare_id integer,transdate date,kostpris $decimal_type(15,3),PRIMARY KEY (id))",__FILE__ . " linje " . __LINE__);
+	db_modify("CREATE INDEX kostpriser_vare_id_transdate_idx ON kostpriser (vare_id, transdate)",__FILE__ . " linje " . __LINE__); // cost price history by item and date, as includes/betweenUpdates.php adds it on existing accounts
 	
 	$qtxt = "CREATE TABLE sager ($id_column,konto_id integer,firmanavn text,addr1 text,addr2 text,postnr text,";
 	$qtxt.= "bynavn text,land text,kontakt text,email text,beskrivelse text,omfang text,ref text,udf_firmanavn text,";

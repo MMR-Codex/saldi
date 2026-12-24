@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.11
+// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.24
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -57,6 +57,7 @@
 // 20261110 CDX/ASR Keep CRM DDL and one-time follow-up conversion in the updater instead of ordinary page requests.
 // 20261110 CDX/NTR Release 5.1.1: move pending migrations into opdat_5.1.php and retain the bounded backfill continuation.
 // 20261111 CL/ASR SD-731: the operator panel's master-database tables (includes/structure/operatorPanelSchema.php), last in the file.
+// 20261111 CL/ASR SD-816: the accountant panel's master-database tables (includes/structure/partnerPanelSchema.php), after the operator panel's, last in the file.
 // 20261112 ASR help.sansat.name (the help panel's name for Indstillinger > Brugere) follows the hub row: Brugere og ansatte; the cached old wording is removed.
 // 20261112 CL/MMR SD-815 Tenant table einvoice_incoming (each incoming e-document handled once) and the receiver_* columns on einvoice_sendlog (the receiver's answer to a sent invoice).
 // 20261112 CL/MMR SD-815 On MySQL einvoice_sendlog and einvoice_incoming are utf8mb4: in a latin1 database a Semantic text outside latin1 (e.g. 'Ł') made the write fail in strict mode.
@@ -90,6 +91,15 @@
 //                 A login that finds them all takes no lock and runs no step (crm_schema_complete(): one look at the columns, one at the index).
 // 20261210 CL/MMR A company the roles migration left without an Administrator gets one once (perm_ensure_an_administrator(), flag permissions/admin_fallback).
 // 20261211 CL/MMR SD-815 (master merge): the einvoice_sendlog, einvoice_incoming and pool_files blocks run just before the administrator fallback, which stays last in the file.
+// 20261214 CL/SS MB-222 varer.lukket holds '0' or '1' for every known value and defaults to '0' (includes/opdat_func/normaliseItemClosed.php).
+// 20261215 CL/SS MB-222 'on' is left as it is in varer.lukket; only the empty and zero-like values become '0'. The default is set first; a failed update drops it again.
+// 20261216 CL/SS MB-222 The default is set after the updates, so a failed or stopped update never leaves the step marked done.
+// 20261211 CL/MMR SST-1088 Review (PR #1275): kostpriser gets kostpriser_vare_id_transdate_idx once (includes/opdat_func/costPriceHistoryIndex.php); a company created at 5.1.0 or later never ran opdat_5.0.php, which made it.
+// 20261218 CL/MMR Merged master into SST-1088; the kostpriser index block comes after master's SD-816 accountant-panel block.
+// 20261223 CL/MMR Merged master into SST-1088; the kostpriser index block comes after master's MB-222 block.
+// 20261218 CL/SS SST-815 Mit salg's remembered sign-ins (mysale_remember, mysale/mySaleRemember.php).
+// 20261223 CL/SS Merged master; the SST-815 mysale_remember block comes after SST-1088's kostpriser index block.
+// 20261224 CL/MMR SD-815 (master merge): the einvoice_sendlog, einvoice_incoming and pool_files blocks still run just before the administrator fallback; master's SD-816, MB-222, SST-1088 and SST-815 blocks come after it.
 
 /**
  * Injected by includes/connect.php via the entry page that includes this file:
@@ -1176,6 +1186,38 @@ if (perm_tables_ready() && !db_fetch_array(db_select($qtxt, __FILE__ . " linje "
 		perm_ensure_an_administrator();
 	} catch (Throwable $e) {
 		error_log('perm_ensure_an_administrator: ' . $e->getMessage());
+	}
+}
+
+// 20261111 CL/ASR SD-816 accountant panel (admin/bogholder_*.php): its tables live in the master database next to the operator
+// panel's (further up, which must run first). partner_panel_schema() uses the master connection and runs once per master,
+// only in a real login and only on PostgreSQL.
+if (isset($GLOBALS['db'], $GLOBALS['sqdb'])) {
+	include_once(__DIR__ . '/structure/partnerPanelSchema.php');
+	partner_panel_schema();
+}
+
+// 20261214 CL/SS MB-222 varer.lukket (Udgået) held NULL, '', '00' and the old checkbox value 'on' besides '0' and '1', and
+// had no default. The empty and zero-like values become '0' and the column defaults to '0'; the default marks the step
+// done, so a login that finds it runs one catalog lookup. 'on' and other values are left as they are.
+require_once __DIR__ . '/opdat_func/normaliseItemClosed.php';
+normaliseItemClosed($db_type);
+
+// 20261211 CL/MMR SST-1088 Review (PR #1275): the cost price history is read by item and date (lager/productsIncludes/updateProductPrice.php,
+// lager/rapport.php). includes/opdat_5.0.php made kostpriser_vare_id_transdate_idx, but a company created at 5.1.0 or later never ran it,
+// and includes/opretfunc.php creates it for new companies from now on. One lookup per login once the index is there.
+require_once __DIR__ . '/opdat_func/costPriceHistoryIndex.php';
+addCostPriceHistoryIndex($db_type);
+
+// 20261218 CL/SS SST-815 Mit salg remembers a customer's password sign-in for 30 days on that browser (mysale/mySaleRemember.php),
+// in the regnskab's mysale_remember table (includes/structure/mySaleRememberSchema.php). No change on a repeat. Until this has
+// run, Mit salg remembers nothing and signs in per session as before. Only in a real login to a regnskab, not the master.
+if (isset($GLOBALS['db'], $GLOBALS['sqdb']) && $GLOBALS['db'] !== $GLOBALS['sqdb']) {
+	include_once __DIR__ . '/structure/mySaleRememberSchema.php';
+	try {
+		mysale_remember_schema();
+	} catch (Throwable $e) {
+		error_log('mysale_remember: ' . $e->getMessage());
 	}
 }
 
