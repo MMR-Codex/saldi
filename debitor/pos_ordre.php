@@ -161,6 +161,7 @@
 //                 posCloseCarries() gets the same lower bound, so an old unposted sale no longer makes the close wait for the carry's lock.
 // 20261224 CL/MMR SST-1195: The user-switch dialog leaves out closed users (Brugere & roller), and a switch to a closed user is refused, as at login (posUserClosed()).
 //                 The dialog refuses it after the user's password, the Ekspedient button (skift_bruger=2) at once; the active user is unchanged.
+//                 In skift_bruger() the user name, session and ledger are escaped in its queries and the order id is cast (Codex r1).
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -2130,8 +2131,9 @@ function skift_bruger($ny_bruger, $kode, $pwtjek) {
 			print "<option>$brugernavn</option>\n";
 		}
 		for ($x = 0; $x < count($loginnavn); $x++) {
-			if ($loginnavn[$x] != $brugernavn)
+			if ($loginnavn[$x] != $brugernavn) {
 				print "<option>$loginnavn[$x]</option>\n";
+			}
 		}
 		print "</option></td>\n";
 		print "<td><input class=\"inputbox\" type=\"password\" style=\"width:100px;font-size:$ifs;\" name=\"kode\" value=\"\"></td></tr>\n";
@@ -2152,13 +2154,14 @@ function skift_bruger($ny_bruger, $kode, $pwtjek) {
 			print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}id=$id&menu_id=$menu_id\">\n";
 		} elseif ($brugernavn = $r['brugernavn']) {
 			if ($id) { #20170417
-				$qtxt = "select status from ordrer where id = '$id'";
+				$qtxt = "select status from ordrer where id = '" . (int) $id . "'";
 				$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-				if ($r['status'] >= 3)
+				if ($r['status'] >= 3) {
 					$id = 0;
+				}
 			}
-			include("../includes/connect.php");
-			$qtxt = "update online set brugernavn='" . db_escape_string($brugernavn) . "' where session_id='$s_id' and db = '$db'";
+			include(__DIR__ . '/../includes/connect.php');
+			$qtxt = "update online set brugernavn='" . db_escape_string($brugernavn) . "' where session_id='" . db_escape_string($s_id) . "' and db = '" . db_escape_string($db) . "'";
 			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 			print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}id=$id&menu_id=$menu_id\">\n";
 		} else {
@@ -2167,10 +2170,11 @@ function skift_bruger($ny_bruger, $kode, $pwtjek) {
 			print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}id=$id&menu_id=$menu_id\">\n";
 		}
 	} else {
-		$r = db_fetch_array(db_select("select * from brugere where brugernavn ='" . db_escape_string($ny_bruger) . "'", __FILE__ . " linje " . __LINE__));
+		$nyBrugerSql = db_escape_string($ny_bruger);
+		$r = db_fetch_array(db_select("select * from brugere where brugernavn ='$nyBrugerSql'", __FILE__ . " linje " . __LINE__));
 		$pw1 = md5($kode);
 		$pw2 = saldikrypt($r['id'], $kode);
-		$kodeOk = (bool) db_fetch_array(db_select("select id from brugere where brugernavn ='$ny_bruger' and (kode = '$pw1' or kode ='$pw2')", __FILE__ . " linje " . __LINE__));
+		$kodeOk = (bool) db_fetch_array(db_select("select id from brugere where brugernavn ='$nyBrugerSql' and (kode = '$pw1' or kode ='$pw2')", __FILE__ . " linje " . __LINE__));
 		if ($kodeOk && posUserClosed($r)) {
 			// SST-1195: a closed user cannot log in, so the till does not switch to it either; the message is the login's
 			print "<BODY onLoad=\"javascript:alert(" . posUserClosedAlert() . ")\">\n";
@@ -2178,11 +2182,11 @@ function skift_bruger($ny_bruger, $kode, $pwtjek) {
 			exit;
 		}
 		if ($kodeOk) {
-			include("../includes/connect.php");
-			db_modify("update online set brugernavn='$ny_bruger' where session_id='$s_id' and db = '$db'", __FILE__ . " linje " . __LINE__);
+			include(__DIR__ . '/../includes/connect.php');
+			db_modify("update online set brugernavn='$nyBrugerSql' where session_id='" . db_escape_string($s_id) . "' and db = '" . db_escape_string($db) . "'", __FILE__ . " linje " . __LINE__);
 			$brugernavn = $ny_bruger;
 			print "<input type=\"hidden\" name=\"brugernavn\" value=\"$brugernavn\">\n";
-			include("../includes/online.php");
+			include(__DIR__ . '/../includes/online.php');
 		} else {
 			$alert = findtekst(1868, $sprog_id);
 			print "<BODY onLoad=\"javascript:alert('$alert')\">\n";

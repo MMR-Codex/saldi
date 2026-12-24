@@ -14,7 +14,7 @@
 // the active user afterwards, the includes and the database writes.
 //
 // History:
-// 20261224 CL/MMR SST-1195: created.
+// 20261224 CL/MMR SST-1195: created. ifset(), if_isset() and if_array() are the real helpers from includes/std_func.php (Codex r1).
 
 $case = json_decode($argv[1], true, 512, JSON_THROW_ON_ERROR);
 error_reporting(E_ALL);
@@ -27,13 +27,18 @@ $ifs = '12px';
 $sprog_id = 1;
 $writes = [];
 $included = [];
+// the real lookup helpers from includes/std_func.php (doc/ai/convention_ifset.md), loaded before the case is read
+$stdFunc = __DIR__ . '/../../../../includes/std_func.php';
+foreach (['function ifset(', 'function ifset_resolve_default(', 'function if_isset(', 'function if_array('] as $helper) {
+	eval(extractBlock($stdFunc, $helper));
+}
 $rows = array_map(function ($user) {
 	$row = ['id' => '7', 'brugernavn' => $user['name']];
 	if (array_key_exists('status', $user)) {
 		$row['status'] = $user['status'];
 	}
 	return $row;
-}, $case['users'] ?? []);
+}, if_array($case, 'users'));
 
 /** @return string */
 function db_select($qtxt, $spor) { return $qtxt; }
@@ -49,7 +54,7 @@ function db_fetch_array($query)
 		return $rows ? array_shift($rows) : false;
 	}
 	if (strpos($query, ' and (kode = ') !== false) {
-		return !empty($case['passwordOk']) ? ['id' => '7'] : false;
+		return ifset($case, 'passwordOk', false) ? ['id' => '7'] : false;
 	}
 	if (strpos($query, 'from brugere where') !== false) {
 		$row = ['id' => '7', 'brugernavn' => $case['name']];
@@ -75,8 +80,6 @@ function findtekst($id, $sprog_id) { return 'tekst ' . $id; }
 function find_stil($a, $b, $c) { return ''; }
 /** @return string */
 function nav_popup_query($get, $post) { return ''; }
-/** @return mixed */
-function if_isset(&$var, $default = null) { return isset($var) ? $var : $default; }
 
 /**
  * Returns the source of the brace-delimited block that starts at $marker, braces counted on PHP tokens.
@@ -113,8 +116,11 @@ function extractBlock(string $file, string $marker): string
 
 $page = __DIR__ . '/../../../../debitor/pos_ordre.php';
 eval(str_replace(
-	['include("../includes/connect.php");', 'include("../includes/online.php");'],
-	["\$GLOBALS['included'][] = 'connect.php';", "\$GLOBALS['included'][] = 'online.php';"],
+	// both the page's include forms (the old relative one is still on the page before SST-1195)
+	["include(__DIR__ . '/../includes/connect.php');", "include(__DIR__ . '/../includes/online.php');",
+		'include("../includes/connect.php");', 'include("../includes/online.php");'],
+	["\$GLOBALS['included'][] = 'connect.php';", "\$GLOBALS['included'][] = 'online.php';",
+		"\$GLOBALS['included'][] = 'connect.php';", "\$GLOBALS['included'][] = 'online.php';"],
 	extractBlock($page, 'function skift_bruger(')));
 // loaded when the page has them, so the test also runs against the page before SST-1195 (skift_bruger() calls them,
 // so a page that calls them without having them still fails)
