@@ -26,6 +26,7 @@
 // 20261224 CL/MMR SST-1176 CodeRabbit: a typed 0 stays 0 for a B2B customer with a tier price on an order incl. VAT.
 //                 Codex r12: a note without item number in a one-item catalog stays a text line with a typed 0 on an order incl. VAT.
 //                 Codex r13: price text that is no number (100,00 kr., 1 000,00, 4o,00) still gets the tier price on an order incl. VAT, not a free line.
+// 20261224 CL/MMR SST-1176 Review (CodeRabbit, Saul Zayn): 0(10 and 0,00( (a cost without its closing parenthesis) keep the tier price on an order incl. VAT; orders excl. VAT are covered as on the bases.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -564,19 +565,33 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
         }
     }
 
-    /** @return array<string, array{bool, string, float}> variant, the typed price, the net price Gem saves (tier price 40 incl. VAT = 32 net) */
-    public static function typedPricesInclVat(): array
+    /**
+     * @return array<string, array{bool, bool, string, float}> variant, prices incl. VAT, the typed price, the net price Gem
+     *     saves (tier price 40: incl. VAT 32 net; excl. VAT 40)
+     */
+    public static function typedPricesWithTierPrice(): array
     {
         $cases = [];
         foreach (['variant' => true, 'ordinary' => false] as $label => $variant) {
-            $cases["$label, 0"] = [$variant, '0', 0.0];
-            $cases["$label, 0,00"] = [$variant, '0,00', 0.0];
-            $cases["$label, 0,00 with a cost (10)"] = [$variant, '0,00(10)', 0.0];
-            $cases["$label, blank"] = [$variant, '', 32.0];
-            $cases["$label, 100,00"] = [$variant, '100,00', 80.0];
-            $cases["$label, 100,00 kr."] = [$variant, '100,00 kr.', 32.0];
-            $cases["$label, 1 000,00"] = [$variant, '1 000,00', 32.0];
-            $cases["$label, 4o,00"] = [$variant, '4o,00', 32.0];
+            // incl. VAT: only a valid zero is a typed 0; any other text that is no number falls back to the tier price
+            $cases["incl. VAT, $label, 0"] = [$variant, true, '0', 0.0];
+            $cases["incl. VAT, $label, 0,00"] = [$variant, true, '0,00', 0.0];
+            $cases["incl. VAT, $label, 0,00 with a cost (10)"] = [$variant, true, '0,00(10)', 0.0];
+            $cases["incl. VAT, $label, blank"] = [$variant, true, '', 32.0];
+            $cases["incl. VAT, $label, 100,00"] = [$variant, true, '100,00', 80.0];
+            $cases["incl. VAT, $label, 100,00 kr."] = [$variant, true, '100,00 kr.', 32.0];
+            $cases["incl. VAT, $label, 1 000,00"] = [$variant, true, '1 000,00', 32.0];
+            $cases["incl. VAT, $label, 4o,00"] = [$variant, true, '4o,00', 32.0];
+            // a cost without its closing parenthesis is no cost notation (the price parser needs both), so no valid zero
+            $cases["incl. VAT, $label, 0(10 without )"] = [$variant, true, '0(10', 32.0];
+            $cases["incl. VAT, $label, 0,00( without )"] = [$variant, true, '0,00(', 32.0];
+            // excl. VAT: as on the bases, the price the parser gives is kept (text that is no number gives 0)
+            $cases["excl. VAT, $label, 0"] = [$variant, false, '0', 0.0];
+            $cases["excl. VAT, $label, 0,00(10)"] = [$variant, false, '0,00(10)', 0.0];
+            $cases["excl. VAT, $label, blank"] = [$variant, false, '', 40.0];
+            $cases["excl. VAT, $label, 100,00"] = [$variant, false, '100,00', 100.0];
+            $cases["excl. VAT, $label, 0(10 without )"] = [$variant, false, '0(10', 0.0];
+            $cases["excl. VAT, $label, 0,00( without )"] = [$variant, false, '0,00(', 0.0];
         }
         return $cases;
     }
@@ -585,13 +600,16 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
      * A typed 0 stays 0 for a B2B customer with a nonzero tier price on an order incl. VAT too (CodeRabbit on #1526).
      * The VAT was taken out of the typed 0 with afrund(), which gave a float 0 that opret_ordrelinje() read as no price,
      * so the line got the tier price; on an order excl. VAT the typed 0 was kept. Price text that is no number still
-     * falls back to the tier price as before, not to a free line (Codex r13).
+     * falls back to the tier price as before, not to a free line (Codex r13), and so does a cost without its closing
+     * parenthesis such as «0(10» (CodeRabbit and Saul Zayn on #1526). Orders excl. VAT behave as on the bases.
      */
-    #[\PHPUnit\Framework\Attributes\DataProvider('typedPricesInclVat')]
-    public function test_a_typed_price_with_a_tier_price_on_an_order_incl_vat(bool $variant, string $typed, float $saved): void
+    #[\PHPUnit\Framework\Attributes\DataProvider('typedPricesWithTierPrice')]
+    public function test_a_typed_price_with_a_tier_price(bool $variant, bool $inclVat, string $typed, float $saved): void
     {
         $this->b2b(true);
-        self::pricesInclVat();
+        if ($inclVat) {
+            self::pricesInclVat();
+        }
         if ($variant) {
             $item = $this->itemWithVariant();
         } else {
@@ -609,7 +627,8 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
         $lines = self::lines($orderId);
         $this->assertCount(1, $lines, 'Gem adds the line');
         $this->assertSame((string)$item['id'], $lines[0]['vare_id']);
-        $this->assertEqualsWithDelta($saved, (float)$lines[0]['pris'], 0.001, "typed '$typed' with tier price 40 on an order incl. VAT");
+        $vat = $inclVat ? 'incl.' : 'excl.';
+        $this->assertEqualsWithDelta($saved, (float)$lines[0]['pris'], 0.001, "typed '$typed' with tier price 40 on an order $vat VAT");
     }
 
     /** @return array<string, array{bool, bool, string, bool}> variant item, prices incl. VAT, the typed price, whether Gem uses the one item */
