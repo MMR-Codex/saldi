@@ -20,6 +20,7 @@
 // 20261224 CL/MMR SST-1247 A stopped return writes nothing without a transaction, as mass invoicing delivers (Codex round 5).
 // 20261224 CL/MMR SST-1247 A serial number with an apostrophe is put back once on a credit note or order line (Codex round 6).
 // 20261225 CL/MMR SST-1247 A second POS or '0'-flag return of a line whose serial number is back stops without saving; a POS return without marks is delivered as before (Codex round 7).
+// 20261225 CL/MMR SST-1247 With batch control the return line's $serienr text shows its serial numbers (Codex round 8).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -570,6 +571,39 @@ final class SerialReturnRestoreTest extends CharacterizationTestCase
         self::assertSame([$sn], $this->inStock($item), 'a second return put it back again: ' . json_encode($again));
         self::assertTrue($again['exited']);
         self::assertStringNotContainsString('Uforudset', $again['printed']);
+    }
+
+    /** @return array<string, array{string, list<string>}> art, serial numbers */
+    public static function returnLineTexts(): array
+    {
+        return [
+            'credit note, one serial number'  => ['DK', ['SN-A']],
+            'credit note, two serial numbers' => ['DK', ['SN-A', 'SN-B']],
+            'order, two serial numbers'       => ['DO', ['SN-A', 'SN-B']],
+            'POS order, two serial numbers'   => ['PO', ['SN-A', 'SN-B']],
+        ];
+    }
+
+    /**
+     * With batch control the return line's text ($serienr, filled in by includes/var2str.php on the order page and the
+     * printed document) shows the serial numbers it took back, as it did when krediter() made the copy.
+     *
+     * @param list<string> $serials
+     */
+    #[DataProvider('returnLineTexts')]
+    public function testTheReturnLineTextShowsItsSerialNumbers(string $art, array $serials): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem(true);
+        $saleLine = $this->soldSerials($debtor, $item, $serials);
+        $return = $this->returnOrder($debtor, $item, [$saleLine], $art, count($serials));
+        $this->markForReturn($item, $serials, $saleLine);
+
+        self::assertSame('OK', $this->deliver($return, 'page')['returned']);
+
+        $text = $this->runChildJson('run_var2str.php', [$return, 1, 'Returneret $serienr', CharacterizationEnv::testDb()])['text'];
+        self::assertSame('Returneret ' . implode(', ', $serials), $text);
+        self::assertSame($serials, $this->inStock($item));
     }
 
     /**
