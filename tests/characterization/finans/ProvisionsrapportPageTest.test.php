@@ -11,7 +11,9 @@
 // day 1, the previous calendar month.
 // Two older faults on the same page, reachable once it opens: the cost source «Kostpris fra varekort» (DIV/1 box2 'kort')
 // was never used, because varelinjer() read an unset global and always took the batch cost; and an employee name with an
-// apostrophe broke the query that matches it with ordrer.ref (person source 'ref' and the default).
+// apostrophe broke the query that matches it with ordrer.ref (person source 'ref' and the default). Also: the section totals
+// took the last invoice's debtor-group percentage (grupper DG box6) a second time, and the default person source compared
+// kontoansvarlig «= NULL», so a customer without one was never matched by reference.
 //
 // Each test sets the commission settings and the user it opens the page as (the session user `chartest` in the
 // tenant's brugere). The employees, the debtor group's commission rates and the invoices are made up in
@@ -40,6 +42,11 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
     /** The default period of cut-off day 1: the previous calendar month, as the page prints it (d-m-Y). */
     private static string $periodStart = '';
     private static string $periodEnd = '';
+    /** The month before that, for a chosen period (d-m-Y). */
+    private static string $earlierStart = '';
+    private static string $earlierEnd = '';
+    /** The customer of O'Brien's invoice 7103 (adresser.id). */
+    private static int $obrienCustomer = 0;
 
     public static function setUpBeforeClass(): void
     {
@@ -50,10 +57,13 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
         $first = new DateTimeImmutable('first day of last month');
         self::$periodStart = $first->format('d-m-Y');
         self::$periodEnd = $first->modify('last day of this month')->format('d-m-Y');
+        self::$earlierStart = $first->modify('first day of last month')->format('d-m-Y');
+        self::$earlierEnd = $first->modify('first day of last month')->modify('last day of this month')->format('d-m-Y');
         $invoiceDay = $first->modify('+9 days')->format('Y-m-d');
 
         $group = self::one("SELECT id, kodenr FROM grupper WHERE art = 'DG' ORDER BY kodenr LIMIT 1");
-        $rates = ['chartest Sælger A' => 10, 'chartest Sælger B' => 5, 'chartest Uden provision' => 0, "chartest O'Brien" => 10];
+        $rates = ['chartest Sælger A' => 10, 'chartest Sælger B' => 5, 'chartest Uden provision' => 0, "chartest O'Brien" => 10,
+                  'chartest Sælger C' => 10];
         foreach ($rates as $name => $rate) {
             $row = self::one("INSERT INTO ansatte (konto_id, navn, lukket) VALUES (0, $1, '') RETURNING id", [$name]);
             self::$employees[$name] = (int)$row['id'];
@@ -73,7 +83,35 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
         $item3 = self::$fx->item(['salgspris' => 50.00, 'kostpris' => 30.00, 'stocked' => false]);
         self::invoice('chartest Sælger A', 'chartest', $item1, 2, '7101', $invoiceDay, '1');
         self::invoice('chartest Sælger B', 'chartest', $item2, 1, '7102', $invoiceDay, '0');
-        self::invoice(null, "chartest O'Brien", $item3, 1, '7103', $invoiceDay, '1');
+        $order = self::invoice(null, "chartest O'Brien", $item3, 1, '7103', $invoiceDay, '1');
+        self::$obrienCustomer = (int)self::one('SELECT konto_id FROM ordrer WHERE id = $1', [$order])['konto_id'];
+
+        // Sælger C's customers are in two more debtor groups, where the commission counts 50 % and 25 % (DG box6), with
+        // a 10 % rate in both: 7105 (group 50 %, 2 x 100,00 at 60,00, DB 80,00 -> 8,00 x 50 % = 4,00, paid),
+        // 7106 (group 25 %, 1 x 300,00 at 100,00, DB 200,00 -> 20,00 x 25 % = 5,00, paid) and
+        // 7107 (group 25 %, 1 x 50,00 at 30,00, DB 20,00 -> 2,00 x 25 % = 0,50, not paid).
+        foreach (['7105' => [50, $item1, 2, '1'], '7106' => [25, $item2, 1, '1'], '7107' => [25, $item3, 1, '0']] as $faktnr => [$pct, $item, $antal, $paid]) {
+            $dg = self::one(
+                "SELECT id, kodenr FROM grupper WHERE art = 'DG' AND beskrivelse = $1",
+                [Fixtures::TAG . " $pct %"]
+            ) ?? self::one(
+                "INSERT INTO grupper (beskrivelse, kode, kodenr, art, box1, box2, box3, box4, box5, box6, fiscal_year)
+                 SELECT $1, kode, (SELECT max(kodenr) + 1 FROM grupper WHERE art = 'DG'), art, box1, box2, box3, box4, box5, $2, fiscal_year
+                 FROM grupper WHERE id = $3 RETURNING id, kodenr",
+                [Fixtures::TAG . " $pct %", (string)$pct, (int)$group['id']]
+            );
+            if (!self::one('SELECT id FROM provision WHERE gruppe_id = $1 AND ansat_id = $2', [(int)$dg['id'], self::$employees['chartest Sælger C']])) {
+                self::rows(
+                    'INSERT INTO provision (gruppe_id, ansat_id, provision) VALUES ($1, $2, 10)',
+                    [(int)$dg['id'], self::$employees['chartest Sælger C']]
+                );
+            }
+            $order = self::invoice('chartest Sælger C', 'chartest', $item, $antal, (string)$faktnr, $invoiceDay, $paid);
+            self::rows(
+                'UPDATE adresser SET gruppe = $1 WHERE id = (SELECT konto_id FROM ordrer WHERE id = $2)',
+                [(int)$dg['kodenr'], $order]
+            );
+        }
 
         // A customer without kontoansvarlig, reference «chartest Lager», with a stocked item: invoice 7104, 2 x 100,00,
         // card cost 60,00 a piece (120,00), batch cost 40,00 a piece (80,00), paid.
@@ -179,6 +217,21 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
         return ['paid' => $split === false ? $part : substr($part, 0, $split), 'unpaid' => $split === false ? '' : substr($part, $split)];
     }
 
+    /** The first option of the Periode select, the period shown, with its spacing normalised. */
+    private function firstOption(string $html): string
+    {
+        $this->assertMatchesRegularExpression('/<select name=periode><option>[^<]*<\/option>/', $html);
+        preg_match('/<select name=periode><option>([^<]*)<\/option>/', $html, $m);
+        return preg_replace('/\s+/', ' ', trim($m[1]));
+    }
+
+    /** The «I alt» row of a section part: Kostpris|Salgspris|DB|Provision|. */
+    private function total(string $part): string
+    {
+        $this->assertSame(1, preg_match('/<td colspan=3> I alt<\/td>(.*?)<\/tr>/s', $part, $m), "no total in:\n$part");
+        return strip_tags(str_replace('</td>', '|', $m[1]));
+    }
+
     /** The table row of invoice $faktnr: Fakturadato, Forfalds-/Betalingsdato, Fakturanr, Kostpris, Salgspris, DB, Provision. */
     private function invoiceRow(string $html, string $faktnr): string
     {
@@ -198,7 +251,7 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
         $this->assertStringContainsString('<b>chartest Sælger A</b>', $html);
         $this->assertStringNotContainsString('chartest Sælger B', $html);
         $this->assertStringContainsString('Fakturerede ordrer i perioden', $html);
-        $this->assertStringContainsString('<option>' . self::$periodStart . ' : ' . self::$periodEnd . '</option>', $html);
+        $this->assertSame(self::$periodStart . ' : ' . self::$periodEnd, $this->firstOption($html));
         // Kostpris 120,00, Salgspris 200,00, DB 80,00, Provision 10 % of DB = 8,00.
         $this->assertSame('120,00|200,00|80,00|8,00|', $this->invoiceRow($html, '7101'));
         $this->assertStringContainsString('>7101<', $this->section($html, 'chartest Sælger A')['paid']);
@@ -232,7 +285,58 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
         $this->assertStringNotContainsString('>7101<', $a['unpaid'] . $b['paid'] . $b['unpaid']);
         $this->assertStringContainsString('>7102<', $b['unpaid']);
         $this->assertStringNotContainsString('>7102<', $b['paid'] . $a['paid'] . $a['unpaid']);
-        $this->assertStringContainsString('<option>' . self::$periodStart . ' : ' . self::$periodEnd . '</option>', $html);
+        $this->assertSame(self::$periodStart . ' : ' . self::$periodEnd, $this->firstOption($html));
+
+        // The month before: 7101 was paid in the previous month, so only the unpaid 7102 is listed.
+        $html = $this->page(http_build_query(['submit' => 'Periode', 'periode' => self::$earlierStart . ' : ' . self::$earlierEnd]));
+        $this->assertSame(self::$earlierStart . ' : ' . self::$earlierEnd, $this->firstOption($html));
+        $this->assertStringNotContainsString('>7101<', $html);
+        $this->assertStringContainsString('>7102<', $this->section($html, 'chartest Sælger B')['unpaid']);
+        $this->assertSame('0,00|0,00|0,00|0,00|', $this->total($this->section($html, 'chartest Sælger A')['paid']));
+    }
+
+    /**
+     * Each section total is the sum of its lines, also where the debtor group counts the commission at less than 100 %
+     * and the invoices of one section are in groups with different percentages.
+     */
+    public function test_section_totals_are_the_sum_of_the_lines(): void
+    {
+        self::user('chartest Sælger C', self::RIGHTS_OWN);
+
+        self::settings(['kua', 'kort', '1', 'bet']);
+        $html = $this->page();
+        $c = $this->section($html, 'chartest Sælger C');
+        $this->assertSame('120,00|200,00|80,00|4,00|', $this->invoiceRow($html, '7105'));
+        $this->assertSame('100,00|300,00|200,00|5,00|', $this->invoiceRow($html, '7106'));
+        $this->assertSame('220,00|500,00|280,00|9,00|', $this->total($c['paid']));
+        $this->assertSame('30,00|50,00|20,00|0,50|', $this->invoiceRow($html, '7107'));
+        $this->assertSame('30,00|50,00|20,00|0,50|', $this->total($c['unpaid']));
+
+        self::settings(['kua', 'kort', '1', 'fak']);
+        $html = $this->page();
+        $this->assertSame('250,00|550,00|300,00|9,50|', $this->total($this->section($html, 'chartest Sælger C')['paid']));
+    }
+
+    /**
+     * The default person source takes the customers with the employee as kontoansvarlig, and the orders with their name as
+     * reference for customers without one (NULL or 0), not for a customer with another kontoansvarlig.
+     */
+    public function test_default_person_source_without_kontoansvarlig(): void
+    {
+        self::user("chartest O'Brien", self::RIGHTS_OWN);
+        self::settings(['', 'batch', '1', 'bet']);
+        foreach (['NULL' => null, '0' => 0, 'another employee' => self::$employees['chartest Sælger A']] as $case => $manager) {
+            self::rows('UPDATE adresser SET kontoansvarlig = $1 WHERE id = $2', [$manager, self::$obrienCustomer]);
+
+            $html = $this->page();
+
+            if ($manager === self::$employees['chartest Sælger A']) {
+                $this->assertStringNotContainsString('>7103<', $html, $case);
+            } else {
+                $this->assertSame('30,00|50,00|20,00|2,00|', $this->invoiceRow($html, '7103'), $case);
+            }
+        }
+        self::rows('UPDATE adresser SET kontoansvarlig = 0 WHERE id = $1', [self::$obrienCustomer]);
     }
 
     /** «Kostpris fra varekort» takes the item card's cost; the batch cost source the cost of the batches sold. */
@@ -253,6 +357,7 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
     public function test_employee_name_with_an_apostrophe(): void
     {
         self::user("chartest O'Brien", self::RIGHTS_OWN);
+        self::rows('UPDATE adresser SET kontoansvarlig = 0 WHERE id = $1', [self::$obrienCustomer]);
         foreach (['ref' => ['ref', 'batch', '1', 'bet'], 'default' => ['', 'batch', '1', 'bet']] as $case => $boxes) {
             self::settings($boxes);
 
@@ -274,7 +379,7 @@ final class ProvisionsrapportPageTest extends CharacterizationTestCase
             $html = $this->page();
 
             $this->assertStringContainsString('<b>chartest Sælger A</b>', $html, $case);
-            $this->assertStringContainsString('<option>' . self::$periodStart . ' : ' . self::$periodEnd . '</option>', $html, $case);
+            $this->assertSame(self::$periodStart . ' : ' . self::$periodEnd, $this->firstOption($html), $case);
         }
     }
 
