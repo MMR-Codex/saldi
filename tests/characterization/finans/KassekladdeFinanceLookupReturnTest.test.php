@@ -15,7 +15,7 @@
 // no lookup and keeps the typed name; and the Opslag button's Tilbage saves the typed lines. A line marked "-" is deleted
 // only when the last Finansopslag comes back (not while it is on screen, not when it is left, not on a refused save),
 // and a name in Kredit is looked up also when Debet holds one. A EUR line's rate, too, is stored only when the last
-// Finansopslag comes back.
+// Finansopslag comes back, and texts with apostrophes come back from the Opslag button unchanged.
 //
 // Requires the docker-compose stack (or the local PostgreSQL the env points at) - skips cleanly otherwise.
 //
@@ -488,5 +488,46 @@ final class KassekladdeFinanceLookupReturnTest extends CharacterizationTestCase
                 self::rows("DELETE FROM grupper WHERE art = 'VK' AND kodenr = $1", [$code]);
             }
         }
+    }
+
+    /**
+     * @return array<int, array{0:string, 1:string}> voucher => [Bilagstekst, Fakturanr.] as saved
+     */
+    private function texts(int $kladdeId): array
+    {
+        $texts = [];
+        foreach (self::rows('SELECT bilag, beskrivelse, faktura FROM kassekladde WHERE kladde_id = $1 ORDER BY bilag', [$kladdeId]) as $r) {
+            $texts[(int)$r['bilag']] = [(string)$r['beskrivelse'], (string)$r['faktura']];
+        }
+        return $texts;
+    }
+
+    #[DataProvider('menus')]
+    public function test_texts_with_apostrophes_come_back_from_the_opslag_button_unchanged(string $menu): void
+    {
+        $this->setMenu($menu);
+        $kladdeId = $this->journal(4);
+        self::rows("UPDATE kassekladde SET beskrivelse = 'O''Brien & Søns', faktura = 'INV''42' WHERE kladde_id = $1 AND bilag = 4", [$kladdeId]);
+
+        // Nothing edited: Opslag in voucher 4's empty Debet, then Tilbage
+        $fields = $this->typedForm($kladdeId, []);
+        $fields['fokus'] = 'debe' . self::rowOf($fields, 4);
+        $fields['lookup'] = 'Opslag';
+        $this->get(self::backLink($this->post($fields)));
+        $this->assertSame(["O'Brien & Søns", "INV'42"], $this->texts($kladdeId)[4], 'Tilbage leaves the saved texts as they were');
+
+        // New texts with an apostrophe and a genuine pair typed on voucher 3, then an account picked for voucher 4
+        $fields = $this->typedForm($kladdeId, []);
+        $row3 = self::rowOf($fields, 3);
+        $fields['besk' . $row3] = "Kunde's \"gave\" ''x''";
+        $fields['fakt' . $row3] = "F'1''2";
+        $fields['fokus'] = 'debe' . self::rowOf($fields, 4);
+        $fields['lookup'] = 'Opslag';
+        $this->get(self::accountLink($this->post($fields), self::ACCOUNT_A));
+
+        $texts = $this->texts($kladdeId);
+        $this->assertSame(["Kunde's \"gave\" ''x''", "F'1''2"], $texts[3], 'the typed texts are saved exactly as typed');
+        $this->assertSame(["O'Brien & Søns", "INV'42"], $texts[4], 'the line the account was picked for keeps its texts');
+        $this->assertSame(self::ACCOUNT_A, $this->lines($kladdeId)[4][0], 'and gets the account');
     }
 }

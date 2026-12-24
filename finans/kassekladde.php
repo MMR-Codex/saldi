@@ -292,6 +292,7 @@
 //                 Debet and Kredit are looked up each on its own (Kredit was skipped when Debet held a name), through kkFinanceNameMatches().
 //                 A line deleted with Bilag "-" and a line's exchange rate are written after the check, and only when the last Finansopslag comes back (kassekladde_includes/heldJournalWrites.php); a refused save drops them.
 //                 The lookup's way back escapes the line's values once and casts the ids before the staged line is updated and kontroller() runs.
+//                 The Opslag button's Finansopslag gets the line's values as staged, not the SQL-escaped form values, so an apostrophe is not doubled on the way back.
 
 
 require_once __DIR__ . '/kassekladde_includes/journalHistory.php';
@@ -1803,7 +1804,7 @@ if ($_POST) {
 			$beskrivelse[$x] = db_escape_string(if_isset($beskrivelse[$x], ''));
 			$d_type[$x] = db_escape_string(if_isset($d_type[$x], ''));
 			// SST-1212 the account fields as typed, for a name whose Finansopslag a refused save gives back (kkQueueFinanceLookup())
-			$GLOBALS['kk_typed_accounts'][$x] = array('debe' => (string)if_isset($debet[$x], ''), 'kred' => (string)if_isset($kredit[$x], ''));
+			$GLOBALS['kk_typed_accounts'][$x] = array('debe' => (string)ifset($debet, $x, ''), 'kred' => (string)ifset($kredit, $x, ''));
 			$debet[$x] = db_escape_string(if_isset($debet[$x], ''));
 			$k_type[$x] = db_escape_string(if_isset($k_type[$x], ''));
 			$kredit[$x] = db_escape_string(if_isset($kredit[$x], ''));
@@ -1907,32 +1908,45 @@ if ($_POST) {
 					// SST-1212 a deletion or rate update kontroller() makes waits until the save knows whether it opens Finansopslag
 					$GLOBALS['kk_hold_journal_writes'] = true;
 					for ($x = 0; $x <= $antal_ny; $x++) {
-						if (!isset($bilag[$x]))
+						if (!isset($bilag[$x])) {
 							$bilag[$x] = NULL;
-						if (!isset($dato[$x]))
+						}
+						if (!isset($dato[$x])) {
 							$dato[$x] = NULL;
-						if (!isset($beskrivelse[$x]))
+						}
+						if (!isset($beskrivelse[$x])) {
 							$beskrivelse[$x] = NULL;
-						if (!isset($d_type[$x]))
+						}
+						if (!isset($d_type[$x])) {
 							$d_type[$x] = NULL;
-						if (!isset($debet[$x]))
+						}
+						if (!isset($debet[$x])) {
 							$debet[$x] = NULL;
-						if (!isset($k_type[$x]))
+						}
+						if (!isset($k_type[$x])) {
 							$k_type[$x] = NULL;
-						if (!isset($kredit[$x]))
+						}
+						if (!isset($kredit[$x])) {
 							$kredit[$x] = NULL;
-						if (!isset($faktura[$x]))
+						}
+						if (!isset($faktura[$x])) {
 							$faktura[$x] = NULL;
-						if (!isset($belob[$x]))
+						}
+						if (!isset($belob[$x])) {
 							$belob[$x] = NULL;
-						if (!isset($momsfri[$x]))
+						}
+						if (!isset($momsfri[$x])) {
 							$momsfri[$x] = NULL;
-						if (!isset($debetvat[$x]))
+						}
+						if (!isset($debetvat[$x])) {
 							$debetvat[$x] = '';
-						if (!isset($kreditvat[$x]))
+						}
+						if (!isset($kreditvat[$x])) {
 							$kreditvat[$x] = '';
-						if (!isset($afd[$x]))
+						}
+						if (!isset($afd[$x])) {
 							$afd[$x] = NULL;
+						}
 						if ((!$fejl) && (!$kk_replay) && ($x != $opslag_id) && (($beskrivelse[$x]) || ($debet[$x]) || ($kredit[$x]))) {
 							kontroller($id[$x], $bilag[$x], $dato[$x], $beskrivelse[$x], $d_type[$x], $debet[$x], $k_type[$x], $kredit[$x], $faktura[$x], $belob[$x], $momsfri[$x], $debetvat[$x], $kreditvat[$x], $kladde_id, $afd[$x], $projekt[$x], $ansat[$x], $valuta[$x], $forfaldsdato[$x], $betal_id[$x], $x);
 						} elseif ((!$fejl) && (!$kk_replay) && ($x != $opslag_id) && ($bilag[$x] == "-")) {
@@ -1983,6 +1997,8 @@ if ($_POST) {
 						include('kassekladde_includes/debitorLookup.php');
 						debitorLookup($find, 'firmanavn', $fokus, $opslag_id, $id[$opslag_id], $kladde_id, $bilag[$opslag_id], $dato[$opslag_id], $beskrivelse[$opslag_id], $d_type[$opslag_id], $debet[$opslag_id], $k_type[$opslag_id], $kredit[$opslag_id], $faktura[$opslag_id], $belob[$opslag_id], $momsfri[$opslag_id], $afd[$opslag_id], $projekt[$opslag_id], $ansat[$opslag_id], $valuta[$opslag_id], $forfaldsdato[$opslag_id], $betal_id[$opslag_id], $opslag_id);
 					} else {
+						// SST-1212 the line's values as staged, not the SQL-escaped form values: they go into the links back
+						kkFinanceLookupForStagedRow($kladde_id, $opslag_id, $find, 'kontonr', $fokus);
 						include('kassekladde_includes/financeLookup.php');
 						financeLookup($find, 'kontonr', $fokus, $opslag_id, $id[$opslag_id], $kladde_id, $bilag[$opslag_id], $dato[$opslag_id], $beskrivelse[$opslag_id], $d_type[$opslag_id], $debet[$opslag_id], $k_type[$opslag_id], $kredit[$opslag_id], $faktura[$opslag_id], $belob[$opslag_id], $momsfri[$opslag_id], $afd[$opslag_id], $projekt[$opslag_id], $ansat[$opslag_id], $valuta[$opslag_id], $forfaldsdato[$opslag_id], $betal_id[$opslag_id], $opslag_id);
 					}
@@ -1996,6 +2012,8 @@ if ($_POST) {
 						include('kassekladde_includes/debitorLookup.php');
 						debitorLookup($find, 'firmanavn', $fokus, $opslag_id, $id[$opslag_id], $kladde_id, $bilag[$opslag_id], $dato[$opslag_id], $beskrivelse[$opslag_id], $d_type[$opslag_id], $debet[$opslag_id], $k_type[$opslag_id], $kredit[$opslag_id], $faktura[$opslag_id], $belob[$opslag_id], $momsfri[$opslag_id], $afd[$opslag_id], $projekt[$opslag_id], $ansat[$opslag_id], $valuta[$opslag_id], $forfaldsdato[$opslag_id], $betal_id[$opslag_id], $opslag_id);
 					} else {
+						// SST-1212 the line's values as staged, not the SQL-escaped form values: they go into the links back
+						kkFinanceLookupForStagedRow($kladde_id, $opslag_id, $find, 'kontonr', $fokus);
 						include('kassekladde_includes/financeLookup.php');
 						financeLookup($find, 'kontonr', $fokus, $opslag_id, $id[$opslag_id], $kladde_id, $bilag[$opslag_id], $dato[$opslag_id], $beskrivelse[$opslag_id], $d_type[$opslag_id], $debet[$opslag_id], $k_type[$opslag_id], $kredit[$opslag_id], $faktura[$opslag_id], $belob[$opslag_id], $momsfri[$opslag_id], $afd[$opslag_id], $projekt[$opslag_id], $ansat[$opslag_id], $valuta[$opslag_id], $forfaldsdato[$opslag_id], $betal_id[$opslag_id], $opslag_id);
 					}
