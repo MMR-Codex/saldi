@@ -255,6 +255,7 @@
 // 20261221 CL/MMR SD-665 The discount alert «Intet varenummer til kontering af øredifferencer ved rabat» reads its text where it is shown, so it is no longer empty (review of PR #1487).
 // 20261224 CL/MMR SST-1245 On an order incl. VAT the price preview of a picked item uses the rate the line gets on Gem (order_line_vat_rate()), not always the order's rate.
 //                 A sales account with a lower VAT rate than the order (e.g. 12 % against 25 %) no longer previews 125,00 for a line saved and shown as 112,00.
+//                 Codex r1: the preview uses the department the order form sends with Gem (order_form_department()).
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -6731,8 +6732,10 @@ function ordreside($id, $regnskab)
 						if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 							$momsfri[0] = $r2['box7'];
 						} else {
-							// SST-1245 the rate the line gets on Gem (the item group's sales account, capped at the order's rate), not always the order's
-							$pris[0] += $pris[0] * order_line_vat_rate($id, $gruppe, $momssats, $regnaar) / 100;
+							// SST-1245 the rate the line gets on Gem (the item group's sales account, capped at the order's rate), not always the order's;
+							// with the department the form above sends with Gem
+							$formAfd = order_form_department($afd, isset($afd_nr) ? $afd_nr : array());
+							$pris[0] += $pris[0] * order_line_vat_rate($id, $formAfd, $gruppe, $momssats, $regnaar) / 100;
 						}
 					}
 				}
