@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.19
+// --- includes/betweenUpdates.php --- ver 5.1.1 --- 2026.12.24
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -85,7 +85,16 @@
 // 20261124 CL/ASR The CRM's tables and columns are made by one login at a time (crm_ensure_schema() takes a lock); two first logins after a deploy ran the same ALTER and the second stopped on "already exists".
 //                 A login that finds them all takes no lock and runs no step (crm_schema_complete(): one look at the columns, one at the index).
 // 20261210 CL/MMR A company the roles migration left without an Administrator gets one once (perm_ensure_an_administrator(), flag permissions/admin_fallback).
+// 20261214 CL/SS MB-222 varer.lukket holds '0' or '1' for every known value and defaults to '0' (includes/opdat_func/normaliseItemClosed.php).
+// 20261215 CL/SS MB-222 'on' is left as it is in varer.lukket; only the empty and zero-like values become '0'. The default is set first; a failed update drops it again.
+// 20261216 CL/SS MB-222 The default is set after the updates, so a failed or stopped update never leaves the step marked done.
+// 20261211 CL/MMR SST-1088 Review (PR #1275): kostpriser gets kostpriser_vare_id_transdate_idx once (includes/opdat_func/costPriceHistoryIndex.php); a company created at 5.1.0 or later never ran opdat_5.0.php, which made it.
+// 20261218 CL/MMR Merged master into SST-1088; the kostpriser index block comes after master's SD-816 accountant-panel block.
+// 20261223 CL/MMR Merged master into SST-1088; the kostpriser index block comes after master's MB-222 block.
+// 20261218 CL/SS SST-815 Mit salg's remembered sign-ins (mysale_remember, mysale/mySaleRemember.php).
+// 20261223 CL/SS Merged master; the SST-815 mysale_remember block comes after SST-1088's kostpriser index block.
 // 20261219 CL/MMR SST-1180 The reworded help answer about the price in the item list (help.lvar.q.q3.step1/step2) replaces its cached old rows.
+// 20261224 CL/MMR Merged master into SST-1180; the SST-1180 help-text block comes after master's SST-815 block.
 
 /**
  * Injected by includes/connect.php via the entry page that includes this file:
@@ -1084,6 +1093,30 @@ if (perm_tables_ready() && !db_fetch_array(db_select($qtxt, __FILE__ . " linje "
 if (isset($GLOBALS['db'], $GLOBALS['sqdb'])) {
 	include_once(__DIR__ . '/structure/partnerPanelSchema.php');
 	partner_panel_schema();
+}
+
+// 20261214 CL/SS MB-222 varer.lukket (Udgået) held NULL, '', '00' and the old checkbox value 'on' besides '0' and '1', and
+// had no default. The empty and zero-like values become '0' and the column defaults to '0'; the default marks the step
+// done, so a login that finds it runs one catalog lookup. 'on' and other values are left as they are.
+require_once __DIR__ . '/opdat_func/normaliseItemClosed.php';
+normaliseItemClosed($db_type);
+
+// 20261211 CL/MMR SST-1088 Review (PR #1275): the cost price history is read by item and date (lager/productsIncludes/updateProductPrice.php,
+// lager/rapport.php). includes/opdat_5.0.php made kostpriser_vare_id_transdate_idx, but a company created at 5.1.0 or later never ran it,
+// and includes/opretfunc.php creates it for new companies from now on. One lookup per login once the index is there.
+require_once __DIR__ . '/opdat_func/costPriceHistoryIndex.php';
+addCostPriceHistoryIndex($db_type);
+
+// 20261218 CL/SS SST-815 Mit salg remembers a customer's password sign-in for 30 days on that browser (mysale/mySaleRemember.php),
+// in the regnskab's mysale_remember table (includes/structure/mySaleRememberSchema.php). No change on a repeat. Until this has
+// run, Mit salg remembers nothing and signs in per session as before. Only in a real login to a regnskab, not the master.
+if (isset($GLOBALS['db'], $GLOBALS['sqdb']) && $GLOBALS['db'] !== $GLOBALS['sqdb']) {
+	include_once __DIR__ . '/structure/mySaleRememberSchema.php';
+	try {
+		mysale_remember_schema();
+	} catch (Throwable $e) {
+		error_log('mysale_remember: ' . $e->getMessage());
+	}
 }
 
 // 20261219 CL/MMR SST-1180 The item list names its price columns «Salgspris ekskl. moms» and «Salgspris inkl. moms», also in the
