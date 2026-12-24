@@ -271,6 +271,7 @@
 //                 CodeRabbit: Gem gives opret_ordrelinje() a typed 0 on the new line as "0.000", so it stays 0 for a B2B customer with a tier price on an order incl. VAT too (the VAT exclusion had made it a float 0, read as no price).
 //                 Codex r13: only a valid zero (0, 0,00) counts; price text that is no number (e.g. 100,00 kr.) still falls back to the tier price, as before, instead of a free line.
 //                 Review (CodeRabbit, Saul Zayn): the whole entry must be a valid zero with at most one complete cost at the end (a number or ! in parentheses), so 0(10, 0,00(, 0(10)), 0((10), 0(10)5, 0(abc) or 0() is no zero and keeps the tier price fallback.
+//                 Codex r16: the cost number must be digits or grouped thousands with at most one decimal comma, so 0(10,,50), 0(1,2,3) or 0(10..50) keeps the fallback too.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -2908,9 +2909,10 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 					// SST-1176 a typed 0 (0, 0,00, also before a cost in parentheses) is a price: the VAT exclusion made it a float 0,
 					// which opret_ordrelinje() reads as none (a B2B tier price). Text that is no number keeps that fallback, as before.
 					// The whole entry must be valid: a zero, then at most one complete cost at the end, a number or ! in parentheses.
-					// So 0(10, 0(10)), 0((10), 0(10)5, 0(abc) and 0() are no zero and keep the fallback.
+					// The cost number is digits or correctly grouped thousands (1.000) with at most one decimal comma (10,50).
+					// So 0(10, 0(10)), 0((10), 0(10)5, 0(abc), 0(), 0(10,,50) and 0(1,2,3) are no zero and keep the fallback.
 					$pris0Typed = trim((string)ifset($_POST, 'pris0', ''));
-					$pris0Saved = (preg_match('/^[-+]?0+(?:[.,]0*)?(?:\((?:!|[-+]?[0-9][0-9.,]*)\))?$/', $pris0Typed) && (float)$pris[0] == 0) ? '0.000' : $pris[0];
+					$pris0Saved = (preg_match('/^[-+]?0+(?:[.,]0*)?(?:\((?:!|[-+]?(?:[0-9]{1,3}(?:\.[0-9]{3})+|[0-9]+)(?:,[0-9]+)?)\))?$/', $pris0Typed) && (float)$pris[0] == 0) ? '0.000' : $pris[0];
 					$svar = opret_ordrelinje($id, "", $varenr0Raw, $antal[0], $beskrivelse[0], $pris0Saved, $rabat[0], $procent[0], $art, $momsfri[0], $posnr_ny[0], 0, $incl_moms, "", "", 0, "", "", "", $lager[0], __LINE__, $pickedVariantId);
 
 					// If the order is created with an error display

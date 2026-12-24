@@ -28,6 +28,7 @@
 //                 Codex r13: price text that is no number (100,00 kr., 1 000,00, 4o,00) still gets the tier price on an order incl. VAT, not a free line.
 // 20261224 CL/MMR SST-1176 Review (CodeRabbit, Saul Zayn): 0(10 and 0,00( (a cost without its closing parenthesis) keep the tier price on an order incl. VAT; orders excl. VAT are covered as on the bases.
 //                 Codex r15: other malformed costs (0(10)), 0((10), 0(10)5, 0(abc), 0()) keep it too, checked on the net and the gross price; 0(10) and 0(!) stay 0.
+//                 Codex r16: a cost number with repeated separators (0(10,,50), 0(1,2,3), 0(10,5,0), 0(10..50)) keeps the tier price; 0(10,50) and 0(1.000,00) stay 0.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -586,8 +587,10 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
             // a zero with one complete cost at the end (a number or !) is a valid zero
             $cases["incl. VAT, $label, 0(10)"] = [$variant, true, '0(10)', 0.0];
             $cases["incl. VAT, $label, 0(!)"] = [$variant, true, '0(!)', 0.0];
+            $cases["incl. VAT, $label, 0(10,50)"] = [$variant, true, '0(10,50)', 0.0];
+            $cases["incl. VAT, $label, 0(1.000,00)"] = [$variant, true, '0(1.000,00)', 0.0];
             // a malformed cost is no valid zero: the whole entry must be valid, so these keep the tier price as on the bases
-            foreach (['0(10', '0,00(', '0(10))', '0((10)', '0(10)5', '0(abc)', '0()'] as $typed) {
+            foreach (['0(10', '0,00(', '0(10))', '0((10)', '0(10)5', '0(abc)', '0()', '0(10,,50)', '0(1,2,3)', '0(10,5,0)', '0(10..50)'] as $typed) {
                 $cases["incl. VAT, $label, malformed $typed"] = [$variant, true, $typed, 32.0];
             }
             // excl. VAT: as on the bases, the price the parser gives is kept (text that is no number gives 0)
@@ -595,7 +598,7 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
             $cases["excl. VAT, $label, 0,00(10)"] = [$variant, false, '0,00(10)', 0.0];
             $cases["excl. VAT, $label, blank"] = [$variant, false, '', 40.0];
             $cases["excl. VAT, $label, 100,00"] = [$variant, false, '100,00', 100.0];
-            foreach (['0(10', '0,00(', '0(10))', '0(10)5', '0(abc)'] as $typed) {
+            foreach (['0(10', '0,00(', '0(10))', '0(10)5', '0(abc)', '0(10,,50)'] as $typed) {
                 $cases["excl. VAT, $label, malformed $typed"] = [$variant, false, $typed, 0.0];
             }
         }
@@ -607,7 +610,8 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
      * The VAT was taken out of the typed 0 with afrund(), which gave a float 0 that opret_ordrelinje() read as no price,
      * so the line got the tier price; on an order excl. VAT the typed 0 was kept. Price text that is no number still
      * falls back to the tier price as before, not to a free line (Codex r13), and so does a malformed cost such as
-     * «0(10» (CodeRabbit and Saul Zayn on #1526) or «0(10))» (Codex r15). Orders excl. VAT behave as on the bases.
+     * «0(10» (CodeRabbit and Saul Zayn on #1526), «0(10))» (Codex r15) or a cost like «0(10,,50)» (Codex r16).
+     * Orders excl. VAT behave as on the bases.
      */
     #[\PHPUnit\Framework\Attributes\DataProvider('typedPricesWithTierPrice')]
     public function test_a_typed_price_with_a_tier_price(bool $variant, bool $inclVat, string $typed, float $saved): void
