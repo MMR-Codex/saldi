@@ -219,6 +219,7 @@
 // 20261224 CL/MMR SST-1176 opret_ordrelinje() takes an optional $variantId: when set, the barcode lookup is limited to that variant, so the variant picked in the order's item lookup is saved even when another variant has the same (or the 0-padded) barcode.
 //                 Only the order page passes it; other callers look the barcode up as before.
 //                 A B2B customer's tier price is used only when it is not 0, so a line without a typed price and with tier price 0 no longer becomes a free line but falls back to offers and the item's or variant's price, as for other customers (Codex r7).
+//                 The check for a cost given as a margin fraction (sales price 0, cost between 0 and 1) reads the item's own sales price, not the key from the VAT lookup's row that had replaced $r, so a VAT-liable item with a real price keeps a cost under 1 kr. and raises no warning (Codex r8).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -4498,6 +4499,7 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 		$enhed = db_escape_string($r['enhed']);
 		$folgevare = (int) $r['folgevare'];
 		$productPrice = $r['salgspris'];
+		$itemSalesPrice = (float)$r['salgspris']; // SST-1176 the item's own sales price; $r is reused for the VAT lookups below
 		$productCost = $r['kostpris'];
 		$campaignCost = $r['campaign_cost'];
 		$rabatgruppe = $r['rabatgruppe'];
@@ -4641,7 +4643,7 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 			$kostpris = $productCost * 1;
 		}
 		#		fwrite($log,__line__." Pris $pris\n");
-		if ($pris && $r['salgspris'] == 0 && $kostpris < 1 && $kostpris > 0) {
+		if ($pris && $itemSalesPrice == 0 && $kostpris < 1 && $kostpris > 0) { // SST-1176 was $r['salgspris'], read from the VAT lookup's row
 			$fast_db = $kostpris;
 			$kostpris = ($pris - $pris * $rabat_ny / 100) * $kostpris;
 		} else
