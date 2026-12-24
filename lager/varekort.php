@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-07 ---
+// --- lager/varekort.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -148,6 +148,10 @@
 // 20261116 CL/ASR Annuller on the Salgspris, Kostpris and Beskrivelse questions only puts the old value back (Kostpris also saved the card, before the answer with Saldi's message box), and the submit an Enter in the field or Gem's accesskey starts waits for the answer, also while Saldi's question is open.
 // 20261116 CL/ASR OK on the Salgspris, Kostpris and Beskrivelse questions clicks Gem only when it is on the card, so a user who may only read items gets no script error.
 // 20261207 CL/LH A variant's stock per warehouse is read from the rows lagerreguler() books (stock_rows_condition()), so a Gem that changes nothing books no stock out of a row saved with warehouse 0 or NULL (review #1199, Loe4g).
+// 20261220 CL/MMR SST-1205 A stock field left empty or holding text keeps that warehouse's current stock when the card is saved.
+//                 It stopped the card with «Unsupported operand types» on PHP 8.
+//                 The total and the stock-change question count it with its current stock, and OK books nothing for it.
+// 20261223 CL/ASR With prices shown with VAT, Gem takes the VAT out with the rate of the fiscal year the card was shown in (hidden field vatYear), so a year switch in another tab does not change the stored price.
 ob_start(); //Starts output buffering
 
 @session_start();
@@ -195,16 +199,17 @@ elseif (file_exists($docfolder))
 
 $css = "../css/standard.css";
 
-include("../includes/connect.php");
-include("../includes/online.php");
-include("../includes/std_func.php");
+include(__DIR__ . "/../includes/connect.php");
+include(__DIR__ . "/../includes/online.php");
+include(__DIR__ . "/../includes/std_func.php");
 $productNavigationQuery = nav_popup_query($_GET, $_POST);
-include("../includes/vareopslag.php"); # 20090514
-include("../includes/stykliste.php");
-include("../includes/fuld_stykliste.php");
-include("productCardIncludes/itemVat.php");
-include("productCardIncludes/percentageField.php");
-include_once("../includes/emballage_schema.php");
+include(__DIR__ . "/../includes/vareopslag.php"); # 20090514
+include(__DIR__ . "/../includes/stykliste.php");
+include(__DIR__ . "/../includes/fuld_stykliste.php");
+include(__DIR__ . "/productCardIncludes/itemVat.php");
+include(__DIR__ . "/productCardIncludes/percentageField.php");
+include_once __DIR__ . '/productCardIncludes/stockFieldInput.php';
+include_once(__DIR__ . "/../includes/emballage_schema.php");
 $packagingModuleEnabled = (get_settings_value("packagingModuleEnabled", "items", "off") === "on");
 if ($packagingModuleEnabled) ensure_emballage_schema();
 $batchExpiryEnabled = (get_settings_value("batchExpiryEnabled", "items", "off") === "on");
@@ -354,10 +359,10 @@ $cancelStockChange = if_isset($_POST, NULL, 'cancelStockChange');
 
 #$acceptStockChange=1;
 if ($acceptStockChange) {
-    $initials = if_isset($_POST, NULL, 'initials');
-    $reason = if_isset($_POST, NULL, 'reason');
-    $beholdning = if_isset($_POST, NULL, 'beholdning');
-    $ny_beholdning = if_isset($_POST, NULL, 'ny_beholdning');
+    $initials = ifset($_POST, 'initials');
+    $reason = ifset($_POST, 'reason');
+    $beholdning = ifset($_POST, 'beholdning');
+    $ny_beholdning = ifset($_POST, 'ny_beholdning');
     $stockchange = $ny_beholdning - $beholdning;
     $qtxt = "select kostpris, varenr from varer where id=$id";
     $r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
@@ -371,8 +376,8 @@ if ($acceptStockChange) {
     $qtxt .= "('$id','" . db_escape_string($userName) . "','" . db_escape_string($initials) . "','" . db_escape_string($reason) . "',";
     $qtxt .= "'" . $stockchange . "','" . date("U") . "')";
     db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-    $lagerbeh = if_isset($_POST, array(), 'lagerbeh');
-    $ny_lagerbeh = if_isset($_POST, array(), 'ny_lagerbeh');
+    $lagerbeh = if_array($_POST, 'lagerbeh');
+    $ny_lagerbeh = productCardStockInputs(ifset($_POST, 'ny_lagerbeh'));
     foreach ($warehouseNames as $x => $warehouseName) {
         if (!isset($ny_lagerbeh[$x])) {
             continue;
@@ -451,6 +456,7 @@ if ($saveItem || $submit = trim($submit)) {
     $lev_antal = if_isset($_POST, NULL, 'lev_antal');
     $lev_pos = if_isset($_POST, NULL, 'lev_pos');
     $gruppe = (int) if_isset($_POST, NULL, 'gruppe');
+    $vatYear = (int) ifset($_POST, 'vatYear', 0); # the fiscal year the card showed its prices in
     $ny_gruppe = if_isset($_POST, NULL, 'ny_gruppe');
     $dvrg_nr[0] = (int) if_isset($_POST, NULL, 'dvrg') ; # DebitorVareRabatGruppe
     $prisgruppe = (int)if_isset($_POST, NULL, 'prisgruppe');
@@ -511,20 +517,20 @@ if ($saveItem || $submit = trim($submit)) {
     $rename_category = if_isset($_POST, NULL, 'rename_category');
     $vare_varianter = if_isset($_POST, NULL, 'vare_varianter');
     $useVariants = $vare_varianter;
-    $varianter_id = if_isset($_POST, array(), 'varianter_id');
-    $var_type = if_isset($_POST, NULL, 'var_type');
-    $var_type_beh = if_isset($_POST, NULL, 'var_type_beh');
-    $var_type_stregk = if_isset($_POST, NULL, 'var_type_stregk');
-    $variant_vare_id = if_isset($_POST, NULL, 'variant_vare_id');
-    $variant_vare_stregkode = if_isset($_POST, NULL, 'variant_vare_stregkode');
-    $variantVarerQty = if_isset($_POST, array(), 'variant_varer_beholdning');
-    $lagerbeh = if_isset($_POST, NULL, 'lagerbeh');
-    $ny_lagerbeh = if_isset($_POST, array(), 'ny_lagerbeh');
+    $varianter_id = if_array($_POST, 'varianter_id');
+    $var_type = ifset($_POST, 'var_type');
+    $var_type_beh = ifset($_POST, 'var_type_beh');
+    $var_type_stregk = ifset($_POST, 'var_type_stregk');
+    $variant_vare_id = ifset($_POST, 'variant_vare_id');
+    $variant_vare_stregkode = ifset($_POST, 'variant_vare_stregkode');
+    $variantVarerQty = if_array($_POST, 'variant_varer_beholdning');
+    $lagerbeh = ifset($_POST, 'lagerbeh');
+    $ny_lagerbeh = productCardStockInputs(ifset($_POST, 'ny_lagerbeh'));
     #20221004
-    $on_price_list = if_isset($_POST, NULL, 'on_price_list');
-    $tier_price_multiplier = usdecimal(if_isset($_POST, NULL, 'tier_price_multiplier'), 2);
-    $tier_price_method = if_isset($_POST, NULL, 'tier_price_method');
-    $tier_price_rounding = if_isset($_POST, NULL, 'tier_price_rounding');
+    $on_price_list = ifset($_POST, 'on_price_list');
+    $tier_price_multiplier = usdecimal(ifset($_POST, 'tier_price_multiplier'), 2);
+    $tier_price_method = ifset($_POST, 'tier_price_method');
+    $tier_price_rounding = ifset($_POST, 'tier_price_rounding');
     $salgspris_multiplier = usdecimal(if_isset($_POST, NULL, 'salgspris_multiplier'), 2);
     $salgspris_method = if_isset($_POST, NULL, 'salgspris_method');
     $salgspris_rounding = if_isset($_POST, NULL, 'salgspris_rounding');
@@ -536,10 +542,12 @@ if ($saveItem || $submit = trim($submit)) {
         $tier_price_multiplier = $salgspris_multiplier = $retail_price_multiplier = 0;
     }
 
-    if (!$kat_id)
+    if (!$kat_id) {
         $kat_id = array();
-    if (!$variant_vare_id)
+    }
+    if (!$variant_vare_id) {
         $variant_vare_id = array();
+    }
     ######### Kategorier #########
     for ($x = 0; $x <= count($kat_id); $x++) {
         #cho "KV $kat_valg[$x]<br>";
@@ -822,7 +830,7 @@ if ($saveItem || $submit = trim($submit)) {
     if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__)))
         $vatOnItemCard = $r['var_value'];
     if ($vatOnItemCard) {
-        $incl_moms = vatPercent($gruppe);
+        $incl_moms = vatPercent($gruppe, $vatYear);
         $salgspris *= 100 / (100 + $incl_moms);
         $salgspris2 *= 100 / (100 + $incl_moms);
         if ($specialType != 'percent')
@@ -1306,11 +1314,8 @@ if ($saveItem || $submit = trim($submit)) {
     $qtxt = "update varer set beskrivelse='$newDecsription' where id='$id'";
   db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 }
-foreach ($warehouseNames as $x => $warehouseName) {
-    if (isset($ny_lagerbeh[$x])) {
-        $ny_beholdning += $ny_lagerbeh[$x];
-    }
-}
+// A stock field left empty or holding text counts with the warehouse's current stock, and is not carried further
+$ny_beholdning = productCardStockTotal($ny_beholdning, $warehouseNames, $ny_lagerbeh, $lagerbeh);
 if ($confirmStockChange && !$changeStock && $ny_beholdning != $beholdning) {
     include("productCardIncludes/confirmStockChange.php");
 }
@@ -1795,6 +1800,7 @@ print "<input type = 'hidden' name=leverandor value='$lev'>\n";
 print "<input type = 'hidden' name=lagerantal value='$numberOfStocks'>\n";
 print "<input type = 'hidden' name=vare_sprogantal value='$vare_sprogantal'>\n";
 print "<input type = 'hidden' name=publ_pre value='$publiceret'>\n";
+print "<input type = 'hidden' name='vatYear' value='" . (int)$regnaar . "'>\n";
 for ($x = 1; $x <= $vare_sprogantal; $x++) {
     print "<input type = 'hidden' name=vare_sprog_id[$x] value='$vare_sprog_id[$x]'>\n";
 }
