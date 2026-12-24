@@ -148,6 +148,7 @@
 // 20261224 CL/MMR SST-1193 «Kopiér», «Kreditér» and the back order keep the variant of the source line (kreditor/orderIncludes/sourceLineVariant.php).
 //                 A credited variant line counts what is left of its own source line's receipts, and never gives a positive credit line.
 //                 The form values in the two edited inserts and the credit query are cast or escaped.
+//                 The back order line's position is a whole number; a «+» command in Pos. gives it the source line's stored position.
 @session_start();
 $s_id=session_id();
 
@@ -1285,7 +1286,15 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 						$lineProject = db_escape_string((string)ifset($projekt, $x, ''));
 						$lineVatRate = (float)$varemomssats[$x];
 						$lineWarehouse = (int)$lager;
-						db_modify("insert into ordrelinjer (ordre_id, posnr, varenr, vare_id, beskrivelse, enhed, antal, pris, rabat, serienr, lev_varenr, momsfri,projekt,momssats,lager$variantColumn) values ('$ny_id', '$posnr_ny[$x]', '$varenr[$x]', '$lineItemId', '$beskrivelse[$x]', '$lineUnit', '$diff[$x]', '$pris[$x]', '$rabat[$x]', '$lineSerial', '$lev_varenr[$x]','$lineVatFree','$lineProject','$lineVatRate','$lineWarehouse'$variantValue)",__FILE__ . " linje " . __LINE__);
+						// The posted position is a number by now (scaled by 100), except a «+» command, which is no position;
+						// the source line keeps its stored position then (the update further up skips it), and so does the back order line.
+						if (is_numeric($posnr_ny[$x])) {
+							$linePosition = (int)round((float)$posnr_ny[$x]);
+						} else {
+							$qtxt = "select posnr from ordrelinjer where id = '" . (int)$linje_id[$x] . "' and ordre_id = '" . (int)$id . "'";
+							$linePosition = (int)ifset(db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__)), 'posnr', 0);
+						}
+						db_modify("insert into ordrelinjer (ordre_id, posnr, varenr, vare_id, beskrivelse, enhed, antal, pris, rabat, serienr, lev_varenr, momsfri,projekt,momssats,lager$variantColumn) values ('$ny_id', '$linePosition', '$varenr[$x]', '$lineItemId', '$beskrivelse[$x]', '$lineUnit', '$diff[$x]', '$pris[$x]', '$rabat[$x]', '$lineSerial', '$lev_varenr[$x]','$lineVatFree','$lineProject','$lineVatRate','$lineWarehouse'$variantValue)",__FILE__ . " linje " . __LINE__);
 						db_modify("update ordrelinjer set antal=$antal[$x] where id = $linje_id[$x]",__FILE__ . " linje " . __LINE__);
 						$ny_sum=$ny_sum+$diff[$x]*($pris[$x]-$pris[$x]*$rabat[$x]/100);
 					}
