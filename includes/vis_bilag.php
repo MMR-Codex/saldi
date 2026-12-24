@@ -32,6 +32,7 @@
 //                 ?hent= catches what the includes print and throws it away before the file; upload and Delete tag the files the names certainly own first (bilagPinStoredFiles()).
 // 20261224 CL/MMR SST-1130 visBilagHent() gets the regnskab and the buffer level as arguments instead of globals.
 //                 When the voucher folder cannot be changed, Delete keeps the names and the files and the frame upload stores nothing; the page says so.
+//                 The frame upload takes the older files of a replaced name out of use (bilagSupersedeStoredFiles()), refuses a folder that cannot be written and says so when no file could be stored.
 // Opening a file (?hent=): what the includes print (online.php's body tag and style block) is caught and thrown away
 // before the file is sent, so the answer carries nothing but the file or the reason (SST-1130).
 if (isset($_GET['hent'])) {
@@ -128,31 +129,37 @@ if (isset($_FILES['uploadedfile']) && isset($_FILES['uploadedfile']['name'][0]) 
     $r_existing = db_fetch_array(db_select("select dokument from $kilde where id='$bilag_id'", __FILE__ . " linje " . __LINE__));
     $existing_docs = $r_existing['dokument'];
     // The files the listed names certainly own get their name's tag first, so the new files move none of them; when the
-    // voucher folder cannot be changed, nothing is stored and the page says so (SST-1130).
-    if ($box6 && bilagPinStoredFiles("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe, ($kilde == "kassekladde" || $kilde == "ordrer") ? 'bilag_' : 'doc_', $bilag_id, explode('|', (string) $existing_docs)) === false) {
-        $clean_url = "vis_bilag.php?bilag_id=$bilag_id&kilde_id=$kilde_id&kilde=$kilde&db=$db";
+    // voucher folder cannot be written, nothing is stored and the page says so (SST-1130).
+    $storedFolder = "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe;
+    $storedPrefix = ($kilde == "kassekladde" || $kilde == "ordrer") ? 'bilag_' : 'doc_';
+    $clean_url = "vis_bilag.php?bilag_id=$bilag_id&kilde_id=$kilde_id&kilde=$kilde&db=$db";
+    if ($box6 && (!is_dir($storedFolder) || !is_writable($storedFolder) || bilagPinStoredFiles($storedFolder, $storedPrefix, $bilag_id, explode('|', (string) $existing_docs)) === false)) {
         print "<BODY onLoad=\"javascript:alert('Bilagsmappen kunne ikke ændres, så bilaget er ikke gemt'); window.location.href='$clean_url';\">";
         exit;
     }
     $new_filenames = array();
     
-    for($i = 0; $i < $fileCount; $i++) {
+    for ($i = 0; $i < $fileCount; $i++) {
         $filnavn = basename($_FILES['uploadedfile']['name'][$i]);
         $tmp = "../temp/".$db."/".$filnavn;
         
-        if(move_uploaded_file($_FILES['uploadedfile']['tmp_name'][$i], "$tmp")) {
+        if (move_uploaded_file($_FILES['uploadedfile']['tmp_name'][$i], "$tmp")) {
             // A unique name per file, tagged with the name the entry lists, so includes/bilag.php finds exactly this file (SST-1130).
-            $bilagfilnavn = bilagStoredName(($kilde == "kassekladde" || $kilde == "ordrer") ? 'bilag_' : 'doc_', $bilag_id, $filnavn, "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe);
+            $bilagfilnavn = bilagStoredName($storedPrefix, $bilag_id, $filnavn, $storedFolder);
             
             // copy to permanent storage
             $fra = $tmp;
-            $til = "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe."/".$bilagfilnavn;
+            $til = $storedFolder."/".$bilagfilnavn;
             
-            if (copy($fra, $til)) {
-				$new_filenames[] = $filnavn;
-				$uploadedFiles++;
-			
-			} else { error_log("Failed to move uploaded file from $fra to $til"); }
+            // The older files of the name are taken out of use, so a replaced version never opens again; if that cannot
+            // be done, the new file is removed again and the name keeps its file (SST-1130).
+            if (copy($fra, $til) && bilagSupersedeStoredFiles($storedFolder, $storedPrefix, $bilag_id, $filnavn, $til)) {
+                $new_filenames[] = $filnavn;
+                $uploadedFiles++;
+            } else {
+                if (is_file($til)) unlink($til);
+                error_log("Failed to store uploaded file from $fra to $til");
+            }
         }
     }
     
@@ -166,10 +173,12 @@ if (isset($_FILES['uploadedfile']) && isset($_FILES['uploadedfile']['name'][0]) 
         db_modify("update $kilde set dokument='".db_escape_string($updated_docs)."' where id='$bilag_id'", __FILE__ . " linje " . __LINE__);
         
         // Redirect to clean URL
-        $clean_url = "vis_bilag.php?bilag_id=$bilag_id&kilde_id=$kilde_id&kilde=$kilde&db=$db";
         print "<BODY onLoad=\"javascript:alert('$uploadedFiles file(s) uploaded'); window.location.href='$clean_url';\">";
         exit;
     }
+    // No file could be stored: the page says so instead of showing the list as if nothing happened (SST-1130).
+    print "<BODY onLoad=\"javascript:alert('Bilaget kunne ikke gemmes'); window.location.href='$clean_url';\">";
+    exit;
 }
 
 // Get the document(s) from database

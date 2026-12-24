@@ -907,7 +907,8 @@ namespace {
 			$this->assertCount(1, $keep, 'keep.pdf now has its own tag');
 			rename("$folder/" . reset($keep), $this->root . '/lost');
 			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: keep.pdf', $this->hent(801, 909, 'keep.pdf'));
-			$this->assertCount(2, preg_grep('/\.slettet-/', scandir($folder)), 'ORIGINAL and UPDATED are out of use, bytes kept');
+			$this->assertSame(array('UPDATED'), $this->setAside($folder, '/\.slettet-/'), 'the deleted UPDATED is out of use, bytes kept');
+			$this->assertSame(array('ORIGINAL'), $this->setAside($folder, '/\.erstattet-/'), 'the replaced ORIGINAL is out of use, bytes kept');
 		}
 
 		/**
@@ -1113,20 +1114,94 @@ namespace {
 			}
 		}
 
+		/**
+		 * SST-1130 (Codex round 5, note 925): rev.pdf uploaded with V1 and replaced with V2 opens V2; when V2 is lost, the
+		 * name says that its file is missing and never opens the replaced V1 (kept as .erstattet-<time>).
+		 */
+		public function testAReplacedVersionNeverOpensAgain(): void
+		{
+			$folder = $this->docFolder(801);
+			State::$dokument = '';
+			$this->uploadHistorik(801, 925, 'rev.pdf', 'V1');
+			State::$dokument = 'rev.pdf';
+			$this->uploadHistorik(801, 925, 'rev.pdf', 'V2');
+			$this->assertStringContainsString("dokument='rev.pdf' where id = '925'", (string) end(State::$writes));
+			$this->assertSame('V2', $this->hent(801, 925, 'rev.pdf'));
+			$current = preg_grep('/^doc_925_\d+_\d+_' . substr(sha1('rev.pdf'), 0, 16) . '$/', scandir($folder));
+			$this->assertCount(1, $current, 'only the newest version is in use');
+			rename("$folder/" . reset($current), $this->root . '/lost');
+			$output = $this->hent(801, 925, 'rev.pdf');
+			$this->assertStringNotContainsString('V1', $output);
+			$this->assertStringContainsString('Filen findes ikke i bilagsmappen: rev.pdf', $output);
+			$this->assertSame(array('V1'), $this->setAside($folder, '/^doc_925_\d+_\d+_' . substr(sha1('rev.pdf'), 0, 16) . '\.erstattet-\d{14}-[0-9a-f]{6}$/'));
+		}
+
+		/** @return array<string, array{0: string}> */
+		public static function notesWithoutRenames(): array
+		{
+			return array('922: empty note' => array(''), '924: note with a tagged attachment' => array('old.pdf'));
+		}
+
+		/**
+		 * SST-1130 (Codex round 5, notes 922 and 924): an upload into a voucher folder that cannot be written says so and
+		 * changes nothing, also when no file has to be tagged first; with the folder writable the same upload works.
+		 * The read-only part runs only where chmod really makes the folder read-only (root may write anyway).
+		 */
+		#[DataProvider('notesWithoutRenames')]
+		public function testAnUploadIntoAReadOnlyFolderSaysSo(string $existing): void
+		{
+			$folder = $this->docFolder(801);
+			State::$dokument = $existing;
+			if ($existing !== '') file_put_contents("$folder/doc_924_1760000000_1111_" . substr(sha1($existing), 0, 16), 'OLD');
+			$before = scandir($folder);
+			$writes = count(State::$writes);
+			chmod($folder, 0555);
+			if (!is_writable($folder)) {
+				$warnings = array();
+				set_error_handler(function (int $errno, string $errstr) use (&$warnings): bool {
+					$warnings[] = $errstr;
+					return true;
+				});
+				try {
+					file_put_contents($this->tempFile('newfile.pdf'), 'NEW');
+					$_POST = array('csrf_token' => 'synthetic-token');
+					$output = $this->runPage(function () {
+						\BilagFileHandlingFixture\upload_bilag(801, 'historik', 924, '', '', 'newfile.pdf', '', 'documents', bilagPostedFields($_POST));
+					});
+				} finally {
+					restore_error_handler();
+					chmod($folder, 0777);
+				}
+				$this->assertSame(array(), $warnings, 'no PHP warning');
+				$this->assertStringContainsString("alert('Bilagsmappen kunne ikke ændres, så bilaget er ikke gemt')", $output);
+				$this->assertCount($writes, State::$writes, 'the names are not changed');
+				$this->assertSame($before, scandir($folder), 'the files are not changed');
+				if ($existing !== '') $this->assertSame('OLD', $this->hent(801, 924, $existing));
+			}
+			chmod($folder, 0777);
+			$this->uploadHistorik(801, 924, 'newfile.pdf', 'NEW');
+			State::$dokument = bilagAddDocumentName($existing, 'newfile.pdf');
+			$this->assertSame('NEW', $this->hent(801, 924, 'newfile.pdf'));
+			if ($existing !== '') $this->assertSame('OLD', $this->hent(801, 924, $existing));
+		}
+
 		/** SST-1130 (Codex round 4): the frame says so when Delete or upload could not change the voucher folder. */
 		public function testTheFrameSaysSoWhenTheFolderCannotBeChanged(): void
 		{
 			$source = (string) file_get_contents(__DIR__ . '/../../includes/vis_bilag.php');
 			$this->assertStringContainsString("\$slettet = slet_bilag(\$bilag_id, \$filnavn, \$kilde_id, \$kilde, false);", $source);
 			$this->assertStringContainsString("'Bilagsmappen kunne ikke ændres, så bilaget er ikke slettet'", $source);
-			$this->assertMatchesRegularExpression('/if \(\$box6 && bilagPinStoredFiles\(.*\) === false\) \{\n.*\n.*Bilagsmappen kunne ikke ændres, så bilaget er ikke gemt/', $source);
+			$this->assertMatchesRegularExpression('/if \(\$box6 && \(!is_dir\(\$storedFolder\) \|\| !is_writable\(\$storedFolder\) \|\| bilagPinStoredFiles\(.*\) === false\)\) \{\n.*Bilagsmappen kunne ikke ændres, så bilaget er ikke gemt/', $source);
+			$this->assertStringContainsString("if (copy(\$fra, \$til) && bilagSupersedeStoredFiles(\$storedFolder, \$storedPrefix, \$bilag_id, \$filnavn, \$til)) {", $source, 'a replaced version is taken out of use');
+			$this->assertStringContainsString("alert('Bilaget kunne ikke gemmes')", $source, 'the page says so when no file could be stored');
 		}
 
 		/** SST-1130: the frame's own upload stores the file under the tagged name too. */
 		public function testTheFrameUploadStoresATaggedName(): void
 		{
 			$source = (string) file_get_contents(__DIR__ . '/../../includes/vis_bilag.php');
-			$this->assertStringContainsString("bilagStoredName((\$kilde == \"kassekladde\" || \$kilde == \"ordrer\") ? 'bilag_' : 'doc_', \$bilag_id, \$filnavn, ", $source);
+			$this->assertStringContainsString('$bilagfilnavn = bilagStoredName($storedPrefix, $bilag_id, $filnavn, $storedFolder);', $source);
+			$this->assertStringContainsString("\$storedPrefix = (\$kilde == \"kassekladde\" || \$kilde == \"ordrer\") ? 'bilag_' : 'doc_';", $source);
 			// SST-1130 (Codex round 1): in own storage the list opens each name through ?hent= for this entry, not a shared temp copy.
 			$this->assertStringContainsString('$openUrl = "vis_bilag.php?kilde=$kilde&kilde_id=$kilde_id&bilag_id=$bilag_id&hent=" . rawurlencode($filnavn);', $source);
 			$this->assertStringContainsString('(findes ikke i bilagsmappen)', $source);

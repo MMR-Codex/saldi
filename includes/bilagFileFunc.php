@@ -44,6 +44,7 @@
 //                 bilagPinStoredFiles() tags the files the entry's names certainly own before an upload or a Delete, so neither can move a file to another name.
 // 20261224 CL/MMR SST-1130 Before an upload or Delete, an old single or untagged file that no name certainly owns is set aside (.uafklaret-<time>, bytes kept), so a lost file's name never inherits another name's file.
 //                 The pins, the set-asides and the retirement of a deleted name's files are each done as one step (bilagRenameAll()): a rename that fails undoes the others and returns false.
+//                 A stored replacement takes the older files of its name out of use (bilagSupersedeStoredFiles(), .erstattet-<time>), and bilagPinStoredFiles() refuses a folder that cannot be written.
 
 /**
  * A voucher file name as a folder holds it: a bare name, never a path.
@@ -470,9 +471,10 @@ function bilagStoredName($prefix, $id, $originalName, $folder = '') {
  * change makes the count of untagged files and open names match again (a.pdf|b.pdf with b's file lost: deleting or
  * replacing a.pdf must not make b.pdf open A's file).
  *
- * Everything is worked out first, then renamed. When a rename fails (a folder that cannot be written, a target name
- * that is already there), the renames already made are undone and the result is false: the caller must then leave
- * the entry's names and files as they are, because the next change could otherwise hand a file to another name.
+ * Everything is worked out first, then renamed. When the folder is there but cannot be written, or a rename fails (a
+ * target name that is already there), the renames already made are undone and the result is false: the caller must
+ * then leave the entry's names and files as they are, because the next change could otherwise hand a file to another
+ * name. A folder that is not there yet has nothing to rename.
  *
  * @param string $folder The entry's voucher folder.
  * @param string $prefix "bilag_" or "doc_".
@@ -481,6 +483,7 @@ function bilagStoredName($prefix, $id, $originalName, $folder = '') {
  * @return int|false How many files got a tag, or false when the folder could not be changed (nothing is changed).
  */
 function bilagPinStoredFiles($folder, $prefix, $id, array $names) {
+	if (is_dir($folder) && !is_writable($folder)) return false;
 	$stem = $prefix . (int) $id;
 	$plan = array();
 	foreach ($names as $name) {
@@ -506,6 +509,30 @@ function bilagPinStoredFiles($folder, $prefix, $id, array $names) {
 		$plan[$file] = $file . '.uafklaret-' . date('YmdHis') . '-' . bin2hex(random_bytes(3));
 	}
 	return bilagRenameAll($plan) ? $pinned : false;
+}
+
+/**
+ * Takes the older files of a name out of use once a new file of that name is stored (SST-1130): every file tagged with
+ * the name, except the new one, gets «.erstattet-<time>» added (bytes kept). So a replaced version never opens again,
+ * also not when the new file is lost later: the name then says that its file is missing.
+ *
+ * @param string $folder The entry's voucher folder.
+ * @param string $prefix "bilag_" or "doc_".
+ * @param int $id The entry's id.
+ * @param string $name The name that got a new file.
+ * @param string $keep The new file's path.
+ * @return bool False when the older files could not be renamed (then none is, see bilagRenameAll()).
+ */
+function bilagSupersedeStoredFiles($folder, $prefix, $id, $name, $keep) {
+	$tag = substr(sha1((string) $name), 0, 16);
+	$plan = array();
+	foreach (is_dir($folder) ? (scandir($folder) ?: array()) : array() as $entry) {
+		if (!preg_match('/^' . preg_quote($prefix . (int) $id, '/') . '_\d+_\d+_' . $tag . '$/', $entry)) continue;
+		$path = bilagFileInFolder($folder, $entry);
+		if ($path === '' || $path === bilagFileInFolder($folder, basename($keep))) continue;
+		$plan[$path] = $path . '.erstattet-' . date('YmdHis') . '-' . bin2hex(random_bytes(3));
+	}
+	return bilagRenameAll($plan);
 }
 
 /**

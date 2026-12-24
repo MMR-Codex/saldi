@@ -58,6 +58,7 @@
 //                 The copy is never written through a link in temp (a link with its name is removed first, a linked temp/<db> gets no copy), and a removed temp/<db> is made again.
 //                 upload_bilag() tags the files the entry's names certainly own before it stores a new one (bilagPinStoredFiles()).
 // 20261224 CL/MMR SST-1130 upload_bilag() stores nothing and says so when the voucher folder cannot be changed (bilagPinStoredFiles() returns false).
+//                 A stored replacement takes the older files of its name out of use (bilagSupersedeStoredFiles()); a folder that cannot be written or a failed copy gives a readable message.
 @session_start();
 $s_id=session_id();
 $css="../css/standard.css";
@@ -314,24 +315,30 @@ function upload_bilag($kilde_id,$kilde,$bilag_id,$bilag,$fokus,$filnavn,$funktio
 			
 			// The files the entry's names certainly own get their name's tag first, so the new file moves none of them; then
 			// a unique name per file, tagged with the name the entry lists, so vis_bilag() finds exactly this file (SST-1130).
-			// When the voucher folder cannot be changed, nothing is stored and the page says so.
+			// When the voucher folder cannot be written, nothing is stored and the page says so.
+			$storedFolder = "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe;
+			$storedName = $puljefil ? $puljefil : $filnavn;
 			$r_pin = db_fetch_array(db_select("select dokument from $kilde where id='" . intval($bilag_id) . "'", __FILE__ . " linje " . __LINE__));
-			if (bilagPinStoredFiles("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe, $storedPrefix, $bilag_id, explode('|', (string) ifset($r_pin, 'dokument', ''))) === false) {
+			if (!is_dir($storedFolder) || !is_writable($storedFolder) || bilagPinStoredFiles($storedFolder, $storedPrefix, $bilag_id, explode('|', (string) ifset($r_pin, 'dokument', ''))) === false) {
 				print "<BODY onLoad=\"javascript:alert('Bilagsmappen kunne ikke ændres, så bilaget er ikke gemt')\">\n";
 				return;
 			}
-			$bilagfilnavn = bilagStoredName($storedPrefix, $bilag_id, $puljefil ? $puljefil : $filnavn, "../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe);
+			$bilagfilnavn = bilagStoredName($storedPrefix, $bilag_id, $storedName, $storedFolder);
 			if ($puljefil) $fra="../".$nfs_mappe."/".$db."/pulje/".$puljefil;
 			else $fra="../temp/".$db."/".$filnavn;
-			$til="../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe."/".$bilagfilnavn;
+			$til=$storedFolder."/".$bilagfilnavn;
 			
 			// copy instead of moving. This allows us to keep the original file in temp for reference.
-			if (is_file($fra)) copy($fra, $til);
-			
-			if (file_exists("../".$nfs_mappe."/".$db."/".$mappe."/".$undermappe."/".$bilagfilnavn)) $tjek='ok';
+			if (is_file($fra) && copy($fra, $til)) $tjek='ok';
 			else {
-				$alerttxt = __line__." indlæsning af $filnavn fejlet";
-				print "<BODY onLoad=\"javascript:alert($alerttxt)\">\n";
+				print "<BODY onLoad=\"javascript:alert(" . htmlspecialchars(json_encode("Bilaget $filnavn kunne ikke gemmes"), ENT_QUOTES) . ")\">\n";
+				return;
+			}
+			// The older files of the name are taken out of use, so a replaced version never opens again; if that cannot be
+			// done, the new file is removed again and nothing changes.
+			if (!bilagSupersedeStoredFiles($storedFolder, $storedPrefix, $bilag_id, $storedName, $til)) {
+				unlink($til);
+				print "<BODY onLoad=\"javascript:alert('Bilagsmappen kunne ikke ændres, så bilaget er ikke gemt')\">\n";
 				return;
 			}
 			
