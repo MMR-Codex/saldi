@@ -24,6 +24,7 @@
 // 20261224 CL/MMR SST-1176 Codex r8: a cost under 1 kr. on a VAT-liable item with a price is kept on Gem, and opret_ordrelinje() raises no warning.
 // 20261224 CL/MMR SST-1176 Review: two items with the same variant barcode, each with a note on the order line: the picked item gets its own note.
 // 20261224 CL/MMR SST-1176 CodeRabbit: a typed 0 stays 0 for a B2B customer with a tier price on an order incl. VAT.
+//                 Codex r12: a note without item number in a one-item catalog stays a text line with a typed 0 on an order incl. VAT.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -40,6 +41,8 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
     private array $groupBox7 = [];
     /** @var array<string, string> DG kodenr => its box8 (B2B) before a test changed it */
     private array $debtorGroupBox8 = [];
+    /** @var array<int, string> varer.id => varenr of the items a test hid from the one-item catalog check */
+    private array $hiddenNumbers = [];
     /** ordrer.id before the test: everything above it is the test's own */
     private int $lastOrderId = 0;
 
@@ -51,6 +54,10 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
 
     protected function tearDown(): void
     {
+        foreach ($this->hiddenNumbers as $itemId => $varenr) {
+            self::rows('UPDATE varer SET varenr = $2 WHERE id = $1', [$itemId, $varenr]);
+        }
+        $this->hiddenNumbers = [];
         self::rows('DELETE FROM ordrelinjer WHERE ordre_id > $1', [$this->lastOrderId]);
         self::rows('DELETE FROM ordrer WHERE id > $1', [$this->lastOrderId]);
         if ($this->items) {
@@ -584,6 +591,63 @@ final class VariantLookupPrefillTest extends CharacterizationTestCase
             $lines = self::lines($orderId);
             $this->assertCount(1, $lines, "$label: Gem adds the line");
             $this->assertEqualsWithDelta(0.0, (float)$lines[0]['pris'], 0.001, "$label: a typed 0 with tier price 40 on an order incl. VAT");
+        }
+    }
+
+    /** @return array<string, array{bool, bool, string, bool}> variant item, prices incl. VAT, the typed price, whether Gem uses the one item */
+    public static function oneItemNotes(): array
+    {
+        return [
+            'incl. VAT, blank'             => [false, true, '', false],
+            'incl. VAT, 0'                 => [false, true, '0', false],
+            'incl. VAT, 0,00'              => [false, true, '0,00', false],
+            'incl. VAT, 100'               => [false, true, '100', true],
+            'excl. VAT, blank'             => [false, false, '', false],
+            'excl. VAT, 100'               => [false, false, '100', true],
+            'variant item, incl. VAT, 0'   => [true, true, '0', false],
+            'variant item, incl. VAT, 0,00' => [true, true, '0,00', false],
+        ];
+    }
+
+    /**
+     * With one numbered item in the catalog, a note without item number is saved as a text line unless a nonzero price
+     * is typed (then the one item is used, as before). A typed 0 on an order incl. VAT stays a text line (Codex r12):
+     * the typed-0 fix for the tier price must not make the 0 count as a price here.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('oneItemNotes')]
+    public function test_a_note_in_a_one_item_catalog(bool $variant, bool $inclVat, string $typed, bool $usesItem): void
+    {
+        if ($inclVat) {
+            self::pricesInclVat();
+        }
+        if ($variant) {
+            $item = $this->itemWithVariant();
+        } else {
+            $item = self::$fx->item(['beskrivelse' => 'SST1176 eneste', 'salgspris' => 40.00]);
+            $this->items[] = (int)$item['id'];
+        }
+        foreach (self::rows("SELECT id, varenr FROM varer WHERE id <> $1 AND COALESCE(varenr, '') <> ''", [$item['id']]) as $other) {
+            $this->hiddenNumbers[(int)$other['id']] = (string)$other['varenr'];
+        }
+        self::rows("UPDATE varer SET varenr = '' WHERE id <> $1 AND COALESCE(varenr, '') <> ''", [$item['id']]);
+        $orderId = $this->emptyOrder();
+
+        $form = PageForm::fields($this->page("id=$orderId")['html'], 'ordre');
+        $form['beskrivelse0'] = 'SST1176 pakkenote';
+        $form['pris0'] = $typed;
+        $form['save'] = 'Gem';
+        $saved = $this->page("id=$orderId", $form);
+
+        $this->assertStringNotContainsString('Brug stregkode', $saved['html'], 'no variant barcode alert');
+        $lines = self::rows('SELECT vare_id, antal::float8 AS antal, pris::float8 AS pris, beskrivelse FROM ordrelinjer WHERE ordre_id = $1 AND posnr > 0', [$orderId]);
+        $this->assertCount(1, $lines, 'Gem saves one line');
+        $this->assertSame('SST1176 pakkenote', $lines[0]['beskrivelse']);
+        if ($usesItem) {
+            $this->assertSame((string)$item['id'], (string)$lines[0]['vare_id'], 'a nonzero price uses the one item');
+        } else {
+            $this->assertNull($lines[0]['vare_id'], 'a text line without item');
+            $this->assertNull($lines[0]['antal'], 'a text line without quantity');
+            $this->assertNull($lines[0]['pris'], 'a text line without price');
         }
     }
 
