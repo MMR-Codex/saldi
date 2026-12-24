@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-21 ---
+// --- debitor/debitorkort.php --- ver 5.1.1 --- 2026-12-23 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -160,6 +160,14 @@
 //                 Only adding or renaming a status writes the statuses, on the stored ones (debitorkortStatusPairs/SaveStatusName()).
 //                 An ordinary Gem leaves them alone, and a new or renamed status is escaped once, where it is written.
 // 20261221 CL/MMR SST-1209 A new status that cannot be saved because one status has two names on the company's status rows gives a message (debtor.card.status_conflict).
+// 20261222 CL/SS SST-1225 The E-mail field is the main e-mail (type hoved or no type), not the first kontakt_emails row.
+//                An extra e-mail of another type stays under Ekstra e-mails, keeps its type and is never copied to adresser.email.
+//                Without a main row the field shows adresser.email (Morten 22/12).
+//                A form drawn before this fix, whose field carries a typed row, leaves that row as it is, and adresser.email when the field is unchanged.
+//                An extra e-mail's select shows a type stored in capitals, or one not in the list, so Gem keeps it instead of Tilbud (CodeRabbit).
+//                The customer e-mail is encoded in the E-mail field, as the kontakt_emails rows are.
+// 20261223 CL/SS SST-1225 «brug mail» stays ticked when the only e-mails are typed rows; the empty E-mail field unticked it, and Gem cleared mailfakt (review).
+//                An extra e-mail whose stored type has tabs around hoved keeps it on Gem, so it does not become the main e-mail (CodeRabbit).
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -205,6 +213,7 @@ include_once("../includes/emballage_schema.php");
 include_once(__DIR__ . '/debitorkortIncludes/einvoiceCvrBanner.php');
 include_once(__DIR__ . '/../includes/stdFunc/accountHasEntries.php');
 include_once(__DIR__ . '/debitorkortIncludes/staleSave.php');
+include_once(__DIR__ . '/../includes/stdFunc/getKontaktEmail.php'); # kontakt_email_is_primary(), kontakt_email_primary()
 include_once(__DIR__ . '/debitorkortIncludes/statusDefinitions.php');
 $packagingModuleEnabled = (get_settings_value("packagingModuleEnabled", "items", "off") === "on");
 if ($packagingModuleEnabled) ensure_emballage_schema();
@@ -681,6 +690,7 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 				$ke_id = isset($_POST['kontakt_email_id'][1]) ? intval($_POST['kontakt_email_id'][1]) : 0;
 				$ke_val = db_escape_string(trim($_POST['kontakt_email_val'][1]));
 				$ke_type = isset($_POST['kontakt_email_type'][1]) ? db_escape_string(trim($_POST['kontakt_email_type'][1])) : 'hoved';
+				if (!kontakt_email_is_primary($ke_type)) $ke_type = 'hoved';
 				if ($ke_id && $ke_val) {
 					db_modify("UPDATE kontakt_emails SET email = '$ke_val', email_type = '$ke_type' WHERE id = '$ke_id' AND konto_id = '$id'", __FILE__ . " linje " . __LINE__);
 					$primary_ke_id = $ke_id;
@@ -816,6 +826,22 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 					$ke_id = isset($_POST['kontakt_email_id'][1]) ? intval($_POST['kontakt_email_id'][1]) : 0;
 					$ke_val = db_escape_string(trim($_POST['kontakt_email_val'][1]));
 					$ke_type = isset($_POST['kontakt_email_type'][1]) ? db_escape_string(trim($_POST['kontakt_email_type'][1])) : 'hoved';
+					if (!kontakt_email_is_primary($ke_type)) $ke_type = 'hoved';
+					// A form drawn before SST-1225 carries the first row in the field, whatever its type. Such a row is left
+					// as it is, and kept from the extras' delete below; only an address typed over it becomes a new main row.
+					$kept_typed_ke_id = 0;
+					$kept_typed_untouched = false;
+					if ($ke_id) {
+						$r_ke = db_fetch_array(db_select("SELECT email, email_type FROM kontakt_emails WHERE id = '$ke_id' AND konto_id = '$id'", __FILE__ . " linje " . __LINE__));
+						if ($r_ke && !kontakt_email_is_primary($r_ke['email_type'])) {
+							$kept_typed_ke_id = $ke_id;
+							$ke_id = 0;
+							if (trim($r_ke['email']) === trim($_POST['kontakt_email_val'][1])) {
+								$ke_val = '';
+								$kept_typed_untouched = true;
+							}
+						}
+					}
 					if ($ke_id && $ke_val) {
 						db_modify("UPDATE kontakt_emails SET email = '$ke_val', email_type = '$ke_type' WHERE id = '$ke_id' AND konto_id = '$id'", __FILE__ . " linje " . __LINE__);
 					} elseif ($ke_id && !$ke_val) {
@@ -830,9 +856,11 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 					$primary_ke_id = isset($primary_ke_id) ? intval($primary_ke_id) : $ke_id;
 					if (isset($_POST['kontakt_emails_json'])) {
 						$existing_extra_ids = array();
-						$q_ex = db_select("SELECT id FROM kontakt_emails WHERE konto_id = '$id' AND id != '$primary_ke_id' ORDER BY id", __FILE__ . " linje " . __LINE__);
+						$existing_extra_types = array();
+						$q_ex = db_select("SELECT id, email_type FROM kontakt_emails WHERE konto_id = '$id' AND id != '$primary_ke_id' AND id != '$kept_typed_ke_id' ORDER BY id", __FILE__ . " linje " . __LINE__);
 						while ($r_ex = db_fetch_array($q_ex)) {
 							$existing_extra_ids[] = intval($r_ex['id']);
+							$existing_extra_types[intval($r_ex['id'])] = (string)$r_ex['email_type'];
 						}
 
 						$posted_ids = array();
@@ -842,6 +870,10 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 								$je_id = intval($je['id']);
 								$je_val = db_escape_string(trim($je['email']));
 								$je_type = db_escape_string(trim($je['type']));
+								// The select shows a stored type trimmed; left as it was, the row keeps its stored type, so a "\thoved\t" extra does not become a main e-mail.
+								if (isset($existing_extra_types[$je_id]) && trim($existing_extra_types[$je_id]) === trim($je['type'])) {
+									$je_type = db_escape_string($existing_extra_types[$je_id], false);
+								}
 								if ($je_id && $je_val) {
 									db_modify("UPDATE kontakt_emails SET email = '$je_val', email_type = '$je_type' WHERE id = '$je_id' AND konto_id = '$id'", __FILE__ . " linje " . __LINE__);
 									$posted_ids[] = $je_id;
@@ -859,10 +891,12 @@ if (!$is_grid_submission && (isset($_POST['id']) || isset($_POST['firmanavn'])))
 						}
 					}
 
-					// Sync primary email back to adresser.email for backward compatibility
-					$r_primary = db_fetch_array(db_select("SELECT email FROM kontakt_emails WHERE konto_id = '$id' ORDER BY id LIMIT 1", __FILE__ . " linje " . __LINE__));
-					$sync_email = $r_primary ? db_escape_string($r_primary['email']) : '';
-					db_modify("UPDATE adresser SET email = '$sync_email' WHERE id = '$id'", __FILE__ . " linje " . __LINE__);
+					// Sync the main email back to adresser.email for backward compatibility; a row of another type is never copied.
+					// Such an old form with the field left as drawn did not show adresser.email, so it keeps it.
+					if (!$kept_typed_untouched) {
+						$sync_email = db_escape_string(kontakt_email_primary($id));
+						db_modify("UPDATE adresser SET email = '$sync_email' WHERE id = '$id'", __FILE__ . " linje " . __LINE__);
+					}
 				}
 
 				
@@ -1254,9 +1288,21 @@ if ($id > 0) {
 	$kontakt_email_ids = array();
 	$kontakt_email_vals = array();
 	$kontakt_email_types = array();
-	$kontakt_email_count = 0;
+	// Index 1 is the main e-mail (type hoved or no type), wherever it is in the table; without one it stays empty.
+	// The other rows follow from index 2, the extra e-mails.
+	$kontakt_email_has_primary = false;
+	$kontakt_email_rows = array();
 	$q_emails = db_select("SELECT * FROM kontakt_emails WHERE konto_id = '$id' ORDER BY id", __FILE__ . " linje " . __LINE__);
 	while ($r_email = db_fetch_array($q_emails)) {
+		if (!$kontakt_email_has_primary && kontakt_email_is_primary($r_email['email_type'])) {
+			$kontakt_email_has_primary = true;
+			array_unshift($kontakt_email_rows, $r_email);
+		} else {
+			$kontakt_email_rows[] = $r_email;
+		}
+	}
+	$kontakt_email_count = $kontakt_email_has_primary ? 0 : 1;
+	foreach ($kontakt_email_rows as $r_email) {
 		$kontakt_email_count++;
 		$kontakt_email_ids[$kontakt_email_count] = $r_email['id'];
 		$kontakt_email_vals[$kontakt_email_count] = htmlentities(trim($r_email['email']), ENT_COMPAT, $charset);
@@ -1355,6 +1401,7 @@ if ($id > 0) {
 	$kontakt_email_vals = array();
 	$kontakt_email_types = array();
 	$kontakt_email_count = 0;
+	$kontakt_email_has_primary = false;
 	$delivery_addresses = [];
 	if (isset($_GET['kontonr'])) $kontonr = $_GET['kontonr'];
 	if (isset($_GET['firmanavn'])) $firmanavn = $_GET['firmanavn'];
@@ -1650,15 +1697,15 @@ print "name='land' value=\"$land\" onchange=\"javascript:docChange = true;\"></t
 // Primary email row
 ($bg == $bgcolor) ? $bg = $bgcolor5 : $bg = $bgcolor;
 $primary_email = '';
-if ($kontakt_email_count > 0) $primary_email = $kontakt_email_vals[1];
-if (!$primary_email && isset($email)) $primary_email = $email;
+if ($kontakt_email_has_primary) $primary_email = $kontakt_email_vals[1];
+if (!$primary_email && isset($email)) $primary_email = htmlentities((string)$email, ENT_COMPAT, $charset);
 if (!isset($mailfakt)) $mailfakt = '';
-if ($primary_email && $mailfakt) $mailfakt = "checked";
+if ($mailfakt && ($primary_email || $kontakt_email_count > 1)) $mailfakt = "checked"; # a typed row under Ekstra e-mails counts too
 
 print "<tr bgcolor=$bg><td>" . findtekst('365|E-mail', $sprog_id) . "<!--tekst 365--></td><td>";
 print "<input class='inputbox' type='text' size='22' name='kontakt_email_val[1]' value=\"$primary_email\" onchange=\"javascript:docChange = true;\">";
-$primary_id = ($kontakt_email_count > 0) ? $kontakt_email_ids[1] : '0';
-$primary_type = ($kontakt_email_count > 0) ? $kontakt_email_types[1] : 'hoved';
+$primary_id = $kontakt_email_has_primary ? $kontakt_email_ids[1] : '0';
+$primary_type = $kontakt_email_has_primary ? $kontakt_email_types[1] : 'hoved';
 print "<input type='hidden' name='kontakt_email_id[1]' value='$primary_id'>";
 print "<input type='hidden' name='kontakt_email_type[1]' value='$primary_type'>";
 print " <span title=\"" . findtekst('366|Afmærk her hvis modtageren skal modtage tilbud', $sprog_id) . "\"><!--tekst 366--><input class='inputbox' type=checkbox name='mailfakt' $mailfakt> brug mail</span>";
@@ -1718,9 +1765,14 @@ for ($em_i = 2; $em_i <= $kontakt_email_count; $em_i++) {
 	print "<div class='ekstra-email-row' style='margin-bottom:3px;' data-db-id='" . $kontakt_email_ids[$em_i] . "'>";
 	print "<select class='inputbox ke-type' onchange=\"docChange = true; updateEmailCount();\">";
 	$email_types = array('tilbud' => 'Tilbud', 'ordre' => 'Ordre', 'faktura' => 'Faktura/Kreditnota', 'kontoudtog' => 'Kontoudtog', 'rykker' => 'Rykker', 'andet' => 'Andet');
+	$et_own = ($kontakt_email_types[$em_i] !== '') ? $kontakt_email_types[$em_i] : 'hoved'; # a second row without a type is a main e-mail too
+	$et_stored = strtolower($et_own);
+	if (!isset($email_types[$et_stored])) {
+		$email_types = array($et_own => $et_own) + $email_types;
+	}
 	foreach ($email_types as $et_val => $et_label) {
-		$et_sel = ($kontakt_email_types[$em_i] == $et_val) ? ' selected' : '';
-		print "<option value='$et_val'$et_sel>$et_label</option>";
+		$et_sel = (strtolower($et_val) === $et_stored) ? ' selected' : '';
+		print "<option value=\"$et_val\"$et_sel>$et_label</option>";
 	}
 	print "</select> ";
 	print "<input class='inputbox ke-email' type='text' size='18' value=\"" . $kontakt_email_vals[$em_i] . "\" onchange=\"javascript:docChange = true;\">";
