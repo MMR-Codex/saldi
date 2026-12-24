@@ -1,5 +1,5 @@
 <?php
-// ---- index/dashboardIncludes/unpaidInvoices.php --- ver 5.1.1 --- 2026.12.18 ---
+// ---- index/dashboardIncludes/unpaidInvoices.php --- ver 5.1.1 --- 2026.12.24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -28,6 +28,7 @@
 //                 The item query returns the invoice field (faktnr), so a real invoice number starting with r is shown as itself, not taken for an item without one.
 // 20261218 CL/MMR SST-1157 Items are grouped on the invoice field and, for an item without an invoice number, its own id (item_faktnr, item_id), so an invoice numbered r<n> is no longer merged with the item without an invoice number that has id <n>.
 //                 dash_unpaid_convert() finds the postings by those two columns instead of reading an r<n> key as an id.
+// 20261224 CL/MMR SST-1157 dash_unpaid_convert() picks the id lookup when item_id is set, not when the invoice field is '' in PHP, so an invoice field of only spaces (blank to MySQL with a trailing-space-ignoring collation) no longer pulls in every blank item of the customer.
 include_once(__DIR__ . "/../../includes/forfaldsdag.php");
 
 /**
@@ -99,10 +100,12 @@ function dash_unpaid_link(array $it): string
  */
 function dash_unpaid_convert(array $r, string $baseCurrency): float
 {
-	$faktnr = (string) $r['item_faktnr'];   // the invoice number; '' for an item without one, which is then its own openpost id (item_id)
-	$where = $faktnr === ''
-		? "id = " . (int) $r['item_id'] . " and coalesce(faktnr, '') = ''"
-		: "faktnr = '" . db_escape_string($faktnr) . "'";
+	// item_id is set only for an item the database itself counts as having no invoice number. On MySQL with a collation
+	// that ignores trailing spaces that includes an invoice field of only spaces, which PHP's '' test would miss.
+	$itemId = (int) $r['item_id'];
+	$where = $itemId > 0
+		? "id = $itemId and coalesce(faktnr, '') = ''"
+		: "faktnr = '" . db_escape_string((string) $r['item_faktnr']) . "'";
 	$q = db_select("select amount, transdate, valuta, valutakurs from openpost where konto_id = " . (int) $r['konto_id'] . " and (udlignet is null or udlignet != '1') and $where", __FILE__ . " linje " . __LINE__);
 	$net = 0.0;
 	$found = false;

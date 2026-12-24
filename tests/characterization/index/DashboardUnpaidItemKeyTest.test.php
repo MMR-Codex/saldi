@@ -11,6 +11,8 @@ use PHPUnit\Framework\TestCase;
  *
  * History:
  * 20261218 CL/MMR SST-1157 Created.
+ * 20261224 CL/MMR SST-1157 Review (CodeRabbit, PR #1510): dash_unpaid_convert() takes the id lookup by item_id, so an invoice
+ *                 field of only spaces that MySQL counts as blank no longer pulls in the customer's other blank items.
  */
 #[RunTestsInSeparateProcesses]
 final class DashboardUnpaidItemKeyTest extends TestCase
@@ -23,13 +25,26 @@ final class DashboardUnpaidItemKeyTest extends TestCase
      */
     private static function unpaid(array $items): array
     {
+        self::load($items);
+        return dash_unpaid('DKK');
+    }
+
+    /**
+     * Builds the database and loads the dashboard code.
+     *
+     * @param list<array{0: int, 1: int, 2: ?string, 3: float, 4: string, 5: float, 6: string}> $items id, konto_id, faktnr, amount, valuta, valutakurs, date
+     * @param string $faktnrCollation 'RTRIM' compares the invoice field like a MySQL collation that ignores trailing spaces
+     */
+    private static function load(array $items, string $faktnrCollation = ''): void
+    {
         if (!in_array('sqlite', PDO::getAvailableDrivers(), true)) {
             self::markTestSkipped('pdo_sqlite is required for the isolated dashboard database.');
         }
         $db = new PDO('sqlite::memory:');
         $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
         $db->setAttribute(PDO::ATTR_STRINGIFY_FETCHES, true);
-        $db->exec("CREATE TABLE openpost (id INTEGER PRIMARY KEY, konto_id INTEGER, faktnr TEXT, amount NUMERIC, valuta TEXT, valutakurs NUMERIC,
+        $collate = $faktnrCollation === 'RTRIM' ? ' COLLATE RTRIM' : '';
+        $db->exec("CREATE TABLE openpost (id INTEGER PRIMARY KEY, konto_id INTEGER, faktnr TEXT$collate, amount NUMERIC, valuta TEXT, valutakurs NUMERIC,
             transdate TEXT, forfaldsdate TEXT, refnr INTEGER, kladde_id INTEGER, beskrivelse TEXT, udlignet TEXT)");
         $db->exec("CREATE TABLE adresser (id INTEGER PRIMARY KEY, art TEXT, kontonr TEXT, firmanavn TEXT, betalingsbet TEXT, betalingsdage INTEGER)");
         $db->exec("CREATE TABLE ordrer (id INTEGER PRIMARY KEY, art TEXT)");
@@ -53,7 +68,6 @@ final class DashboardUnpaidItemKeyTest extends TestCase
         ');
         require_once self::ROOT . '/includes/std_func.php'; // before forfaldsdag.php, whose live copy includes it by a relative path
         require_once self::ROOT . '/index/dashboardIncludes/unpaidInvoices.php';
-        return dash_unpaid('DKK');
     }
 
     /** @return list<float> the list's amounts, sorted */
@@ -110,5 +124,32 @@ final class DashboardUnpaidItemKeyTest extends TestCase
         $this->assertSame([41.0, 59.0, 300.0, 600.0], self::amounts($u));
         $this->assertSame(4, $u['count']);
         $this->assertEqualsWithDelta(1000.00, $u['total'], 0.001);
+    }
+
+    /**
+     * On MySQL with a collation that ignores trailing spaces, an invoice field of one space is blank to the database, so
+     * the item query gives it item_id = its own id and item_faktnr = ' '. Converting it must read only its own posting
+     * (41 EUR at 750 = 307.50), not every blank item of the customer (41 + 59 EUR = 750.00).
+     */
+    public function testAnInvoiceFieldOfSpacesThatTheDatabaseCountsAsBlankIsConvertedAlone(): void
+    {
+        self::load([
+            [41, 1, ' ', 41.00, 'EUR', 100, '2026-01-10'],
+            [59, 1, '', 59.00, 'EUR', 100, '2026-01-10'],
+        ], 'RTRIM');
+        $row = array('konto_id' => 1, 'item_faktnr' => ' ', 'item_id' => 41, 'valuta' => 'EUR', 'transdate' => '2026-01-10', 'net_cur' => 41.00);
+        $this->assertEqualsWithDelta(307.50, dash_unpaid_convert($row, 'DKK'), 0.001);
+    }
+
+    /** An item with an invoice number (item_id 0) is still found by the number, and all its postings are netted. */
+    public function testAnItemWithAnInvoiceNumberIsConvertedByTheNumber(): void
+    {
+        self::load([
+            [1, 1, 'r2', 100.00, 'EUR', 100, '2026-01-10'],
+            [2, 1, 'r2', -20.00, 'EUR', 100, '2026-01-12'],
+            [3, 1, '', 41.00, 'EUR', 100, '2026-01-10'],
+        ], 'RTRIM');
+        $row = array('konto_id' => 1, 'item_faktnr' => 'r2', 'item_id' => 0, 'valuta' => 'EUR', 'transdate' => '2026-01-10', 'net_cur' => 999.00);
+        $this->assertEqualsWithDelta(600.00, dash_unpaid_convert($row, 'DKK'), 0.001);
     }
 }
