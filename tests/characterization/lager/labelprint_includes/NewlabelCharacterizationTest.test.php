@@ -6,6 +6,7 @@ use PHPUnit\Framework\TestCase;
 
 // 20261111 CDX/NTR Own a fresh UUID tenant instead of relying on a pre-existing saldi_chartest.
 // 20261218 CL/MMR SST-1165 A kn item number or barcode without id/account/condition prints the kn item, not the kb item; no item stops the label with a message; URL values are cast or escaped.
+// 20261224 CL/MMR SST-1165 tearDownAfterClass removes the barcode images of the SST-1165 cases (Codex r5).
 
 require_once __DIR__ . '/../../support/database/TestDatabase.php';
 
@@ -106,6 +107,13 @@ final class NewlabelCharacterizationTest extends TestCase
     {
         if (!self::$connected) {
             return;
+        }
+        // SST-1165: the barcode images this ticket's cases render, in the disposable tenant's temp folder.
+        foreach (['BC2468', 'knsil' . self::KN_ACCOUNT, 'kbsil' . self::KN_ACCOUNT] as $code) {
+            $svg = self::$repoRoot . '/temp/' . self::$database->name() . "/$code.svg";
+            if (is_file($svg)) {
+                unlink($svg);
+            }
         }
         global $connection;
         pg_close($connection);
