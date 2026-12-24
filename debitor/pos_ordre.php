@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.09 ---
+// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -159,6 +159,8 @@
 // 20261209 CL/MMR SST-1116: function posbogfor: only sales from the active fiscal year are posted again (fakturadate >= regnstart), as before 20261117.
 //                 Unposted sales from earlier years were posted into those years without a warning, and the opening-balance carry then rewrote the primo of every following year up to the active one.
 //                 posCloseCarries() gets the same lower bound, so an old unposted sale no longer makes the close wait for the carry's lock.
+// 20261224 CL/MMR SST-1195: The user-switch dialog leaves out closed users (Brugere & roller), and a switch to a closed user is refused, as at login (posUserClosed()).
+//                 The dialog refuses it after the user's password, the Ekspedient button (skift_bruger=2) at once; the active user is unchanged.
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -2103,8 +2105,17 @@ function skift_bruger($ny_bruger, $kode, $pwtjek) {
 
 	if (!$ny_bruger && !$kode) {
 		$x = 0;
-		$q = db_select("select brugernavn from brugere order by brugernavn", __FILE__ . " linje " . __LINE__);
+		$loginnavn = array();
+		$aktivLukket = false;
+		// SST-1195: closed users are not offered (select *: older ledgers may lack the status column)
+		$q = db_select("select * from brugere order by brugernavn", __FILE__ . " linje " . __LINE__);
 		while ($r = db_fetch_array($q)) {
+			if (posUserClosed($r)) {
+				if ((string) $r['brugernavn'] === (string) $brugernavn) {
+					$aktivLukket = true;
+				}
+				continue;
+			}
 			$loginnavn[$x] = $r['brugernavn'];
 			$x++;
 		}
@@ -2115,7 +2126,9 @@ function skift_bruger($ny_bruger, $kode, $pwtjek) {
 		print "</td></tr>\n";
 		$stil = find_stil('select', 2, 0);
 		print "<tr><td><big>" . findtekst('2252|Ekspedient', $sprog_id) . ": </big><select class=\"inputbox\" style=\"width:100px;font-size:$ifs;\" NAME=\"ny_bruger\">\n";
-		print "<option>$brugernavn</option>\n";
+		if (!$aktivLukket) {
+			print "<option>$brugernavn</option>\n";
+		}
 		for ($x = 0; $x < count($loginnavn); $x++) {
 			if ($loginnavn[$x] != $brugernavn)
 				print "<option>$loginnavn[$x]</option>\n";
@@ -2131,9 +2144,13 @@ function skift_bruger($ny_bruger, $kode, $pwtjek) {
 	} elseif ($pwtjek == 2) {
 		$id = if_isset($_GET['id']);
 		$menu_id = if_isset($_GET['menu_id']);
-		$qtxt = "select brugernavn from brugere where brugernavn = '$ny_bruger' or lower(brugernavn) = '" . strtolower($ny_bruger) . "' or upper(brugernavn) = '" . strtoupper($ny_bruger) . "'";
+		$qtxt = "select * from brugere where brugernavn = '" . db_escape_string($ny_bruger) . "' or lower(brugernavn) = '" . db_escape_string(strtolower($ny_bruger)) . "' or upper(brugernavn) = '" . db_escape_string(strtoupper($ny_bruger)) . "'";
 		$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-		if ($brugernavn = $r['brugernavn']) {
+		if (posUserClosed($r)) {
+			// SST-1195: a closed user cannot log in, so the Ekspedient button does not switch to it either; the message is the login's
+			print "<BODY onLoad=\"javascript:alert(" . posUserClosedAlert() . ")\">\n";
+			print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}id=$id&menu_id=$menu_id\">\n";
+		} elseif ($brugernavn = $r['brugernavn']) {
 			if ($id) { #20170417
 				$qtxt = "select status from ordrer where id = '$id'";
 				$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
@@ -2150,10 +2167,17 @@ function skift_bruger($ny_bruger, $kode, $pwtjek) {
 			print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}id=$id&menu_id=$menu_id\">\n";
 		}
 	} else {
-		$r = db_fetch_array(db_select("select id from brugere where brugernavn ='$ny_bruger'", __FILE__ . " linje " . __LINE__));
+		$r = db_fetch_array(db_select("select * from brugere where brugernavn ='" . db_escape_string($ny_bruger) . "'", __FILE__ . " linje " . __LINE__));
 		$pw1 = md5($kode);
 		$pw2 = saldikrypt($r['id'], $kode);
-		if (db_fetch_array(db_select("select id from brugere where brugernavn ='$ny_bruger' and (kode = '$pw1' or kode ='$pw2')", __FILE__ . " linje " . __LINE__))) {
+		$kodeOk = (bool) db_fetch_array(db_select("select id from brugere where brugernavn ='$ny_bruger' and (kode = '$pw1' or kode ='$pw2')", __FILE__ . " linje " . __LINE__));
+		if ($kodeOk && posUserClosed($r)) {
+			// SST-1195: a closed user cannot log in, so the till does not switch to it either; the message is the login's
+			print "<BODY onLoad=\"javascript:alert(" . posUserClosedAlert() . ")\">\n";
+			print "<meta http-equiv=\"refresh\" content=\"0;URL=pos_ordre.php?{$posNavigationQuery}skift_bruger=1\">\n";
+			exit;
+		}
+		if ($kodeOk) {
 			include("../includes/connect.php");
 			db_modify("update online set brugernavn='$ny_bruger' where session_id='$s_id' and db = '$db'", __FILE__ . " linje " . __LINE__);
 			$brugernavn = $ny_bruger;
@@ -2166,6 +2190,33 @@ function skift_bruger($ny_bruger, $kode, $pwtjek) {
 			exit;
 		}
 	}
+}
+
+/**
+ * SST-1195: whether a row from brugere is a closed user (Brugere & roller), by the rule the login uses (index/login.php):
+ * user_status_closed() from includes/userStatus.php when it is loaded, otherwise false, 'f', 0 and '0' are closed.
+ * NULL, '' and a ledger without the status column are open.
+ *
+ * @param array<string, mixed>|false|null $row The user's row from brugere
+ * @return bool
+ */
+function posUserClosed($row): bool {
+	if (!is_array($row) || !array_key_exists('status', $row)) {
+		return false;
+	}
+	if (function_exists('user_status_closed')) {
+		return user_status_closed($row['status']);
+	}
+	return in_array($row['status'], array('f', false, '0', 0), true);
+}
+
+/**
+ * SST-1195: the login's message for a closed user, as a JavaScript string quoted for an HTML attribute (onLoad).
+ *
+ * @return string
+ */
+function posUserClosedAlert(): string {
+	return htmlspecialchars(json_encode("Din bruger er lukket. Kontakt din administrator. / Your user is closed. Contact your administrator."), ENT_QUOTES);
 }
 
 function find_bon($bon) {
