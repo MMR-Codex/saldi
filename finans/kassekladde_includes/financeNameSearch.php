@@ -135,18 +135,45 @@ function kkOpenNextFinanceLookup($kladde_id) {
 	$kladde_id = (int)$kladde_id;
 	while (!empty($_SESSION['kk_lookup_queue'][$kladde_id])) {
 		$entry = array_shift($_SESSION['kk_lookup_queue'][$kladde_id]);
-		$row = (int)$entry['row'];
-		$r = db_fetch_array(db_select("select * from tmpkassekl where kladde_id = $kladde_id and lobenr = $row", __FILE__ . " linje " . __LINE__));
-		if (!$r) {
-			continue;
+		$row = (int)ifset($entry, 'row', 0);
+		if (kkFinanceLookupHasStagedRow($kladde_id, $row)) {
+			$_SESSION['kk_lookup_staged'][$kladde_id] = true;
+			kkFinanceLookupForStagedRow($kladde_id, $row, ifset($entry, 'find', array()), 'firmanavn', ifset($entry, 'field', '') . $row);
 		}
-		$_SESSION['kk_lookup_staged'][$kladde_id] = true;
-		include_once(__DIR__ . '/financeLookup.php');
-		financeLookup(
-			$entry['find'], 'firmanavn', $entry['field'] . $row, $row, $r['id'] ? (int)$r['id'] : '', $kladde_id, $r['bilag'],
-			$r['transdate'], $r['beskrivelse'], $r['d_type'], $r['debet'], $r['k_type'], $r['kredit'], $r['faktura'], $r['amount'],
-			$r['momsfri'], $r['afd'], $r['projekt'], $r['ansat'], $r['valuta'], $r['forfaldsdate'], $r['betal_id'], $row
-		);
 	}
 	unset($_SESSION['kk_lookup_queue'][$kladde_id]);
+}
+
+/** Whether the journal has a staged line (tmpkassekl) for the form row. */
+function kkFinanceLookupHasStagedRow($kladde_id, $row) {
+	$qtxt = "select lobenr from tmpkassekl where kladde_id = " . (int)$kladde_id . " and lobenr = " . (int)$row;
+	return (bool)db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+}
+
+/**
+ * Show Finansopslag for a form row with the line's values as staged (tmpkassekl holds them as typed, not SQL-escaped),
+ * so the links back carry each value once; financeLookup() URL-encodes them. Ends the request; returns false only when
+ * the row is not staged.
+ *
+ * @param int    $kladde_id Journal (kladdeliste.id).
+ * @param int    $row       Form row (tmpkassekl.lobenr).
+ * @param mixed  $find      The accounts to list (array of account numbers), or empty for all.
+ * @param string $sort      Passed on to financeLookup().
+ * @param string $fokus     The field the chosen account goes into (debe<row> or kred<row>).
+ * @return bool
+ */
+function kkFinanceLookupForStagedRow($kladde_id, $row, $find, $sort, $fokus) {
+	$kladde_id = (int)$kladde_id;
+	$row = (int)$row;
+	$r = db_fetch_array(db_select("select * from tmpkassekl where kladde_id = $kladde_id and lobenr = $row", __FILE__ . " linje " . __LINE__));
+	if (!$r) {
+		return false;
+	}
+	include_once(__DIR__ . '/financeLookup.php');
+	financeLookup(
+		$find, $sort, $fokus, $row, $r['id'] ? (int)$r['id'] : '', $kladde_id, $r['bilag'],
+		$r['transdate'], $r['beskrivelse'], $r['d_type'], $r['debet'], $r['k_type'], $r['kredit'], $r['faktura'], $r['amount'],
+		$r['momsfri'], $r['afd'], $r['projekt'], $r['ansat'], $r['valuta'], $r['forfaldsdate'], $r['betal_id'], $row
+	);
+	return true;
 }
