@@ -190,12 +190,17 @@ class VareGruppeModel
                         return false;
                     }
                 }
+                // Read the row back while it is still locked, so the response is the version this save wrote
+                if (!$this->reloadAfterSave()) {
+                    transaktion('rollback');
+                    return false;
+                }
                 transaktion('commit');
             } catch (Throwable $e) {
                 transaktion('rollback');
                 throw $e;
             }
-            return $this->reloadAfterSave();
+            return true;
         } else {
             // Insert new item
             $accounts = $this->accountColumnsForSave((int)$regnaar);
@@ -251,33 +256,48 @@ class VareGruppeModel
                 '$buy_outside_eu_account_val', 
                 '$sell_outside_eu_account_val'
             )";
-            $q = db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-            // SELECT the id from grupper i just inserted row
-            /* this dosent exists $this->id = db_insert_id(); the function db_insert_id() dose not exists */
-            
-            $idQuery = db_select("SELECT currval('grupper_id_seq') as id", __FILE__ . " linje " . __LINE__);
-            if ($r = db_fetch_array($idQuery)) {
-                $this->id = (int)$r['id'];
+            // In one transaction, so the row read back for the response is the one this insert wrote
+            transaktion('begin');
+            try {
+                $q = db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+                if (explode("\t", $q)[0] != "0") {
+                    transaktion('rollback');
+                    return false;
+                }
+                // SELECT the id from grupper i just inserted row
+                /* this dosent exists $this->id = db_insert_id(); the function db_insert_id() dose not exists */
+                $idQuery = db_select("SELECT currval('grupper_id_seq') as id", __FILE__ . " linje " . __LINE__);
+                if ($r = db_fetch_array($idQuery)) {
+                    $this->id = (int)$r['id'];
+                }
+                if (!$this->id || !$this->reloadAfterSave()) {
+                    transaktion('rollback');
+                    $this->id = NULL;
+                    return false;
+                }
+                transaktion('commit');
+            } catch (Throwable $e) {
+                transaktion('rollback');
+                $this->id = NULL;
+                throw $e;
             }
-            // If insert is successful, set the new ID
-            if (explode("\t", $q)[0] != "0") {
-                return false;
-            }
-            return $this->reloadAfterSave();
+            return true;
         }
     }
 
     /**
-     * After a successful write: load the row as stored, so the response shows what was saved (its fiscal year and all
-     * six accounts, also a column another connection changed), and forget what the setters were given
+     * After a write, inside its transaction: load the row as stored, so the response shows what was saved (its fiscal
+     * year and all six accounts, also a column another connection changed), and forget what the setters were given
      *
-     * @return bool true
+     * @return bool false when the row is not there (the caller rolls back)
      */
     private function reloadAfterSave()
     {
+        if (!$this->loadFromId($this->id)) {
+            return false;
+        }
         $this->sentFields = array();
         $this->sentAccounts = array();
-        $this->loadFromId($this->id);
         return true;
     }
 

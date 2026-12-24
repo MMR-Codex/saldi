@@ -17,6 +17,7 @@
 // History:
 // 20261224 CL/MMR SST-1229 Created for ReferenceDataEndpointsTest.
 // 20261224 CL/MMR SST-1229 Columns and setter values as JSON, and the model's toArray() after the save is printed.
+// 20261224 CL/MMR SST-1229 The usage and error messages describe the two JSON objects with an example.
 
 /**
  * Injected by ../../../includes/connect.php, included below:
@@ -26,7 +27,8 @@
  */
 
 if ($argc < 5) {
-    fwrite(STDERR, "usage: php run_product_group_save.php <tenant_db> <group id> <box14> <description>\n");
+    fwrite(STDERR, "usage: php run_product_group_save.php <tenant_db> <group id> <columns JSON> <setters JSON>\n"
+        . "  e.g. php run_product_group_save.php <tenant_db> <id> '{\"box14\":\"11006\"}' '{\"description\":\"Edited\"}'\n");
     exit(2);
 }
 $tenantDb = $argv[1];
@@ -34,7 +36,7 @@ $groupId = (int)$argv[2];
 $columns = json_decode($argv[3], true);
 $setters = json_decode($argv[4], true);
 if (!is_array($columns) || !is_array($setters)) {
-    fwrite(STDERR, "argv 3 and 4 must be JSON objects\n");
+    fwrite(STDERR, "argv 3 (columns) and 4 (setters) must be JSON objects, e.g. '{\"box14\":\"11006\"}' '{\"description\":\"Edited\"}'\n");
     exit(2);
 }
 

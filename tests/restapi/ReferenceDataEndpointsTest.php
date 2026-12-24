@@ -24,7 +24,7 @@
 //                 A fiscalYear that is not a whole number within the integer column is refused with 400.
 // 20261224 CL/MMR SST-1229 products/groups: GET shows the accounts of the group's own fiscal year, and a stored number that year lacks.
 //                 A save checks sent accounts in the fiscal year of the row as it is when locked, also while another transaction holds it.
-//                 POST and PUT answer with the stored row, as a fresh GET does.
+//                 POST and PUT answer with the stored row, as a fresh GET does, also when a delete is queued behind the PUT.
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
@@ -558,13 +558,56 @@ final class ReferenceDataEndpointsTest extends TestCase
         }
     }
 
+    public function test_product_group_put_answers_with_the_version_it_saved_when_a_delete_follows(): void
+    {
+        $tenant = RestApiEnv::connect(RestApiEnv::testDb());
+        $year = $this->currentFiscalYear($tenant);
+        $known = array_map('intval', array_column(RestApiEnv::rows($tenant, "SELECT DISTINCT kontonr FROM kontoplan WHERE regnskabsaar = $1 AND kontotype IN ('D', 'S') ORDER BY kontonr LIMIT 2", [$year]), 'kontonr'));
+        $this->assertCount(2, $known, 'template tenant has two accounts in the current fiscal year');
+        $id = (int)RestApiEnv::rows($tenant, "INSERT INTO grupper (art, kodenr, beskrivelse, fiscal_year, box14) VALUES ('VG', '9710', 'Queued delete', $1, $2) RETURNING id", [$year, (string)$known[0]])[0]['id'];
+        $deleter = RestApiEnv::connect(RestApiEnv::testDb());
+        // The delete is visible as soon as it commits (no wait for the WAL flush), so it lands right after the PUT's commit.
+        pg_query($deleter, 'SET synchronous_commit TO off');
+        try {
+            // A third connection queues a delete behind the held row while the PUT waits; what it deletes is the version
+            // that was committed last. When the PUT got the row first, its response must be that version.
+            $put = $this->putWhileAnotherTransactionHoldsTheGroup($tenant, $id, ['description' => 'Changed'], 'UPDATE grupper SET box14 = $1 WHERE id = $2', [(string)$known[1], $id],
+                function (int $blockerPid) use ($tenant, $deleter, $id) {
+                    $this->assertTrue(pg_send_query_params($deleter, 'DELETE FROM grupper WHERE id = $1 RETURNING beskrivelse, box14', [$id]));
+                    $deadline = microtime(true) + 10;
+                    do {
+                        usleep(20000);
+                        $queued = (int)RestApiEnv::rows($tenant, "SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'DELETE FROM grupper%'")[0]['n'];
+                    } while ($queued === 0 && microtime(true) < $deadline);
+                    $this->assertSame(1, $queued, 'the delete is queued behind the held row');
+                });
+            $deleted = pg_fetch_all(pg_get_result($deleter)) ?: [];
+            $this->assertCount(1, $deleted, 'the queued delete removed the group');
+            if ($put['status'] === 200) {
+                $this->assertSame('Changed', $deleted[0]['beskrivelse'], 'the PUT saved before the delete');
+                $this->assertSame('Changed', $put['json']['data']['description']);
+                $this->assertSame((int)$deleted[0]['box14'], $put['json']['data']['accounts']['sellOutsideEuAccount']['kontonr'], 'the PUT response is the version it saved');
+                $this->assertSame($known[1], $put['json']['data']['accounts']['sellOutsideEuAccount']['kontonr']);
+            } else {
+                $this->assertSame(400, $put['status'], $put['body']);
+                $this->assertSame('Queued delete', $deleted[0]['beskrivelse'], 'a PUT that found the row gone wrote nothing');
+            }
+            $this->assertSame(404, $this->get("products/groups/?id=$id")['status']);
+        } finally {
+            pg_close($deleter);
+            RestApiEnv::rows($tenant, 'DELETE FROM grupper WHERE id = $1', [$id]);
+            pg_close($tenant);
+        }
+    }
+
     /**
      * PUT a product group while another transaction has updated its row: the PUT is started, the test waits until the
-     * API's statement waits for the row lock, then the other transaction commits and the PUT finishes.
+     * API's statement waits for the row lock, runs $whileWaiting (given the other transaction's backend pid), then the
+     * other transaction commits and the PUT finishes.
      *
      * @return array{status: int, json: array|null, body: string}
      */
-    private function putWhileAnotherTransactionHoldsTheGroup($tenant, int $id, array $body, string $sql, array $params): array
+    private function putWhileAnotherTransactionHoldsTheGroup($tenant, int $id, array $body, string $sql, array $params, ?callable $whileWaiting = null): array
     {
         $blocker = RestApiEnv::connect(RestApiEnv::testDb());
         pg_query($blocker, 'BEGIN');
@@ -592,6 +635,9 @@ final class ReferenceDataEndpointsTest extends TestCase
             }
             curl_multi_select($multi, 0.05);
         } while ($running && microtime(true) < $deadline);
+        if ($waited && $whileWaiting !== null) {
+            $whileWaiting($blockerPid);
+        }
         pg_query($blocker, 'COMMIT');
         pg_close($blocker);
         do {
