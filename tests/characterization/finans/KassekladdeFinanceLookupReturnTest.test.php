@@ -39,7 +39,7 @@ final class KassekladdeFinanceLookupReturnTest extends CharacterizationTestCase
     /** @var list<int> The plain accounts the journal lines are credited to; the typed debit accounts. */
     private array $plain = [];
 
-    /** @var list<array{id:string, box3:?string}> The users' menu settings (grupper USET box3) before the test; restored in tearDown(). */
+    /** @var list<array{id:string, box3:?string}> The session user's menu setting (grupper USET box3) before setMenu(); restored in tearDown(). */
     private array $menus = [];
 
     protected function setUp(): void
@@ -53,7 +53,7 @@ final class KassekladdeFinanceLookupReturnTest extends CharacterizationTestCase
             );
         }
         $this->plain = self::$fx->plainAccounts(4);
-        $this->menus = self::rows("SELECT id, box3 FROM grupper WHERE art = 'USET'");
+        $this->menus = [];
     }
 
     protected function tearDown(): void
@@ -249,11 +249,24 @@ final class KassekladdeFinanceLookupReturnTest extends CharacterizationTestCase
         );
     }
 
-    /** The menu (grupper USET box3): 'T' top menu, 'S', or '' the classic one. */
+    /**
+     * The session user's menu (grupper USET box3): 'T' top menu, 'S', or '' the classic one. includes/online.php creates the
+     * user's settings row on the first page of a fresh tenant, so a journal page is opened first; the row belongs to the
+     * user's brugere.id, or to -1 for a session online.php treats as an auditor's.
+     */
     private function setMenu(string $menu): void
     {
+        $this->get('kladde_id=' . $this->journal(1));
+        $kodenr = ['-1'];
+        $user = self::one("SELECT id FROM brugere WHERE brugernavn = 'chartest'");
+        if ($user !== null) {
+            $kodenr[] = (string)$user['id'];
+        }
+        $this->menus = self::rows("SELECT id, box3 FROM grupper WHERE art = 'USET' AND kodenr = ANY($1::integer[])", ['{' . implode(',', $kodenr) . '}']);
         $this->assertNotSame([], $this->menus, 'the session user has its user settings row (grupper USET)');
-        self::rows("UPDATE grupper SET box3 = $1 WHERE art = 'USET'", [$menu]);
+        foreach ($this->menus as $row) {
+            self::rows('UPDATE grupper SET box3 = $1 WHERE id = $2', [$menu, $row['id']]);
+        }
     }
 
     /** @return array<string, array{0:string}> */
