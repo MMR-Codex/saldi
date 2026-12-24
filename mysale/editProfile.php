@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- mysale/editProfile.php --- lap 4.0.8 --- 2023-04-05	 ---
+// --- mysale/editProfile.php --- ver 5.1.1 --- 2026-12-21 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -20,12 +20,13 @@
 // but WITHOUT ANY KIND OF CLAIM OR WARRANTY. See
 // GNU General Public License for more details.
 //
-// Copyright (c) 2021-2023 saldi.dk aps
+// Copyright (c) 2021-2026 Danosoft ApS
 // ----------------------------------------------------------------------
 // 20210829 PHR	varoius minor changes
 // 20210908 PHR Password can now be empty.
 // 20220212 PHR Cleanup
 // 20230406 PHR	Minor changes in memberShip (only used by pos_38)
+// 20261221 CL/SS SST-815 A saved password forgets the customer's remembered sign-ins (mysale/mySaleRemember.php).
 
 if ($accountId && isset($_POST['addr1'])) {	
 	$qtxt = "update adresser set ";
@@ -49,6 +50,7 @@ if (isset($_POST['pw1'])) {
 
 		$qtxt = "update adresser set password = '$encPw' where id = '$accountId'";
 		db_modify($qtxt, __FILE__ . " line " . __LINE__);
+		mySaleRememberForgetCustomer($accountId);
 		if ($pw1) $txt="Adgangskode opdateret";
 		else $txt = "";
 		print "<center><big><span style='color:red;'>$txt</span></big></center>";
