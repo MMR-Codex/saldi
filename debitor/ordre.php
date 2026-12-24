@@ -320,6 +320,8 @@
 // 20261224 CL/MMR SST-1216 The quantity discount line under an item line has the same columns as the header (drag handle, Lager, Procent).
 // 20261224 CL/MMR SST-1216 The O/B checkbox of a reverse charge customer stays on the item line when it has a quantity discount line.
 //                 The discount line passes the line's serial number flag to var2str(), so it raises no string offset warning.
+// 20261224 CL/MMR SST-1216 The O/B heading stands over the O/B checkboxes: empty headings over the serial number/batch cell and the delete button, which every item line now draws.
+//                 The O/B heading's fallback text is the one in tekster.csv (id 1487).
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -6492,7 +6494,12 @@ function ordreside($id, $regnskab)
 				print "<td colspan=\"2\" align=\"center\" title=\"$tmp2\">$tmp</td>";
 			}
 		}
-		if ($omkunde) print "<td title =\"" . findtekst('1487|Hvis feltet vises er kunden underlagt reglerne for omvendt betalingspligt. Er varen ligeledes omfattet vil feltet herunder være afmærket pr default og momsen vil være undertrykt for den pågældende vare.', $sprog_id) . "\">" . findtekst('2536|O/B', $sprog_id) . "</td>";
+		if ($omkunde) {
+			// SST-1216 After I alt (and Proj., KDO, Levér) every item line draws a serial number/batch cell and the delete button.
+			// Two empty headings over them keep O/B over the O/B checkboxes.
+			if ($kontonr) print "<td></td><td></td>";
+			print "<td title =\"" . findtekst('1487|Hvis feltet vises er kunden underlagt reglerne for omvendt betalingspligt. Er varen ligeledes omfattet vil feltet herunder være afmærket som standard, og momsen vil være undertrykt for den pågældende vare.', $sprog_id) . "\">" . findtekst('2536|O/B', $sprog_id) . "</td>";
+		}
 		print "</tr>\n";
 		if (!$status) $status = 0;
 		print "<input type=\"hidden\" name=\"status\" value=\"$status\">";
@@ -8030,8 +8037,9 @@ function ordrelinjer($x, $sum, $dbsum, $blandet_moms, $moms, $antal_ialt, $lever
 			if (!$lagervare) $beholdning = findtekst('8480|ikke lagerført', $sprog_id);
 			$levdiff = afrund(abs($antal) - abs($tidl_lev), 2) != 0; #NTR - 20260518
 			if ($samlevare && $saet) {
-
 				$tmp = NULL;
+				// SST-1216 Empty cells under Levér and the serial number/batch cell, so the delete button and O/B keep their columns.
+				print "<td></td><td></td><td></td>\n";
 			} else {
 				if (abs($antal) != abs($tidl_lev)) {
 					print "<td title=\"" . htmlspecialchars(findtekst('1500|Lagerbeholdning', $sprog_id) . ": $beholdning. " . ($art == 'DK' ? findtekst('8482|Mangler fortsat at modtage resten.', $sprog_id) : findtekst('8481|Mangler fortsat at levere resten.', $sprog_id)), ENT_QUOTES, $charset) . "\"><input class = 'inputbox' $readonly type = 'text' style=\"background: none repeat scroll 0 0 #ffa; text-align:right\" size=\"4\" name=\"leve$x\" value=\"$dklev\" onchange=\"javascript:docChange = true;\"></td>\n";
@@ -8044,10 +8052,13 @@ function ordrelinjer($x, $sum, $dbsum, $blandet_moms, $moms, $antal_ialt, $lever
 				// serial number as the feature misbehaving. 1496 is the text already on its title.
 				if ($batchvare && $antal > 0) print "<td align=\"center\" onClick=\"batch($linje_id)\" title=\"" . findtekst('1496|Vælg fra købsordre', $sprog_id) . "\"><img alt=\"" . findtekst('1496|Vælg fra købsordre', $sprog_id) . "\" src=\"../ikoner/opslag.png\"></td>\n";
 				elseif ($serienr) print "<td align=\"center\" onClick=\"serienummer($linje_id)\" title=\"" . findtekst('1501|Vælg serienr', $sprog_id) . "\"><img alt=\"" . findtekst('1497|Serienummer', $sprog_id) . "\" src=\"../ikoner/serienr.png\"></td>\n";
+				else print "<td></td>\n"; // SST-1216 The serial number/batch cell is always drawn, so the delete button and O/B keep their columns.
 
 				if ($linje_id && $leveret != $tidl_lev) db_modify("update ordrelinjer set leveret=$tidl_lev where id=$linje_id", __FILE__ . " linje " . __LINE__);
 			}
 		} else {
+			// SST-1216 Under Levér and the serial number/batch cell, as on a line with an item.
+			print "<td></td>";
 			print "<td></td>";
 			print "<td></td>";
 		}
