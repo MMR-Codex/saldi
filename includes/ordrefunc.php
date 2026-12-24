@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-21 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-24 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -257,6 +257,7 @@
 // 20261221 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped.
 // 20261221 CL/SZ SST-1167 CodeRabbit: bogfor() gives opret_ordrelinje() the surcharge at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
+// 20261224 CL/MMR SST-1201 CodeRabbit on #1540: find_pris() takes $normalizeEncoding for db_escape_string(), so an item number read from the database keeps its bytes on a LATIN9 ledger.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -3712,7 +3713,13 @@ function m_rabat($linje_id, $vare_id, $posnr, $antal, $ordre_id, $pris)
 	db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 }# endfunc m_rabat
 ######################################################################################################################################
-function find_pris($varenr)
+/**
+ * The item's price for the till, from a price label or from the item found by its number or barcode.
+ * @param string $varenr Item number or barcode.
+ * @param bool $normalizeEncoding False for a value read from the database, which is already in the connection encoding.
+ * @return float|null The price, or NULL when no item is found.
+ */
+function find_pris($varenr, bool $normalizeEncoding = true)
 {
 	global $momssats, $regnaar;
 
@@ -3734,7 +3741,7 @@ function find_pris($varenr)
 		}
 	}
 	# <- 20140704 + !$pris && herunder.
-	$varenrSql = db_escape_string($varenr); # SST-1175 callers pass the item number as typed or as stored
+	$varenrSql = db_escape_string($varenr, $normalizeEncoding); # SST-1175 callers pass the item number as typed or as stored (SST-1201: stored keeps its bytes)
 	$qtxt = "select * from varer where varenr = '$varenrSql' or stregkode='$varenrSql' limit 1";
 	if (!$pris && $r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 		$vare_id = $r['id'];

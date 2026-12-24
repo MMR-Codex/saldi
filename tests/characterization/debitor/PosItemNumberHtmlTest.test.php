@@ -9,6 +9,11 @@
 // htmlspecialchars() is told the page's charset: without it PHP assumes UTF-8 and returns an empty string for a
 // LATIN9 number with æøå (RØD42), so on a LATIN9 installation the field came back empty and nothing was sold.
 //
+// find_pris() escapes the item number with db_escape_string(), which on a LATIN9 connection re-encodes text that reads as
+// UTF-8. An item found by its barcode is priced by its stored number, already in the connection's encoding: stored as
+// the LATIN9 bytes c3 b8 (Ãž), re-encoding made them f8 (ø), so the price lookup missed the item and the till showed no price.
+// The stored number is now escaped as it is (find_pris(..., false)).
+//
 // Each case is driven as the till's browser drives it, through support/run_pos_ordre_page.php.
 //
 // Requires the docker-compose stack - skips cleanly otherwise.
@@ -16,6 +21,7 @@
 // History:
 // 20261219 CL/MMR SST-1201 Created.
 // 20261224 CL/MMR SST-1201 Danish letters on a UTF8 and a LATIN9 installation (run_pos_ordre_page.php argv 4).
+// 20261224 CL/MMR SST-1201 CodeRabbit on #1540: a LATIN9 item number whose stored bytes also read as UTF-8 gets its price when the item is found by its barcode.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -160,5 +166,26 @@ final class PosItemNumberHtmlTest extends CharacterizationTestCase
         $this->till($form['query'], $form['fields'], $encode);
         $this->assertSame([['vare_id' => (string)$item['id'], 'varenr' => $varenr, 'antal' => '1', 'pris' => '40']],
             $this->lines(), 'Enter in the quantity field sells one line of the typed item at 40,00 kr. ex VAT');
+    }
+
+    public function test_latin9_an_item_found_by_its_barcode_is_priced_by_its_stored_number_as_it_is(): void
+    {
+        // Stored on a LATIN9 ledger as the bytes 4c 41 54 c3 b8 39: the characters Ãž, and also valid UTF-8 for ø.
+        $item = $this->item('LATÃž9');
+        self::rows('UPDATE varer SET stregkode = $1 WHERE id = $2', ['LATBAR77', $item['id']]);
+        $this->item('LATø9'); // what a re-encoded number would find instead: another item, at another price
+        self::rows('UPDATE varer SET salgspris = 8 WHERE id = $1', [end($this->items)]);
+
+        $scan = $this->till('id=0&kasse=1', ['varenr_ny' => 'LATBAR77', 'fokus' => 'varenr_ny'], 'LATIN9');
+        $this->assertStringNotContainsString("name='vareopslag'", $scan['html'], 'the barcode finds the item');
+        $form = self::form($scan);
+        $this->assertSame('50,00', ifset($form['fields'], 'pris_old'), 'the till shows the item\'s own price, 40,00 kr. ex VAT');
+
+        $form['fields']['antal_ny'] = '1';
+        $this->till($form['query'], $form['fields'], 'LATIN9');
+        // The line's own varenr text is written by opret_ordrelinje() (ordrefunc.php), outside this change, so only the item is compared.
+        $lines = array_map(static fn(array $l): array => ['vare_id' => $l['vare_id'], 'antal' => $l['antal'], 'pris' => $l['pris']], $this->lines());
+        $this->assertSame([['vare_id' => (string)$item['id'], 'antal' => '1', 'pris' => '40']],
+            $lines, 'Enter in the quantity field sells one line of the item at 40,00 kr. ex VAT');
     }
 }

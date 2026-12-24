@@ -77,6 +77,7 @@
 // 20261223 CL/MMR SST-1175 Review (CodeRabbit on #1538): the letter-prefix barcode rule (a12345... -> 1012345...) reads the number as typed, not escaped, so an 11-character item number with an apostrophe is not rewritten.
 //                 The 26 branches a-z are one rule (10 + the letter's place in the alphabet).
 // 20261224 CL/MMR SST-1201 The Varenr field is HTML-escaped in the page's charset (boks_charset()), so a LATIN9 item number with æøå (RØD42) is not an empty field.
+// 20261224 CL/MMR SST-1201 CodeRabbit on #1540: the price of the item found is looked up by its stored number without re-encoding (find_pris(..., false)), so a LATIN9 number whose bytes also read as UTF-8 still finds its price.
 
 require_once __DIR__ . '/../../includes/stdFunc/itemClosed.php';
 
@@ -339,7 +340,7 @@ function varescan($id,$momssats,$varenr_ny,$antal_ny,$pris_ny,$beskrivelse_ny,$r
 			} elseif($lotPris) {
 				$pris[0]   = $lotPris;
 			} elseif ($myPr) $pris[0]=$myPr;
-			else $pris[0]=find_pris($r['varenr'])*1;
+			else $pris[0]=find_pris($r['varenr'], false)*1; # SST-1201 the number as stored, in the connection encoding
 			if ($pris[0]) {
 				$pris[0]=dkdecimal($pris[0],2);
 			} 
