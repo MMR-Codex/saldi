@@ -14,7 +14,8 @@
 // a second line with an ambiguous name gets its own Finansopslag right after the first; a line the save refuses opens
 // no lookup and keeps the typed name; and the Opslag button's Tilbage saves the typed lines. A line marked "-" is deleted
 // only when the last Finansopslag comes back (not while it is on screen, not when it is left, not on a refused save),
-// and a name in Kredit is looked up also when Debet holds one.
+// and a name in Kredit is looked up also when Debet holds one. A EUR line's rate, too, is stored only when the last
+// Finansopslag comes back.
 //
 // Requires the docker-compose stack (or the local PostgreSQL the env points at) - skips cleanly otherwise.
 //
@@ -435,5 +436,57 @@ final class KassekladdeFinanceLookupReturnTest extends CharacterizationTestCase
         $lines = $this->lines($kladdeId);
         $this->assertSame([$this->plain[1], $this->plain[0]], $lines[1], 'the typed account is saved');
         $this->assertSame([self::ACCOUNT_A, self::ACCOUNT_B], $lines[3], 'both picked accounts are on the line');
+    }
+
+    public function test_a_line_rate_is_stored_only_when_the_last_finansopslag_comes_back(): void
+    {
+        // EUR at 746 from the start of the year; voucher 2 is a EUR line saved with an old rate of 700.
+        $existing = self::one("SELECT kodenr FROM grupper WHERE art = 'VK' AND box1 = 'EUR'");
+        $code = $existing !== null ? (int)$existing['kodenr'] : (int)self::one("SELECT COALESCE(MAX(kodenr), 0) + 1 AS kodenr FROM grupper WHERE art = 'VK'")['kodenr'];
+        if ($existing === null) {
+            self::rows(
+                "INSERT INTO grupper (beskrivelse, kode, kodenr, art, box1, box2, box3, fiscal_year) VALUES ('Euro', 'V', $1, 'VK', 'EUR', '', $2, $3)",
+                [$code, (string)$this->plain[3], self::$regnaar]
+            );
+        }
+        self::rows('DELETE FROM valuta WHERE gruppe = $1', [(string)$code]);
+        self::rows('INSERT INTO valuta (gruppe, valdate, kurs) VALUES ($1, $2, 746)', [(string)$code, date('Y') . '-01-01']);
+        $kladdeId = $this->journal(3);
+        self::rows('UPDATE kassekladde SET valuta = $1, valutakurs = 700 WHERE kladde_id = $2 AND bilag = 2', [$code, $kladdeId]);
+        $rate = fn(): float => (float)self::one('SELECT valutakurs FROM kassekladde WHERE kladde_id = $1 AND bilag = 2', [$kladdeId])['valutakurs'];
+
+        try {
+            $fields = $this->typedForm($kladdeId, [1 => self::NAME, 2 => self::NAME, 3 => self::NAME]);
+            $this->assertSame('EUR', $fields['valu' . self::rowOf($fields, 2)] ?? null, 'voucher 2 is shown as a EUR line');
+            $fields['fokus'] = 'debe' . self::rowOf($fields, 1);
+            $fields['save'] = 'Gem';
+
+            $first = $this->post($fields);
+            $this->assertTrue(self::isFinanceLookup($first), 'Finansopslag opens for voucher 1');
+            $this->assertSame(700.0, $rate(), 'the EUR line keeps its rate while Finansopslag is on screen');
+            [$second] = $this->get(self::accountLink($first, self::ACCOUNT_A));
+            [$third] = $this->get(self::accountLink($second, self::ACCOUNT_B));
+            $this->assertTrue(self::isFinanceLookup($third), 'the third Finansopslag opens');
+            $this->assertSame(700.0, $rate(), 'back from the EUR line\'s own Finansopslag, the rate still waits for the last one');
+
+            $this->get("kladde_id=$kladdeId");
+            $this->assertSame(700.0, $rate(), 'the lookup left: the rate is not changed');
+            $this->assertSame(0, $this->lines($kladdeId)[2][0], 'and nothing is saved');
+
+            $fields = $this->typedForm($kladdeId, [1 => self::NAME, 2 => self::NAME, 3 => self::NAME]);
+            $fields['fokus'] = 'debe' . self::rowOf($fields, 1);
+            $fields['save'] = 'Gem';
+            $first = $this->post($fields);
+            [$second] = $this->get(self::accountLink($first, self::ACCOUNT_A));
+            [$third] = $this->get(self::accountLink($second, self::ACCOUNT_B));
+            $this->get(self::accountLink($third, self::ACCOUNT_A));
+            $this->assertSame(746.0, $rate(), 'back from the last Finansopslag, the EUR line gets the rate of its date');
+            $this->assertSame([1 => self::ACCOUNT_A, 2 => self::ACCOUNT_B, 3 => self::ACCOUNT_A], array_map(fn($l) => $l[0], $this->lines($kladdeId)), 'and the picked accounts are saved');
+        } finally {
+            self::rows('DELETE FROM valuta WHERE gruppe = $1', [(string)$code]);
+            if ($existing === null) {
+                self::rows("DELETE FROM grupper WHERE art = 'VK' AND kodenr = $1", [$code]);
+            }
+        }
     }
 }
