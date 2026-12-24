@@ -219,6 +219,7 @@
 // 20261224 CL/MMR SST-1239 levering(): with $webservice set, the stops for serial numbers (delivery and return), an item variant, too much to deliver and an item without varegruppe return their text to the caller instead of printing an alert and a redirect and ending the request, as the missing delivery date already did.
 //                 The order page is unchanged. Braces added to the brace-less bodies in levering().
 //                 The order id is cast, and the order's ref and a returned serial number are escaped before they go into SQL (Codex).
+//                 A credit note line takes back only serial numbers of its credited line and item; without a credited line none (Codex round 2).
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -522,13 +523,18 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 					}
 					if ($leveres[$x] < 0) {
 						$sn_antal[$x] = 0;
+						$qtxt = '';
 						if ($art == 'DK') {
-							$qtxt = "select * from serienr where salgslinje_id = " . ((int) $kred_linje_id[$x] * -1);# 20121001 Rettet KO til DK
+							# SST-1239 only the serial numbers of the credited line, of this item. Without a credited line nothing
+							# is taken back: salgslinje_id 0 is unsold stock (the query used to fail on an empty kred_linje_id).
+							if ((int) $kred_linje_id[$x] > 0) {
+								$qtxt = "select * from serienr where salgslinje_id = " . ((int) $kred_linje_id[$x] * -1) . " and vare_id = " . (int) $vare_id[$x];# 20121001 Rettet KO til DK
+							}
 						} else {
 							$qtxt = "select * from serienr where salgslinje_id <0 and vare_id=" . (int) $vare_id[$x];
 						}
-						$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
-						while ($row = db_fetch_array($q)) {
+						$q = $qtxt ? db_select($qtxt, __FILE__ . " linje " . __LINE__) : false;
+						while ($q && ($row = db_fetch_array($q))) {
 							$qserienr = db_escape_string($row['serienr'], false); # SST-1239 read from serienr: already in the connection encoding
 							db_modify("insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('" . (int) $vare_id[$x] . "','" . (int) $kred_linje_id[$x] . "','0','0','0','$qserienr')", __FILE__ . " linje " . __LINE__);
 							$sn_antal[$x]++;

@@ -16,6 +16,7 @@ use PHPUnit\Framework\TestCase;
 //
 // History:
 // 20261224 CL/MMR SST-1239 Created.
+// 20261224 CL/MMR SST-1239 Leading zeros are still taken, and the answer repeats the id as sent (Codex round 2).
 final class SoapInvoiceTest extends TestCase
 {
     private const ROOT = __DIR__ . '/../../..';
@@ -63,6 +64,8 @@ final class SoapInvoiceTest extends TestCase
             'decimal'  => array('22.9'),
             'negative' => array('-5'),
             'zero'     => array('0'),
+            'zeros'    => array('0000'),
+            'too big'  => array('99999999999'),
             'empty'    => array(''),
         );
     }
@@ -86,13 +89,24 @@ final class SoapInvoiceTest extends TestCase
         self::assertSame(array('transaktion begin', 'levering', 'transaktion rollback'), SoapInvoiceFixture\Db::$calls);
     }
 
-    /** An order levering() delivers is posted and mailed as before; surrounding whitespace in the id is still taken. */
-    public function testADeliveredOrderIsPosted(): void
+    /** @return array<string, array{string, string, string}> */
+    public static function orderIdsThatAreIds(): array
     {
-        self::assertSame('0' . chr(9) . '4711', $this->invoice(" 4711\n", 'OK'));
+        return array(
+            'plain'          => array('4711', '4711', '4711'),
+            'whitespace'     => array(" 4711\n", '4711', ' 4711'),
+            'leading zeros'  => array('0002', '2', '0002'),
+        );
+    }
+
+    /** An order levering() delivers is posted and mailed as before; the answer repeats the id as the client sent it. */
+    #[DataProvider('orderIdsThatAreIds')]
+    public function testADeliveredOrderIsPosted(string $sent, string $id, string $answered): void
+    {
+        self::assertSame('0' . chr(9) . $answered, $this->invoice($sent, 'OK'));
         self::assertSame(array('transaktion begin', 'levering', 'bogfor', 'transaktion commit', 'drain', 'formularprint'), SoapInvoiceFixture\Db::$calls);
         foreach (array_merge(SoapInvoiceFixture\Db::$selects, SoapInvoiceFixture\Db::$writes) as $sql) {
-            self::assertMatchesRegularExpression("/ where (ordre_)?id ?= ?'4711'( and vare_id>'0')?$/", $sql);
+            self::assertMatchesRegularExpression("/ where (ordre_)?id ?= ?'$id'( and vare_id>'0')?$/", $sql);
         }
     }
 

@@ -11,6 +11,7 @@
 //
 // History:
 // 20261224 CL/MMR SST-1239 Created.
+// 20261224 CL/MMR SST-1239 A credit note of a serial item without a credited line is refused; it took another item's unsold serial number (Codex round 2).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -49,6 +50,37 @@ final class RestApiSerialNumberInvoiceTest extends CharacterizationTestCase
         self::assertSame([], self::rows('SELECT id FROM batch_salg WHERE ordre_id = $1', [$orderId]), 'a delivery row is left');
         self::assertEquals(100, (float)self::one('SELECT beholdning FROM varer WHERE id = $1', [$itemId])['beholdning']);
         self::assertEquals(1, (float)self::one('SELECT leveres FROM ordrelinjer WHERE ordre_id = $1 AND vare_id = $2', [$orderId, $itemId])['leveres']);
+    }
+
+    /** A credit note line without a credited line took an unsold serial number of another item and was posted. */
+    public function testACreditNoteWithoutACreditedLineIsRefused(): void
+    {
+        $item = self::$fx->item(['salgspris' => 100]);
+        $other = self::$fx->item(['salgspris' => 100]);
+        self::rows("UPDATE varer SET serienr = 'on' WHERE id IN ($1, $2)", [$item['id'], $other['id']]);
+        self::rows(
+            "INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, 0, 0, 0, 'OTHER-ITEM')",
+            [$other['id']]
+        );
+        $order = self::$fx->order(self::$fx->debtor(), [['item' => $item, 'antal' => -1]], ['art' => 'DK', 'status' => 0]);
+        $orderId = $order['id'];
+        self::rows("UPDATE ordrer SET email = '', udskriv_til = '', levdate = NULL, fakturadate = NULL WHERE id = $1", [$orderId]);
+        self::rows("UPDATE ordrelinjer SET serienr = 'on', kred_linje_id = NULL WHERE ordre_id = $1", [$orderId]);
+
+        $res = $this->rest(['action' => 'fakturer_ordre', 'saldi_ordre_id' => (string)$orderId, 'udskriv_til' => '']);
+
+        self::assertSame('Der er sat 1 til returnering men valgt 0 serienumre (pos nr: 1)', json_decode(trim($res['stdout']), true), $res['stdout']);
+        $row = self::one('SELECT status, fakturanr, fakturadate, levdate FROM ordrer WHERE id = $1', [$orderId]);
+        self::assertSame(0, (int)$row['status']);
+        self::assertSame('', (string)$row['fakturanr']);
+        self::assertNull($row['fakturadate']);
+        self::assertNull($row['levdate']);
+        self::assertEquals(100, (float)self::one('SELECT beholdning FROM varer WHERE id = $1', [$item['id']])['beholdning']);
+        self::assertSame([['vare_id' => (string)$other['id'], 'serienr' => 'OTHER-ITEM']], self::rows('SELECT vare_id, serienr FROM serienr WHERE vare_id IN ($1, $2)', [$item['id'], $other['id']]));
+        foreach (['batch_salg', 'batch_kob', 'openpost', 'transaktioner'] as $table) {
+            $column = $table === 'openpost' ? 'refnr' : 'ordre_id';
+            self::assertSame([], self::rows("SELECT 1 FROM $table WHERE $column = $1", [$orderId]), "$table has rows for the refused credit note");
+        }
     }
 
     /** The same order without serial numbers is still invoiced, and the next call in the same tenant is not affected. */
