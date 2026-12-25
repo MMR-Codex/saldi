@@ -93,7 +93,12 @@
 // 20261208 CL/LH Release merge into live: bogfor() takes the journal header lock once, #1199's (20261117); live's lock of 20261116 was the same select ... for update on the same row.
 // 20261208 CL/LH Bogfør prints a refusal through jsString() in a script block instead of addslashes() inside onLoad, so a Fakturanr such as &#39;);alert(1);// on a refused moved invoice is no longer run as script (review on PR #1199).
 // 20261225 CL/MMR SST-1300 Bogfør: the field Bemærkning holds the journal note escaped (htmlspecialchars), so a note with an apostrophe is no longer cut at it and saved cut by Bogfør.
+//                 The note is read with the journal id cast to an integer; provenance block for $charset (Codex round 1).
 
+/**
+ * Injected by ../includes/connect.php (includes/settings.php) and ../includes/online.php, included below:
+ * @var string $charset
+ */
 
 require_once dirname(__DIR__, 1) . '/includes/assist/RecordRules.php';
 
@@ -531,7 +536,7 @@ for ($y=0; $y<$kontoantal; $y++) {
 
 print "<form name=kassekladde action=bogfor.php?funktion=$funktion method=post>";
 if ($funktion=='bogfor') {
-	$query = db_select("select kladdenote from kladdeliste where id=$kladde_id",__FILE__ . " linje " . __LINE__);
+	$query = db_select("select kladdenote from kladdeliste where id=" . (int)$kladde_id,__FILE__ . " linje " . __LINE__);
 	$row = db_fetch_array($query);
 	print "<td align=center valign=\"top\" height=10px><center><b><font face=\"Helvetica, Arial, sans-serif\">Bem&aelig;rkning:&nbsp;</b><input type=text size=95 name=kladdenote value=\"" . htmlspecialchars((string)$row['kladdenote'], ENT_QUOTES | ENT_SUBSTITUTE, $charset) . "\"></center></td>";
 	print "</tr><tr><td height=10px><hr></td></tr>";
