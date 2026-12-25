@@ -31,6 +31,7 @@
 // 20261104 CL/ASR Moved to Varerapport (owner, 4 Nov 2026): the page needs right 15 and the key lager.rapporter (read) instead of right 12 (Debitorrapport), as lager/rapport.php that opens it; it only reads data.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261225 CL/MMR SST-1273 The amount is batch_salg.pris x antal: invoicing already stores the price in kroner, so an invoice in another currency is no longer converted twice (100 EUR at 746,00 showed 5.565,16) and an order without a stored rate no longer shows 0,00.
+// 20261225 CL/MMR SST-1284 Credit notes subtract: quantity and amount are the signed sums of batch_salg.antal, so 10 sold and 2 credited show 8 and 800,00 (the amount showed 1.200,00), and a credit note alone shows as a return.
 
 @session_start();
 
@@ -113,12 +114,12 @@ $query = "
    SELECT
     v.varenr,
     v.beskrivelse,
-    ABS(SUM(bs.antal)) AS antal,
+    SUM(bs.antal) AS antal,
     bs.fakturadate,
     o.afd,
     a.postnr,
     a.bynavn,
-    SUM(bs.pris * ABS(bs.antal)) AS total_dkk
+    SUM(bs.pris * bs.antal) AS total_dkk
 
 FROM batch_salg bs
 
