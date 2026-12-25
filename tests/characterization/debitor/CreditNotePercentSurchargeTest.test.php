@@ -10,11 +10,15 @@
 //
 // Pins: an order made on the order page with a 2 % surcharge, invoiced with Fakturér, then Kreditér and Fakturér on the
 // credit note: the credit note keeps the 2 %, and its sum, VAT, surcharge line and open item are the invoice's with the
-// opposite sign. Runs the pages through support/run_debitor_order_page.php against the class's own tenant and skips
-// cleanly when the database stack is not reachable.
+// opposite sign. The surcharge line the credit note shows raises no warnings. With the surcharge item changed or
+// removed after the invoice, the invoice's surcharge line is copied and the credit note gets no percentage, so the
+// surcharge is credited once; with another percentage the credit note keeps the invoice's. A part credit credits the
+// surcharge of the credited line. Runs the pages through support/run_debitor_order_page.php against the class's own
+// tenant and skips cleanly when the database stack is not reachable.
 //
 // History:
 // 20261225 CL/MMR SST-1336 Created.
+//                 Codex round 1: changed surcharge item, removed item, changed percentage, a part credit, and the credit note page's warnings.
 
 declare(strict_types=1);
 
@@ -97,37 +101,148 @@ final class CreditNotePercentSurchargeTest extends CharacterizationTestCase
         ];
     }
 
-    public function testACreditNoteCreditsTheInvoicesPercentSurcharge(): void
+    /** The surcharge item and «Procenttillæg» 2 % on it (DIV 3 box13), until tearDown(); returns the item. */
+    private function surchargeSetting(): array
     {
-        // «Varenr. for procenttillæg»: 2 % on new orders, on the surcharge item
         $surcharge = self::$fx->item(['salgspris' => 0, 'kostpris' => 0, 'beholdning' => 0]);
         self::rows("UPDATE varer SET beskrivelse = 'Tillæg \$procenttillæg; %' WHERE id = $1", [$surcharge['id']]);
         $div = self::one("SELECT id, box13 FROM grupper WHERE art = 'DIV' AND kodenr = '3'");
         $this->assertNotNull($div, 'the tenant has the order settings row');
         $this->restore[] = ['UPDATE grupper SET box13 = $1 WHERE id = $2', [$div['box13'], $div['id']]];
-        self::rows("UPDATE grupper SET box13 = $1 WHERE id = $2", ["2\t" . $surcharge['varenr'], $div['id']]);
+        $this->setSurcharge("2\t" . $surcharge['varenr']);
+        return $surcharge;
+    }
 
+    private function setSurcharge(string $box13): void
+    {
+        self::rows("UPDATE grupper SET box13 = $1 WHERE art = 'DIV' AND kodenr = '3'", [$box13]);
+    }
+
+    /** An order of $units at 1.000,00 made on the order page and invoiced with Fakturér; returns its id. */
+    private function invoicedOrder(int $units): int
+    {
         $item = self::$fx->item(['salgspris' => 1000, 'kostpris' => 500, 'beholdning' => 100]);
-        $orderId = $this->orderMadeOnThePage(self::$fx->debtor(), $item['varenr'], '1');
+        $orderId = $this->orderMadeOnThePage(self::$fx->debtor(), $item['varenr'], (string)$units);
         $this->assertSame('', $this->pressFakturer($orderId), 'precondition: the invoice is posted');
+        return $orderId;
+    }
+
+    /**
+     * Kreditér on the invoice; returns the credit note's id and the PHP warnings and deprecations its page raised in the
+     * surcharge line it shows (debitor/ordre.php, the lines after `$tillag = $sum * $procenttillag / 100;`, and var2str()).
+     *
+     * @return array{0: int, 1: list<string>}
+     */
+    private function pressKrediter(int $orderId): array
+    {
+        $form = PageForm::fields($this->page('debitor/ordre.php', "id=$orderId"), 'ordre');
+        $form['credit'] = 'Kreditér';
+        $this->page('debitor/ordre.php', "id=$orderId", $form);
+        $note = self::one('SELECT id FROM ordrer WHERE kred_ord_id = $1', [$orderId]);
+        $this->assertNotNull($note, 'Kreditér made a credit note');
+        $res = $this->runChildJson('run_debitor_order_page.php', ["id={$note['id']}", CharacterizationEnv::sessionId(), '', 'debitor/ordre.php']);
+        $src = file(CharacterizationEnv::repoRoot() . '/debitor/ordre.php');
+        $from = 0;
+        foreach ($src as $i => $line) {
+            if (str_contains($line, '$tillag = $sum * $procenttillag / 100;')) {
+                $from = $i + 1;
+            }
+        }
+        $own = array_values(array_filter(array_merge($res['warnings'] ?? [], $res['deprecations'] ?? []), static function (string $w) use ($from): bool {
+            if (str_starts_with($w, 'includes/var2str.php:')) {
+                return true;
+            }
+            return preg_match('~^debitor/ordre\.php:(\d+):~', $w, $m) === 1 && (int)$m[1] >= $from && (int)$m[1] <= $from + 8;
+        }));
+        return [(int)$note['id'], $own];
+    }
+
+    public function testACreditNoteCreditsTheInvoicesPercentSurcharge(): void
+    {
+        $surcharge = $this->surchargeSetting();
+        $orderId = $this->invoicedOrder(1);
         $this->assertSame(
             ['procenttillag' => '2.000', 'sum' => '1020.000', 'moms' => '255.000', 'surcharge' => ['sum' => '20.00'], 'open item' => '1275.00'],
             self::invoiced($orderId, $surcharge['varenr']),
             'precondition: 1.000,00 + 2 % surcharge 20,00 + VAT 255,00'
         );
 
-        $form = PageForm::fields($this->page('debitor/ordre.php', "id=$orderId"), 'ordre');
-        $form['credit'] = 'Kreditér';
-        $this->page('debitor/ordre.php', "id=$orderId", $form);
-        $note = self::one('SELECT id FROM ordrer WHERE kred_ord_id = $1', [$orderId]);
-        $this->assertNotNull($note, 'Kreditér made a credit note');
-        $this->assertSame('', $this->pressFakturer((int)$note['id']), 'the credit note is posted');
+        [$noteId, $warnings] = $this->pressKrediter($orderId);
+        $this->assertSame('', $this->pressFakturer($noteId), 'the credit note is posted');
 
-        // one comparison, so a failing run shows the credit note's surcharge, sum, VAT, surcharge line and open item together
+        // one comparison, so a failing run shows the credit note's surcharge, sum, VAT, surcharge line, open item and page warnings together
+        $this->assertSame(
+            ['procenttillag' => '2.000', 'sum' => '-1020.000', 'moms' => '-255.000', 'surcharge' => ['sum' => '-20.00'], 'open item' => '-1275.00', 'warnings' => []],
+            self::invoiced($noteId, $surcharge['varenr']) + ['warnings' => $warnings],
+            'the credit note credits the goods and the 2 % surcharge (it credited -1.000,00 and -250,00 VAT)'
+        );
+    }
+
+    /** @return array<string, array{0: string}> what is done to «Procenttillæg» / «Varenr. for procenttillæg» between the invoice and Kreditér */
+    public static function settingChanges(): array
+    {
+        return [
+            'another surcharge item' => ['item'],
+            'no surcharge item' => ['none'],
+            'another percentage' => ['rate'],
+        ];
+    }
+
+    /**
+     * The settings changed after the invoice: the credit note still credits exactly the invoice. With another or no
+     * surcharge item the line copy keeps the invoice's surcharge line, so the credit note gets no percentage; with
+     * another percentage it keeps the invoice's 2 %.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('settingChanges')]
+    public function testACreditNoteAfterChangedSettingsCreditsTheInvoiceOnce(string $change): void
+    {
+        $surcharge = $this->surchargeSetting();
+        $orderId = $this->invoicedOrder(1);
+        if ($change === 'item') {
+            $other = self::$fx->item(['salgspris' => 0, 'kostpris' => 0, 'beholdning' => 0]);
+            $this->setSurcharge("2\t" . $other['varenr']);
+        } elseif ($change === 'none') {
+            $this->setSurcharge('');
+        } else {
+            $this->setSurcharge("3\t" . $surcharge['varenr']);
+        }
+
+        [$noteId, $warnings] = $this->pressKrediter($orderId);
+        $this->assertSame('', $this->pressFakturer($noteId), 'the credit note is posted');
+
+        $lines = self::rows("SELECT varenr, antal, pris FROM ordrelinjer WHERE ordre_id = $1 AND vare_id > 0 ORDER BY posnr, id", [$noteId]);
+        $actual = self::invoiced($noteId, $surcharge['varenr']);
+        $this->assertSame(
+            ['procenttillag' => $change === 'rate' ? '2.000' : '0.000', 'sum' => '-1020.000', 'moms' => '-255.000', 'surcharge' => ['sum' => '-20.00'],
+             'open item' => '-1275.00', 'item lines' => 2, 'warnings' => []],
+            ['procenttillag' => number_format((float)$actual['procenttillag'], 3, '.', '')] + $actual + ['item lines' => count($lines), 'warnings' => $warnings],
+            'the credit note credits 1.000,00 and the invoice\'s surcharge of 20,00 once: ' . json_encode($lines)
+        );
+    }
+
+    public function testAPartCreditCreditsThePercentSurchargeOfTheCreditedLines(): void
+    {
+        $surcharge = $this->surchargeSetting();
+        $orderId = $this->invoicedOrder(2); // 2.000,00 + 40,00 + VAT 510,00
+        [$noteId] = $this->pressKrediter($orderId);
+        // credit one of the two units: the credit note's line as the page shows it, with the quantity changed
+        $form = PageForm::fields($this->page('debitor/ordre.php', "id=$noteId"), 'ordre');
+        $field = null;
+        foreach ($form as $name => $value) {
+            if (preg_match('/^dkan[1-9]\d*$/', (string)$name) && in_array(trim((string)$value), ['-2', '2', '-2,00', '2,00'], true)) {
+                $field = $name;
+            }
+        }
+        $this->assertNotNull($field, 'the credit note shows the credited line: ' . json_encode(array_filter($form, static fn($k) => str_starts_with((string)$k, 'dkan'), ARRAY_FILTER_USE_KEY)));
+        $form[$field] = str_starts_with(trim((string)$form[$field]), '-') ? '-1' : '1';
+        $form['save'] = 'Gem';
+        $this->page('debitor/ordre.php', "id=$noteId", $form);
+        $this->assertSame('', $this->pressFakturer($noteId), 'the credit note is posted');
+
         $this->assertSame(
             ['procenttillag' => '2.000', 'sum' => '-1020.000', 'moms' => '-255.000', 'surcharge' => ['sum' => '-20.00'], 'open item' => '-1275.00'],
-            self::invoiced((int)$note['id'], $surcharge['varenr']),
-            'the credit note credits the goods and the 2 % surcharge (it credited -1.000,00 and -250,00 VAT)'
+            self::invoiced($noteId, $surcharge['varenr']),
+            'one unit is credited with its 2 % surcharge'
         );
     }
 }
