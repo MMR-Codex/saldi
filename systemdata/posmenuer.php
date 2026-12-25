@@ -63,6 +63,7 @@
 // 20261225 CL/MMR SST-1304 An item button's Pris field, its save and the item list use the item's own VAT rate (vatPercent(), as the item card), not always 25 %.
 //                 A VAT-free item showed 25 % too much, and a price typed for it was saved 20 % too low.
 //                 The form carries the fiscal year it showed Pris in (localPriceYear), and the save uses that year's rate.
+//                 A form drawn before that field existed showed 25 % for every item, so its save keeps the 25 %.
 /**
  * Injected by ../includes/online.php, included below:
  * @var int $sprog_id
@@ -139,7 +140,8 @@ function itemButtonVatFactor($group, int $year = 0): float {
  * @param array  $r          the open item the form's item number names (findOpenItemByNumber())
  * @param string $localPrice the Pris field, as typed (Danish decimals)
  * @param string $folgevarer the Til-/fravalg choice: "-<menu number>" or "-" for none
- * @param int    $vatYear    the fiscal year the form showed Pris in (localPriceYear); 0 for the one in use
+ * @param int    $vatYear    the fiscal year the form showed Pris in (localPriceYear); 0 for a form drawn before the field
+ *                           existed, which showed Pris with 25 % VAT for every item
  */
 function saveItemButtonItemFields(int $menuId, int $row, int $col, array $r, string $localPrice, string $folgevarer, int $vatYear = 0): void {
 	$qtxt = "select id from pos_buttons where menu_id = '$menuId' and row = '$row' and col = '$col' ";
@@ -149,7 +151,8 @@ function saveItemButtonItemFields(int $menuId, int $row, int $col, array $r, str
 	}
 	$itemSet = array();
 	$price = usdecimal($localPrice, 2);
-	$vatFactor = itemButtonVatFactor($r['gruppe'], $vatYear);
+	// A form drawn before the form carried its year (localPriceYear) showed Pris with 25 % for every item: read it that way.
+	$vatFactor = ($vatYear > 0) ? itemButtonVatFactor($r['gruppe'], $vatYear) : 1.25;
 	if (abs($price - round($r['salgspris'] * $vatFactor, 2)) >= 0.005) {
 		$itemSet[] = "salgspris = " . (float) $price . "/" . (float) $vatFactor;
 	}
@@ -170,7 +173,7 @@ $menu_id = if_isset($_POST['menu_id'], 0);
 $beskrivelse = if_isset($_POST['beskrivelse']);
 $localPrice = if_isset($_POST['localPrice'], 0);
 $localPriceOnForm = isset($_POST['localPrice']); // the Pris field is on the form only for a button that holds an item
-$localPriceYear = (int) ifset($_POST, 'localPriceYear', 0); // the fiscal year the form showed Pris in; 0 (an older form) is the one in use
+$localPriceYear = (int) ifset($_POST, 'localPriceYear', 0); // the fiscal year the form showed Pris in; 0 for an older form (25 % for every item)
 $plads = if_isset($_POST['plads']);
 $cols = if_isset($_POST['cols']) * 1;
 $rows = if_isset($_POST['rows']) * 1;
