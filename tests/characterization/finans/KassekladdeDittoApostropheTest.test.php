@@ -22,6 +22,7 @@
 // 20261225 CL/MMR SST-1291 Codex round 2: a typed line after a copied one is kept, also when its text is the copy's escaped form.
 // 20261225 CL/MMR SST-1291 Codex round 3: a line with only Afdeling and Projekt after a copy is kept; a reopened journal saved again keeps its lines.
 // 20261225 CL/MMR SST-1291 Codex round 4: a saved line whose text is changed to the line above's keeps an invalid or small amount, a due date and payment id, Fakturanr. 0.
+// 20261225 CL/MMR SST-1291 Codex round 5: more invalid amounts; a zero amount in either valid form is no data; initials that match no employee.
 
 require_once __DIR__ . '/../support/CharacterizationEnv.php';
 
@@ -350,12 +351,18 @@ final class KassekladdeDittoApostropheTest extends TestCase
 	{
 		$blank = ['accounts' => false];
 		$typedF = ['accounts' => false, 'd_ty' => 'F', 'k_ty' => 'F'];
-		return [
+		$cases = [
 			'an amount that is not valid yet' => [$blank + ['belob' => '17,00'], $typedF + ['belob' => 'abc'], '17.000'],
 			'a small amount' => [$blank + ['belob' => '0,004'], $blank + ['belob' => '0,004'], '0.004'],
 			'a due date and payment id' => [$blank + ['belob' => '', 'forf' => '26-06-2026', 'b_id' => 'REF99'], $blank + ['belob' => '', 'forf' => '26-06-2026', 'b_id' => 'REF99'], ''],
 			'Fakturanr. 0' => [$blank + ['belob' => '', 'fakt' => '0'], $blank + ['belob' => '', 'fakt' => '0'], ''],
 		];
+		// amounts the validation rejects, with and without the types
+		foreach (['-', '+', ',', '.', '0.00', '0,', ',00'] as $bad) {
+			$cases["invalid amount '$bad', no types"] = [$blank + ['belob' => '17,00'], $blank + ['belob' => $bad], '17.000'];
+			$cases["invalid amount '$bad', types F"] = [$blank + ['belob' => '17,00'], $typedF + ['belob' => $bad], '17.000'];
+		}
+		return $cases;
 	}
 
 	#[DataProvider('ownDataLines')]
@@ -382,5 +389,45 @@ final class KassekladdeDittoApostropheTest extends TestCase
 		if (isset($second['fakt'])) {
 			$this->assertSame('0', $rows[1]['faktura']);
 		}
+	}
+
+	/** @return array<string, array{string}> */
+	public static function zeroAmounts(): array
+	{
+		return ['0,00' => ['0,00'], '0.000,00' => ['0.000,00']];
+	}
+
+	#[DataProvider('zeroAmounts')]
+	public function test_a_repeated_line_with_a_zero_amount_is_dropped_as_before(string $zero): void
+	{
+		$y = self::$year;
+		$bilag = (string)++self::$voucher;
+		$kladdeId = $this->journal();
+		$line1 = ['bilag' => $bilag, 'dato' => "13-06-$y", 'besk' => 'Coffee', 'fakt' => 'A', 'belob' => '50,00'];
+		$line2 = ['bilag' => $bilag, 'dato' => "13-06-$y", 'besk' => 'Other', 'belob' => '0,00', 'accounts' => false];
+		$this->save($kladdeId, [$line1, $line2]);
+		$ids = array_column(CharacterizationEnv::rows(self::$tenant, 'SELECT id FROM kassekladde WHERE kladde_id = $1 ORDER BY id', [$kladdeId]), 'id');
+
+		$this->save($kladdeId, [$line1 + ['id' => $ids[0]], ['besk' => 'Coffee', 'belob' => $zero, 'd_ty' => 'F', 'k_ty' => 'F', 'id' => $ids[1] ?? '0'] + $line2]);
+		$this->assertSame([$ids[0]], array_column(CharacterizationEnv::rows(self::$tenant, 'SELECT id FROM kassekladde WHERE kladde_id = $1 ORDER BY id', [$kladdeId]), 'id'), 'the empty repeat is dropped, as before');
+	}
+
+	public function test_a_line_with_initials_that_match_no_employee_is_kept(): void
+	{
+		$y = self::$year;
+		$bilag = (string)++self::$voucher;
+		$kladdeId = $this->journal();
+		$line1 = ['bilag' => $bilag, 'dato' => "13-06-$y", 'besk' => 'Coffee', 'fakt' => 'A', 'belob' => '50,00'];
+		$line2 = ['bilag' => $bilag, 'dato' => "13-06-$y", 'besk' => 'Other', 'belob' => '0,00', 'accounts' => false];
+		$this->save($kladdeId, [$line1, $line2]);
+		$ids = array_column(CharacterizationEnv::rows(self::$tenant, 'SELECT id FROM kassekladde WHERE kladde_id = $1 ORDER BY id', [$kladdeId]), 'id');
+
+		$post = ['save' => 'on', 'antal_ny' => '2', 'id' => [1 => $ids[0], 2 => $ids[1] ?? '0'],
+			'bila1' => $bilag, 'dato1' => "13-06-$y", 'besk1' => 'Coffee', 'd_ty1' => 'F', 'debe1' => (string)self::$accounts[0], 'k_ty1' => 'F', 'kred1' => (string)self::$accounts[1], 'fakt1' => 'A', 'belo1' => '50,00',
+			'bila2' => $bilag, 'dato2' => "13-06-$y", 'besk2' => 'Coffee', 'd_ty2' => 'F', 'k_ty2' => 'F', 'belo2' => '0,00', 'meda2' => 'XX'];
+		$result = CharacterizationEnv::runChild(__DIR__ . '/../support/run_kassekladde_save.php', [CharacterizationEnv::sessionId(), (string)$kladdeId, json_encode($post)]);
+		$this->assertSame(0, $result['exit'], $result['stderr']);
+		$this->assertStringNotContainsString('Uforudset h', $result['stdout'] . $result['stderr']);
+		$this->assertCount(2, CharacterizationEnv::rows(self::$tenant, 'SELECT id FROM kassekladde WHERE kladde_id = $1', [$kladdeId]), 'the line with Medarbejder is kept');
 	}
 }
