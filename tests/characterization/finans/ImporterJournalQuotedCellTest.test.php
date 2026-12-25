@@ -14,6 +14,7 @@
 // 20261225 CL/MMR SST-1310 Created.
 // 20261225 CL/MMR SST-1310 Codex round 1: spaces after a closing quote, doubled quotes, a padded line among plain ones.
 // 20261225 CL/MMR SST-1310 Codex round 2: text in quotes keeps its quotes, a single quote, an empty quoted cell, spaces before an opening quote, an unclosed quote.
+// 20261225 CL/MMR SST-1310 Codex round 3: a lone quote in a quoted cell, an unclosed quote after an empty first cell, the saved column count.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -24,7 +25,8 @@ final class ImporterJournalQuotedCellTest extends CharacterizationTestCase
 	/**
 	 * Vis, then Flyt, with $file as the uploaded file.
 	 *
-	 * @return array{shown: string, lines: list<array<string, ?string>>} the page Vis shows, and the journal's lines after Flyt
+	 * @return array{shown: string, lines: list<array<string, ?string>>, visCols: ?string} the page Vis shows, the journal's lines after Flyt,
+	 *         and the last column index Vis found
 	 */
 	private static function import(string $file, string $splitter): array
 	{
@@ -44,6 +46,8 @@ final class ImporterJournalQuotedCellTest extends CharacterizationTestCase
 				putenv($debug === false ? 'SALDI_CHAR_DEBUG' : 'SALDI_CHAR_DEBUG=' . $debug);
 			}
 			self::assertSame(0, $vis['exit'], $vis['stderr']);
+			// the last column index Vis found in the file, which its form posts on to Flyt and saves with the column choice
+			$visCols = preg_match('/name="feltantal" value=(\d+)>/', $vis['stderr'], $m) ? $m[1] : null;
 			$post['submit'] = 'Flyt';
 			$flyt = self::runChild('run_account_delete_page.php', ['finans/importer.php', '', http_build_query($post), CharacterizationEnv::sessionId()]);
 			self::assertSame(0, $flyt['exit'], $flyt['stderr']);
@@ -57,6 +61,7 @@ final class ImporterJournalQuotedCellTest extends CharacterizationTestCase
 		return [
 			'shown' => $vis['stderr'],
 			'lines' => self::rows('SELECT faktura, beskrivelse, debet, kredit, amount, transdate FROM kassekladde WHERE kladde_id = $1 ORDER BY id', [$kladdeId]),
+			'visCols' => $visCols,
 		];
 	}
 
@@ -95,6 +100,12 @@ final class ImporterJournalQuotedCellTest extends CharacterizationTestCase
 				["F-13, \"x, y\",1010,1020,10,02-03-$y", 'Komma', ['F-13', 'x, y', '1010', '1020', '10.000', "$y-03-02"]],
 			'a quote after a separator that is never closed is read as before' =>
 				["F-14,\"Husleje,1010,1020,125,02-03-$y", 'Komma', ['F-14', 'Husleje', '1010', '1020', '125.000', "$y-03-02"]],
+			'a quote after a separator followed by a lone quote in the cell is read as before' =>
+				["F-15,\"Husleje,\"1010\",1020,125,02-03-$y", 'Komma', ['F-15', 'Husleje', '1010', '1020', '125.000', "$y-03-02"]],
+			'a lone quote before the last cell is read as before' =>
+				["F-16,\"Husleje,1010,1020,125,\"02-03-$y\"", 'Komma', ['F-16', 'Husleje', '1010', '1020', '125.000', "$y-03-02"]],
+			'an unclosed quote after an empty first cell is skipped as after a plain cell' =>
+				[",\"Husleje,1010,1020,125,02-03-$y", 'Komma', ['', 'Husleje', '1010', '1020', '125.000', "$y-03-02"]],
 		];
 	}
 
@@ -103,6 +114,7 @@ final class ImporterJournalQuotedCellTest extends CharacterizationTestCase
 	{
 		$result = self::import($line . "\n", $splitter);
 		self::assertSame([$stored], array_map('array_values', $result['lines']), 'Flyt stores every value in its own column');
+		self::assertSame('5', $result['visCols'], 'Vis finds and saves the six columns');
 		self::assertStringContainsString('>' . $stored[1] . '&nbsp;</td>', $result['shown'], 'Vis shows the text as one cell');
 	}
 
@@ -133,5 +145,14 @@ final class ImporterJournalQuotedCellTest extends CharacterizationTestCase
 			['F-14', 'Husleje', '1010', '1020', '125.000', "$y-03-02"],
 			['G', 'Sidst', '1010', '1020', '50.000', "$y-03-02"],
 		], array_map('array_values', $result['lines']), 'Flyt stores all three lines, as before');
+		self::assertSame('5', $result['visCols']);
+
+		$result = self::import("H,Test,1010,1020,100,02-03-$y\nF-15,\"Husleje,\"1010\",1020,125,02-03-$y\nG,Sidst,1010,1020,50,02-03-$y\n", 'Komma');
+		self::assertSame([
+			['H', 'Test', '1010', '1020', '100.000', "$y-03-02"],
+			['F-15', 'Husleje', '1010', '1020', '125.000', "$y-03-02"],
+			['G', 'Sidst', '1010', '1020', '50.000', "$y-03-02"],
+		], array_map('array_values', $result['lines']), 'a lone quote in the cell: all three lines, as before');
+		self::assertSame('5', $result['visCols']);
 	}
 }
