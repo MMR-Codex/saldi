@@ -13,6 +13,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1300 Created.
+// 20261225 CL/MMR SST-1300 Codex round 1: libxml's warnings collected in scope, a fatal parse error fails; no @ on the cleanup.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -23,8 +24,19 @@ final class BogforJournalNoteApostropheTest extends CharacterizationTestCase
 	/** The value of the Bemærkning field (name kladdenote) as a browser reads it, or null when there is none. */
 	private static function noteField(string $html): ?string
 	{
+		// The legacy page is not well-formed HTML: libxml's warnings about it are collected, not shown; a fatal
+		// parse error fails the test
 		$dom = new DOMDocument();
-		@$dom->loadHTML('<?xml encoding="UTF-8">' . $html);
+		$previous = libxml_use_internal_errors(true);
+		try {
+			$parsed = $dom->loadHTML('<?xml encoding="UTF-8">' . $html);
+			$fatal = array_filter(libxml_get_errors(), static fn(LibXMLError $e): bool => $e->level === LIBXML_ERR_FATAL);
+			libxml_clear_errors();
+		} finally {
+			libxml_use_internal_errors($previous);
+		}
+		self::assertTrue($parsed, 'the page parses');
+		self::assertSame([], array_map(static fn(LibXMLError $e): string => trim($e->message), $fatal), 'no fatal parse error');
 		foreach ($dom->getElementsByTagName('input') as $input) {
 			if ($input->getAttribute('name') === 'kladdenote') {
 				return $input->getAttribute('value');
@@ -50,13 +62,16 @@ final class BogforJournalNoteApostropheTest extends CharacterizationTestCase
 		$kladdeId = self::$fx->kladde([['debet' => $debit, 'kredit' => $credit, 'amount' => 250.00, 'tekst' => 'chartest note']], $note);
 
 		// Bogfør in the journal opens the page without a POST: the preview with the Bemærkning field.
-		$html = (string)tempnam(sys_get_temp_dir(), 'chartest_note');
+		$html = tempnam(sys_get_temp_dir(), 'chartest_note');
+		$this->assertNotFalse($html, 'a temporary file for the page');
 		try {
 			$preview = self::runChild('run_bogfor_page.php', ['preview-bogfor', $kladdeId, CharacterizationEnv::sessionId(), '', $html]);
 			$this->assertSame(0, $preview['exit'], $preview['stderr']);
 			$field = self::noteField((string)file_get_contents($html));
 		} finally {
-			@unlink($html);
+			if (is_file($html)) {
+				$this->assertTrue(unlink($html), 'the temporary file is removed');
+			}
 		}
 		$this->assertNotNull($field, 'the page shows the Bemærkning field');
 
