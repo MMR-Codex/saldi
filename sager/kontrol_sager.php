@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ----------sager/kontrol_sager.php---ver 5.1.1---2026-12-18--------------
+// ----------sager/kontrol_sager.php---ver 5.1.1---2026-12-25--------------
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -34,6 +34,9 @@
 // 20261218 CL/MMR SST-1179 kontrolskema() starts the case's task lists empty, so a case without tasks no longer stops the control form with a count() TypeError.
 //                 Both task menus (control form and work sheet) list the case's tasks and one empty choice, without reading past the last task.
 //                 A new form starts with no chosen task ($opg_navn = '').
+// 20261225 CL/MMR SST-1321 A text with an apostrophe («Lars' facade») no longer stops a control form or work sheet with a database error.
+//                 The task, its description, «Opgavens art», the crew, who checked it, the remarks on the check points and «Manuel transport» are escaped where they are written and looked up.
+//                 The control form's hidden «Kontrolleret af» field carries the whole name, also with an apostrophe.
 
 @session_start();
 $s_id = session_id();
@@ -205,9 +208,12 @@ function kontrolskema() {
 		// Her skal info til tjekskema insættes og opdateres
 		$r  = db_fetch_array(db_select("select * from tjekliste where assign_to = 'sager' and assign_id = '0' and fase = '$sag_fase'",__FILE__ . " linje " . __LINE__)); 
 		$id = $r['id'];
-		db_modify("insert into tjekskema (tjekliste_id,datotid,opg_art,sjak,sag_id,hvem,opg_navn,opg_beskrivelse,sjakid) values ('$id','$datotid','$opg_art','$sjak','$sag_id','$hvem','$opgavenavn','$opgavebeskrivelse','$sjakid')",__FILE__ . " linje " . __LINE__);
+		$qtxt = "insert into tjekskema (tjekliste_id,datotid,opg_art,sjak,sag_id,hvem,opg_navn,opg_beskrivelse,sjakid) values ";
+		$qtxt.= "('$id','$datotid','". db_escape_string($opg_art) ."','". db_escape_string($sjak) ."','" . (int)$sag_id . "','". db_escape_string($hvem) ."',";
+		$qtxt.= "'". db_escape_string($opgavenavn) ."','". db_escape_string($opgavebeskrivelse) ."','". db_escape_string($sjakid) ."')";
+		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 		// Her finder vi id fra sidste tjekskema
-		$r = db_fetch_array(db_select("select max(id) as id from tjekskema where hvem='$hvem'",__FILE__ . " linje " . __LINE__));
+		$r = db_fetch_array(db_select("select max(id) as id from tjekskema where hvem='". db_escape_string($hvem) ."'",__FILE__ . " linje " . __LINE__));
 		$tjekskema_id = $r['id'];
 		// Her indsættes 'status' og 'status_tekst' i tjekpunkter
 		for ($x=1;$x<=$tjekantal;$x++) {
@@ -244,7 +250,7 @@ function kontrolskema() {
 			$sjakini = explode(", ", $nysjak);
 			// Query der henter id fra ansatte
 			for ($x=0;$x<count($sjakini);$x++) {
-				$r = db_fetch_array(db_select("select * from ansatte where initialer = '$sjakini[$x]'",__FILE__ . " linje " . __LINE__)); 
+				$r = db_fetch_array(db_select("select * from ansatte where initialer = '". db_escape_string($sjakini[$x]) ."'",__FILE__ . " linje " . __LINE__));
 				$sjakider[$x] = $r['id'];
 			}
 			// Her filtrerer vi array med ansatte id(er), og fjerner tomme keys i array
@@ -252,8 +258,8 @@ function kontrolskema() {
 			// Her splejses ansatte id(er) sammen til en streng
 			$sjakid = implode(";", $nysjakider);
 		}
-		$qtxt = "update tjekskema set opg_art='$opg_art',sjak='$sjak',hvem='$hvem',opg_navn='" .db_escape_string($opgavenavn). "',";
-		$qtxt.= "opg_beskrivelse='". db_escape_string($opgavebeskrivelse) ."',sjakid='$sjakid' where id = '$tjekskema_id'";
+		$qtxt = "update tjekskema set opg_art='". db_escape_string($opg_art) ."',sjak='". db_escape_string($sjak) ."',hvem='". db_escape_string($hvem) ."',opg_navn='" .db_escape_string($opgavenavn). "',";
+		$qtxt.= "opg_beskrivelse='". db_escape_string($opgavebeskrivelse) ."',sjakid='". db_escape_string($sjakid) ."' where id = '" . (int)$tjekskema_id . "'";
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 		// Her opdateres tjekpunkter. Hvis der ikke er et tjekpunkt_id indsættes nyt tjekpunkt 
 		for ($x=1;$x<=$tjekantal;$x++) {
@@ -536,7 +542,7 @@ function kontrolskema() {
 	print "<td rowspan=\"2\" align=\"center\" valign=\"top\"><p><b>".findtekst('3145|Opgavens art', $sprog_id).":</b></p><textarea class=\"textAreaSager autosize kontrolskema_font\" name=\"opg_art\" rows=\"4\" cols=\"12\" style=\"height:64px;width:95px;\">".htmlspecialchars($opg_art)."</textarea></td>\n";
 	print "<td rowspan=\"2\" align=\"center\" valign=\"top\"><p><b>".findtekst('3123|Sjak', $sprog_id).":</b></p><textarea class=\"textAreaSager autosize kontrolskema_font sjak\" name=\"sjak\" rows=\"4\" cols=\"10\" title=\"$sjaktitle\" style=\"height:64px;width:85px;\">".htmlspecialchars($sjak)."</textarea></td>\n"; // onfocus=\"var val=this.value; this.value=''; this.value= val;\"
 	print "<td style=\"height:0px;padding:0px;margin:0px;border:none;\"><input type=\"hidden\" class=\"sjakid\" name=\"sjakid\" value=\"\"></td></tr>\n";
-	print "<tr><td colspan=\"2\" class=\"printtxt\"><input type=\"hidden\" name=\"hvem\" value='$ansat_navn'><p><b>".findtekst('2826|Kontrolleret af', $sprog_id).":</b></p><p>".htmlspecialchars($hvem)."</p></td></tr>\n";
+	print "<tr><td colspan=\"2\" class=\"printtxt\"><input type=\"hidden\" name=\"hvem\" value=\"".htmlspecialchars((string)$ansat_navn, ENT_QUOTES)."\"><p><b>".findtekst('2826|Kontrolleret af', $sprog_id).":</b></p><p>".htmlspecialchars($hvem)."</p></td></tr>\n";
 	if ($opg_beskrivelse) print "<tr><td colspan=\"2\" class=\"printtxt\" style=\"vertical-align:top;\"><p><b>".findtekst('3134|Opgavebeskrivelse', $sprog_id).":</b></p></td><td colspan=\"4\" class=\"printtxt\"><p><i><b>".opgave_navn_txt($opg_navn).":</b> $opg_beskrivelse&nbsp;</i></p></td></tr>\n";
 	// Array til status select-box i kontrolskema
 	$value       = array(0,1,2,3,4);
@@ -751,18 +757,18 @@ function arbejdsseddel() {
 		$qtxt = "insert into tjekskema ";
 		$qtxt.= "(tjekliste_id,datotid,opg_art,sjak,sag_id,hvem,man_trans,stillads_til,opg_navn,opg_beskrivelse,sjakid)";
 		$qtxt.= " values "; 
-		$qtxt.= "('$id','$unixdato','$opg_art','$sjak','$sag_id','$ansat_navn','$man_trans',";
+		$qtxt.= "('$id','$unixdato','". db_escape_string($opg_art) ."','". db_escape_string($sjak) ."','" . (int)$sag_id . "','". db_escape_string($ansat_navn) ."','". db_escape_string($man_trans) ."',";
 		$qtxt.= "'". db_escape_string($stillads_til) ."','". db_escape_string($opgavenavn) ."',";
-		$qtxt.= "'". db_escape_string($opgavebeskrivelse) ."','$sjakid')";
+		$qtxt.= "'". db_escape_string($opgavebeskrivelse) ."','". db_escape_string($sjakid) ."')";
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 		// Her finder vi id fra sidste tjekskema
-		$r = db_fetch_array(db_select("select max(id) as id from tjekskema where hvem='$ansat_navn'",__FILE__ . " linje " . __LINE__));
+		$r = db_fetch_array(db_select("select max(id) as id from tjekskema where hvem='". db_escape_string($ansat_navn) ."'",__FILE__ . " linje " . __LINE__));
 		$tjekskema_id = $r['id'];
 		// Her indsættes 'status' og 'status_tekst' i tjekpunkter
 		for ($x=1;$x<=$tjekantal;$x++) {
 			if ($tjekliste_id[$x]) {
 				if (!isset($kontrolpunkt[$x])) $kontrolpunkt[$x] = 0;// Hvis checkbox value er tom, indsættes 0
-					db_modify("insert into tjekpunkter (assign_id,tjekliste_id,status,status_tekst,tjekskema_id) values ('$sag_id','$tjekliste_id[$x]','$kontrolpunkt[$x]','$status_tekst[$x]','$tjekskema_id')",__FILE__ . " linje " . __LINE__);
+					db_modify("insert into tjekpunkter (assign_id,tjekliste_id,status,status_tekst,tjekskema_id) values ('" . (int)$sag_id . "','" . (int)$tjekliste_id[$x] . "','" . (int)$kontrolpunkt[$x] . "','". db_escape_string($status_tekst[$x]) ."','" . (int)$tjekskema_id . "')",__FILE__ . " linje " . __LINE__);
 			
 			}
 		}
@@ -805,7 +811,7 @@ function arbejdsseddel() {
 			$sjakini = explode(", ", $nysjak);
 			// Query der henter id fra ansatte
 			for ($x=0;$x<count($sjakini);$x++) {
-				$r = db_fetch_array(db_select("select * from ansatte where initialer = '$sjakini[$x]'",__FILE__ . " linje " . __LINE__)); 
+				$r = db_fetch_array(db_select("select * from ansatte where initialer = '". db_escape_string($sjakini[$x]) ."'",__FILE__ . " linje " . __LINE__));
 				$sjakider[$x] = $r['id'];
 			}
 			// Her filtrerer vi array med ansatte id(er), og fjerner tomme keys i array
@@ -813,16 +819,16 @@ function arbejdsseddel() {
 			// Her splejses ansatte id(er) sammen til en streng
 			$sjakid = implode(";", $nysjakider);
 		}
-		$qtxt = "update tjekskema set datotid='$unixdato',opg_art='$opg_art',sjak='". db_escape_string($sjak) ."',";
-		$qtxt.= "man_trans='$man_trans',stillads_til='". db_escape_string($stillads_til) ."',opg_navn='$opgavenavn',";
+		$qtxt = "update tjekskema set datotid='$unixdato',opg_art='". db_escape_string($opg_art) ."',sjak='". db_escape_string($sjak) ."',";
+		$qtxt.= "man_trans='". db_escape_string($man_trans) ."',stillads_til='". db_escape_string($stillads_til) ."',opg_navn='". db_escape_string($opgavenavn) ."',";
 		$qtxt.= "opg_beskrivelse='". db_escape_string($opgavebeskrivelse) ."',";
-		$qtxt.= "sjakid='$sjakid' where id = '$tjekskema_id'";
+		$qtxt.= "sjakid='". db_escape_string($sjakid) ."' where id = '" . (int)$tjekskema_id . "'";
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 		// Her opdateres tjekpunkter. Hvis der ikke er et tjekpunkt_id indsættes nyt tjekpunkt 
 		for ($x=1;$x<=$tjekantal;$x++) {
 			if ($tjekliste_id[$x] && !$tjekpunkter_id[$x]) {
 				if (!isset($kontrolpunkt[$x])) $kontrolpunkt[$x] = 0;// Hvis checkbox value er tom, indsættes 0
-					db_modify("insert into tjekpunkter (assign_id,tjekliste_id,status,status_tekst,tjekskema_id) values ('$sag_id','$tjekliste_id[$x]','$kontrolpunkt[$x]','$status_tekst[$x]','$tjekskema_id')",__FILE__ . " linje " . __LINE__);
+					db_modify("insert into tjekpunkter (assign_id,tjekliste_id,status,status_tekst,tjekskema_id) values ('" . (int)$sag_id . "','" . (int)$tjekliste_id[$x] . "','" . (int)$kontrolpunkt[$x] . "','". db_escape_string($status_tekst[$x]) ."','" . (int)$tjekskema_id . "')",__FILE__ . " linje " . __LINE__);
 				} elseif ($tjekliste_id[$x]) {
 				if (!isset($kontrolpunkt[$x])) $kontrolpunkt[$x] = 0;// Hvis checkbox value er tom, indsættes 0
 					db_modify("update tjekpunkter set status='$kontrolpunkt[$x]' where id = '$tjekpunkter_id[$x]'",__FILE__ . " linje " . __LINE__);
@@ -889,7 +895,7 @@ function arbejdsseddel() {
 		//exit();
 		*/
 		$qtxt = "insert into tjekskema (tjekliste_id,datotid,sag_id,hvem,man_trans,stillads_til) values ";
-		$qtxt.= "('$tjekpunkt_id','$unixdato','$sag_id','$ansat_navn','$man_trans','".db_escape_string($stillads_til)."')";
+		$qtxt.= "('" . (int)$tjekpunkt_id . "','$unixdato','" . (int)$sag_id . "','".db_escape_string($ansat_navn)."','".db_escape_string($man_trans)."','".db_escape_string($stillads_til)."')";
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 		
 		$r = db_fetch_array(db_select("select max(id) as id from tjekskema",__FILE__ . " linje " . __LINE__));
