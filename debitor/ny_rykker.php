@@ -43,6 +43,7 @@
 // 20261225 CL/MMR SST-1275 A new dunning in a foreign currency takes the newest rate on or before the dunning date, not the oldest (the 20210507 fix covered only Ny rykker).
 //                 Both rate lookups use nr_cast() instead of ::INT, and the missing-rate alert names the dunning date.
 // 20261225 CL/MMR SST-1289 No rate on or before the dunning date: the account gets no dunning (nor next level) instead of the previous account's rate.
+//                 The automatic run checks the rate before it marks a standing reminder paid and books it, and leaves it as it is without one (dunning_rate(), dunning_rate_missing(); Codex round 1).
 // --------------------- Bekrivelse ------------------------
 // Ved generering af en rykker oprettes en ordre med art = R1. Hver ordre der indgår i rykkeren oprettes som en ordrelinje
 // hvor feltet enhed indeholder id fra openpost tabellen og serienr indeholder forfaldsdatoen,.Beskrivelse indeholde beskrivelse.
@@ -147,16 +148,18 @@ if ($konto_id[0]=="alle") {
 	$konto_antal=$x;
 	$rykker_id=array();
 	#finder aabne level_1 rykkere som har overskredet rykkerdato med ffdage2.og bogforer disse
-	$q=db_select("select id,konto_id from ordrer where art = 'R1' and status < '3' and ordredate < '$rykkerfrist2'",__FILE__ . " linje " . __LINE__);
+	$q=db_select("select id,konto_id,valuta from ordrer where art = 'R1' and status < '3' and ordredate < '$rykkerfrist2'",__FILE__ . " linje " . __LINE__);
 	while ($r=db_fetch_array($q)) {
+		if (dunning_rate_missing($r['valuta'], $rykkerdate)) continue; # left as it is (not paid, not booked) until the currency has a rate
 		$x++;
 		db_modify("update ordrer set betalt = 'on' where id = '$r[id]'",__FILE__ . " linje " . __LINE__); 
 		bogfor_rykker($r['id']);
 		$rykker_id[$x]=$r['id'];
 	}
 	#finder aabne level_2 rykkere som har overskredet rykkerdato med ffdage3.og bogforer disse
-	$q=db_select("select id,konto_id from ordrer where art = 'R2' and status < '3' and ordredate < '$rykkerfrist3' and betalt != 'on'",__FILE__ . " linje " . __LINE__);
+	$q=db_select("select id,konto_id,valuta from ordrer where art = 'R2' and status < '3' and ordredate < '$rykkerfrist3' and betalt != 'on'",__FILE__ . " linje " . __LINE__);
 	while ($r=db_fetch_array($q)) {
+		if (dunning_rate_missing($r['valuta'], $rykkerdate)) continue; # left as it is (not paid, not booked) until the currency has a rate
 		$x++;
 		db_modify("update ordrer set betalt = 'on' where id = '$r[id]'",__FILE__ . " linje " . __LINE__);
 		bogfor_rykker($r['id']);
@@ -203,16 +206,8 @@ for ($i=0; $i<=$konto_antal; $i++) {
 			$valuta=$r2['box3'];
 			$sprog=$r2['box4'];
 			if ($valuta && $valuta!='DKK') {
-				// The newest rate on or before the dunning date; nr_cast() instead of PostgreSQL's ::INT, so MySQL/MariaDB run it too.
-				$qtxt = "select valuta.kurs from valuta, grupper where grupper.art='VK' and grupper.box1='" . db_escape_string($valuta) . "' and ";
-				$qtxt.= "valuta.gruppe=" . nr_cast("grupper.kodenr") . " and valuta.valdate <= '$rykkerdate' order by valuta.valdate desc limit 1";
-				if ($r2= db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
-					$valutakurs=$r2['kurs'];
-				} else {
-					$tmp = dkdato($rykkerdate);
-					print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $tmp')\">";
-					continue; # no rate on or before the dunning date: no dunning for this account (it took the previous account's rate)
-				}
+				if (dunning_rate_missing($valuta, $rykkerdate)) continue; # no dunning for this account (it took the previous account's rate)
+				$valutakurs = dunning_rate($valuta, $rykkerdate);
 			} else {
 				$valuta='DKK';
 				$valutakurs=100;
@@ -302,15 +297,8 @@ for ($i=0; $i<=$konto_antal; $i++) {
 				continue;
 			}
 			if ($valuta && $valuta!='DKK') { #20140707
-				$qtxt = "select valuta.kurs from valuta, grupper where grupper.art='VK' and grupper.box1='" . db_escape_string($valuta) . "' and ";
-				$qtxt.= "valuta.gruppe=" . nr_cast("grupper.kodenr") . " and valuta.valdate <= '$rykkerdate' order by valuta.valdate desc limit 1"; # 20210507
-				if ($r2= db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
-					$valutakurs=$r2['kurs'];
-				} else {
-					$tmp = dkdato($rykkerdate);
-					print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $tmp')\">";
-					continue; # no rate on or before the dunning date: no dunning for this account (it took the previous account's rate)
-				}
+				if (dunning_rate_missing($valuta, $rykkerdate)) continue; # no next level for this reminder (it took the previous account's rate)
+				$valutakurs = dunning_rate($valuta, $rykkerdate); # 20210507
 			} else {
 				$valuta='DKK';
 				$valutakurs=100;
@@ -420,6 +408,40 @@ if ($topniveau) print "<BODY onLoad=\"javascript:alert('Topniveau nået for rykk
 print "<meta http-equiv=\"refresh\" content=\"0;URL=../includes/luk.php\">";
 
 #############################################################################
+/**
+ * The newest rate of a currency on or before a date (Valuta, grupper art 'VK'), as a dunning in that currency uses it.
+ * nr_cast() instead of PostgreSQL's ::INT, so MySQL/MariaDB run it too.
+ *
+ * @param string $valuta The currency code.
+ * @param string $date   The dunning date (Y-m-d).
+ * @return string|null The rate, or null when the currency has none on or before the date.
+ */
+function dunning_rate($valuta, $date) {
+	$qtxt = "select valuta.kurs from valuta, grupper where grupper.art='VK' and grupper.box1='" . db_escape_string($valuta) . "' and ";
+	$qtxt.= "valuta.gruppe=" . nr_cast("grupper.kodenr") . " and valuta.valdate <= '" . db_escape_string($date) . "' order by valuta.valdate desc limit 1";
+	$r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
+	return $r ? $r['kurs'] : null;
+}
+
+/**
+ * True when a dunning in this currency cannot be made on this date because the currency has no rate on or before it.
+ * Alerts once per currency. DKK (or no currency) never misses a rate.
+ *
+ * @param string|null $valuta The currency code.
+ * @param string      $date   The dunning date (Y-m-d).
+ * @return bool
+ */
+function dunning_rate_missing($valuta, $date) {
+	static $alerted = array();
+	if (!$valuta || $valuta == 'DKK' || dunning_rate($valuta, $date) !== null) return false;
+	if (!isset($alerted[$valuta])) {
+		$alerted[$valuta] = true;
+		$tmp = dkdato($date);
+		print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $tmp')\">";
+	}
+	return true;
+}
+
 function find_rente ($rentesats,$forfaldsdate,$amount) {
 	list($f_year,$f_month,$f_day)=explode("-",$forfaldsdate);
 	$year=date("Y");
