@@ -5,7 +5,8 @@
 // (includes/ordrefunc.php) and answers the new line's id, read as the newest line of the item on the order. When
 // opret_ordrelinje() refused the line (it returns its reason as text), that lookup still found an earlier line of the
 // same item, so the shop got that line's id and took the line as added; on an order without such a line it got null.
-// Now a refusal is answered with opret_ordrelinje()'s reason (UTF-8) and no line id. What opret_ordrelinje() prints
+// Now a refusal is answered with opret_ordrelinje()'s reason (UTF-8) and no line id, also a quantity too large to
+// write (opret_ordrelinje() prints an alert and still returns a sum there, so it signals the refusal explicitly). What opret_ordrelinje() prints
 // for a browser (the alert for an item group without a sales account) is caught by the API, so it no longer comes
 // before the JSON answer; browser callers still get it.
 //
@@ -125,12 +126,12 @@ final class RestShopLineRefusalTest extends CharacterizationTestCase
         return ($encoding['e'] ?? 'UTF8') === 'UTF8' ? $text : mb_convert_encoding($text, 'ISO-8859-15', 'UTF-8');
     }
 
-    /** @return int ordrer.id of a new open order without lines, at 25 % */
-    private function emptyOrder(): int
+    /** @return int ordrer.id of a new open order (art $art) without lines, at 25 % */
+    private function emptyOrder(string $art = 'DO'): int
     {
         $debtor = self::$fx->debtor();
         $this->debtors[] = (int)$debtor['id'];
-        $id = (int)self::$fx->order($debtor, [], ['status' => 0])['id'];
+        $id = (int)self::$fx->order($debtor, [], ['status' => 0, 'art' => $art])['id'];
         self::rows('UPDATE ordrer SET momssats = 25 WHERE id = $1', [$id]);
         return $id;
     }
@@ -140,7 +141,7 @@ final class RestShopLineRefusalTest extends CharacterizationTestCase
      *
      * @return array{answer:mixed, lines:list<array{id:string, antal:float, pris:float}>}
      */
-    private function shopLine(int $orderId, array $item, string $price = '100', string $encode = ''): array
+    private function shopLine(int $orderId, array $item, string $price = '100', string $encode = '', string $quantity = '1'): array
     {
         $res = self::runChild('run_rest_api.php', [json_encode([
             'db' => CharacterizationEnv::testDb(),
@@ -150,7 +151,7 @@ final class RestShopLineRefusalTest extends CharacterizationTestCase
             'saldi_ordre_id' => (string)$orderId,
             'stregkode' => $item['barcode'],
             'beskrivelse' => 'SST-1256 webshop',
-            'antal' => '1',
+            'antal' => $quantity,
             'pris' => $price,
             'lager' => '1',
             'rabat' => '0',
@@ -244,5 +245,61 @@ final class RestShopLineRefusalTest extends CharacterizationTestCase
         $this->assertCount(2, $second['lines'], 'a line at another price is a new line');
         $this->assertSame($second['lines'][1]['id'], (string)$second['answer'], 'answered with the new line\'s id');
         $this->assertSame($first['lines'][0], $second['lines'][0]);
+    }
+
+    /** @return array<string, array{string}> installation charset */
+    public static function encodings(): array
+    {
+        return ['UTF8' => ['UTF8'], 'LATIN9' => ['LATIN9']];
+    }
+
+    /** @return list<array{id:string, antal:float, pris:float}> the order's lines of the item */
+    private static function itemLines(int $orderId, array $item): array
+    {
+        return array_map(
+            static fn(array $r): array => ['id' => (string)$r['id'], 'antal' => (float)$r['antal'], 'pris' => (float)$r['pris']],
+            self::rows('SELECT id, antal, pris FROM ordrelinjer WHERE ordre_id = $1 AND vare_id = $2 ORDER BY id', [$orderId, $item['id']])
+        );
+    }
+
+    /**
+     * A quantity too large to write (opret_ordrelinje() prints an alert, writes nothing and still returns a sum): on an empty
+     * order, after an earlier line, and on a PO where the merged quantity reaches the limit. Each is answered with the reason
+     * twice, nothing changes, and a valid unit afterwards is answered with its line's id.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('encodings')]
+    public function test_a_quantity_too_large_is_answered_with_the_reason(string $encode): void
+    {
+        $item = $this->item('SST1256-Q' . $encode);
+
+        $orderId = $this->emptyOrder();
+        foreach ([1, 2] as $try) {
+            $result = $this->shopLine($orderId, $item, '100', $encode, '100000000000');
+            $this->assertSame('Antal (100.000.000.000,00) er for stort, reducer antal', $result['answer'], "empty order, try $try");
+            $this->assertSame([], $result['lines'], "empty order, try $try: no line");
+        }
+        $valid = $this->shopLine($orderId, $item, '100', $encode);
+        $this->assertCount(1, $valid['lines']);
+        $this->assertSame($valid['lines'][0]['id'], (string)$valid['answer'], 'a valid unit afterwards gets its id');
+
+        $orderId = $this->emptyOrder();
+        $first = $this->shopLine($orderId, $item, '100', $encode);
+        foreach ([1, 2] as $try) {
+            $result = $this->shopLine($orderId, $item, '100', $encode, '100000000000');
+            $this->assertSame('Antal (100.000.000.000,00) er for stort, reducer antal', $result['answer'], "after an earlier line, try $try");
+            $this->assertSame($first['lines'], $result['lines'], "after an earlier line, try $try: unchanged");
+        }
+
+        $orderId = $this->emptyOrder('PO');
+        $first = $this->shopLine($orderId, $item, '100', $encode);
+        $this->assertCount(1, $first['lines']);
+        foreach ([1, 2] as $try) {
+            $result = $this->shopLine($orderId, $item, '100', $encode, '99999999999');
+            $this->assertSame('Antal (100.000.000.000,00) er for stort, reducer antal', $result['answer'], "PO merge reaching the limit, try $try");
+            $this->assertSame($first['lines'], self::itemLines($orderId, $item), "PO merge, try $try: unchanged");
+        }
+        $more = $this->shopLine($orderId, $item, '100', $encode);
+        $this->assertSame($first['lines'][0]['id'], (string)$more['answer'], 'a valid unit afterwards is merged into the line and answered with its id');
+        $this->assertSame(2.0, self::itemLines($orderId, $item)[0]['antal']);
     }
 }
