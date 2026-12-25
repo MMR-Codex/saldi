@@ -4,6 +4,8 @@
 //                 Op, Ned and the surcharge columns were cut to whole numbers on Gem by an (int) cast, so «2,5» was saved as 2 and the slip paid half a unit too little.
 //                 The columns hold three decimals, and the list shows a saved «2.5» as «2,5».
 //                 The test opens an akkordafregning with one piecework line through the page (support/run_loen_page.php), types decimal quantities and presses Gem the way the browser posts the form.
+//                 It also types a quantity on an item without a line, and saves the reopened slip once more.
+//                 The items are priced and their numbers start with zeros; a second test saves an item whose description has an apostrophe, as the save loop casts the ids and escapes the item text and number.
 //
 // Requires the docker-compose stack - skips cleanly otherwise.
 
@@ -49,11 +51,12 @@ final class LoenDecimalQuantityTest extends CharacterizationTestCase
     }
 
     /**
-     * An open akkordafregning on a case task with one piecework line (Op 1 at 100,00, Ned 1 at 50,00) of a list type 93410 item.
+     * An open akkordafregning on a case task, list type 93410, with two priced items: $text (item 007, Op 100,00, Ned 50,00)
+     * with a piecework line of Op 1 and Ned 1, and «Bjælke» (item 0042, Op 20,00) without a line.
      *
-     * @return array{0: int, 1: int} The akkordafregning (loen.id) and its piecework line (loen_enheder.id).
+     * @return array{0: int, 1: int, 2: int} The akkordafregning (loen.id), the line (loen_enheder.id) and the item without a line (varer.id).
      */
-    private function akkordafregning(): array
+    private function akkordafregning(string $text): array
     {
         $sag = $this->insert('sager', ['sagsnr' => '934101', 'firmanavn' => 'Testsag', 'status' => 'Ordre modtaget']);
         $opg = $this->insert('opgaver', ['assign_id' => $sag, 'assign_to' => 'sager', 'nr' => 1, 'beskrivelse' => 'Opgave', 'status' => 'Aktiv']);
@@ -64,10 +67,11 @@ final class LoenDecimalQuantityTest extends CharacterizationTestCase
             'ansatte' => '', 'fordeling' => '', 'timer' => '', 't50pct' => '', 't100pct' => '', 'loen' => '', 'skur' => '', 'mentor' => '', 'korsel' => '', 'datoer' => '',
         ]);
         $this->insert('grupper', ['art' => 'VG', 'kodenr' => '93410', 'beskrivelse' => 'Facade', 'box10' => 'on']);
-        $vare = $this->insert('varer', ['varenr' => 'sf34dec', 'beskrivelse' => 'Akkordlinje', 'gruppe' => 93410]);
-        $line = $this->insert('loen_enheder', ['loen_id' => $akk, 'vare_id' => $vare, 'varenr' => 'sf34dec', 'tekst' => '93410|Akkordlinje',
+        $vare = $this->insert('varer', ['varenr' => '007', 'beskrivelse' => $text, 'gruppe' => 93410, 'montage' => 100, 'demontage' => 50]);
+        $bjaelke = $this->insert('varer', ['varenr' => '0042', 'beskrivelse' => 'Bjælke', 'gruppe' => 93410, 'montage' => 20, 'demontage' => 10]);
+        $line = $this->insert('loen_enheder', ['loen_id' => $akk, 'vare_id' => $vare, 'varenr' => '007', 'tekst' => "93410|$text",
             'op' => 1, 'pris_op' => 100, 'ned' => 1, 'pris_ned' => 50]);
-        return [$akk, $line];
+        return [$akk, $line, $bjaelke];
     }
 
     /** Run the page; the error page and fatal errors fail the test. */
@@ -115,29 +119,74 @@ final class LoenDecimalQuantityTest extends CharacterizationTestCase
         return $fields;
     }
 
+    /** The row index of the item on the form, found by its hidden vare_id. */
+    private static function rowOf(array $form, int $vare): int
+    {
+        $z = array_search((string)$vare, array_map('strval', $form['vare_id'] ?? []), true);
+        self::assertNotFalse($z, "item $vare is on the form");
+        return (int)$z;
+    }
+
+    /** «Lønlinjer ialt» under the piecework list. */
+    private static function listTotal(string $html): ?string
+    {
+        return preg_match('#Lønlinjer ialt:</b></td>\s*<td[^>]*><b>([^<]*)</b>#u', $html, $m) ? $m[1] : null;
+    }
+
     public function testGemKeepsDecimalQuantities(): void
     {
-        [$akk, $line] = $this->akkordafregning();
+        [$akk, $line, $bjaelke] = $this->akkordafregning('Rør');
         $form = self::formFields($this->page(http_build_query(['funktion' => 'ret_loen', 'id' => $akk])));
         $this->assertSame((string)$akk, $form['id'] ?? null, 'the form carries the slip id');
-        $this->assertArrayHasKey('op', $form, 'the form has the Op column');
-        $z = array_search('1', array_map('strval', $form['op']), true);
-        $this->assertNotFalse($z, 'the piecework line is on the form with Op 1: ' . json_encode($form['op']));
+        $z = array_search((string)$line, array_map('strval', $form['enhed_id'] ?? []), true);
+        $this->assertNotFalse($z, 'the piecework line is on the form: ' . json_encode($form['enhed_id'] ?? null));
+        $b = self::rowOf($form, $bjaelke);
 
         $form['op'][$z] = '2,5';
         $form['ned'][$z] = '1,25';
         $form['op_30'][$z] = '0,5';
+        $form['op'][$b] = '1,5';
         $this->page('funktion=ret_loen', $form + ['gem' => 'Gem']);
 
-        $row = self::one("SELECT op, ned, op_30 FROM loen_enheder WHERE id = $1", [$line]);
-        $this->assertNotNull($row, 'the piecework line is kept');
+        $expected = [
+            'line' => ['op' => '2.500', 'ned' => '1.250', 'op_30' => '0.500', 'tekst' => '93410|Rør', 'varenr' => '007'],
+            'new line' => ['op' => '1.500', 'ned' => '0.000', 'op_30' => '0.000', 'tekst' => '93410|Bjælke', 'varenr' => '0042'],
+            'shown op' => '2,5',
+            'total' => '357,50',
+        ];
+        $actual = function (string $html) use ($akk, $line, $bjaelke): array {
+            $row = self::one("SELECT op, ned, op_30, tekst, varenr FROM loen_enheder WHERE id = $1", [$line]);
+            $new = self::one("SELECT op, ned, coalesce(op_30, 0)::numeric(15,3)::text AS op_30, tekst, varenr FROM loen_enheder WHERE loen_id = $1 AND vare_id = $2", [$akk, $bjaelke]);
+            preg_match('/name="op\\[(\\d+)\\]" value="2,5"/', $html, $shown);
+            return [
+                'line' => $row,
+                'new line' => $new,
+                'shown op' => $shown ? '2,5' : null,
+                'total' => self::listTotal($html),
+            ];
+        };
+        // one comparison, so a failing run shows every saved value, what the reopened slip shows and its total:
+        // 2,5 x 100,00 + 1,25 x 50,00 + 0,5 x 100,00 x 30 % + 1,5 x 20,00 = 357,50
         $html = $this->page(http_build_query(['funktion' => 'ret_loen', 'id' => $akk]));
-        preg_match('/name="op\\[' . $z . '\\]" value="([^"]*)"/', $html, $shown);
-        // one comparison, so a failing run shows every saved quantity and what the reopened slip shows
-        $this->assertSame(
-            ['op' => '2.500', 'ned' => '1.250', 'op_30' => '0.500', 'shown op' => '2,5'],
-            ['op' => $row['op'], 'ned' => $row['ned'], 'op_30' => $row['op_30'], 'shown op' => $shown[1] ?? null],
-            'Gem saves Op «2,5», Ned «1,25» and Op 30% «0,5» as typed, and the reopened slip shows Op «2,5»'
-        );
+        $this->assertSame($expected, $actual($html), 'Gem saves the typed quantities, a new line with the item number with its zeros, and the slip shows them');
+
+        // a second Gem of the reopened slip keeps everything
+        $again = self::formFields($html);
+        $this->page('funktion=ret_loen', $again + ['gem' => 'Gem']);
+        $html = $this->page(http_build_query(['funktion' => 'ret_loen', 'id' => $akk]));
+        $this->assertSame($expected, $actual($html), 'a second Gem keeps the quantities and the total');
+    }
+
+    public function testAnItemDescriptionWithAnApostropheIsSaved(): void
+    {
+        [$akk, $line] = $this->akkordafregning("Kim's rør");
+        $form = self::formFields($this->page(http_build_query(['funktion' => 'ret_loen', 'id' => $akk])));
+        $z = array_search((string)$line, array_map('strval', $form['enhed_id'] ?? []), true);
+        $this->assertNotFalse($z, 'the piecework line is on the form');
+        $form['op'][$z] = '3';
+        $html = $this->page('funktion=ret_loen', $form + ['gem' => 'Gem']);
+        $this->assertFalse(str_contains($html, 'Uforudset hændelse'), 'Gem gives no database error');
+        $row = self::one("SELECT op, tekst, varenr FROM loen_enheder WHERE id = $1", [$line]);
+        $this->assertSame(['op' => '3.000', 'tekst' => "93410|Kim's rør", 'varenr' => '007'], $row, 'the line is saved with its item text');
     }
 }
