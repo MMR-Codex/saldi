@@ -107,6 +107,7 @@
 //                 The employee lookups ($ansat_...) escape the order's reference, so an apostrophe in it no longer gives a database error.
 // 20261225 CL/MMR SST-1329 kontoprint() picks a range of account numbers as numbers: the text comparison took 1000-1999 into a print of 100-200.
 //                 kontoprint() includes formularimport.php with __DIR__.
+//                 Whole account numbers are compared digit by digit, so a long number is not rounded as a float (Codex round 1).
 
 require_once __DIR__ . '/formFuncIncludes/htmlStyle.php';
 require_once __DIR__ . '/formFuncIncludes/htmlLayoutVersion.php';
@@ -2971,6 +2972,16 @@ if (!function_exists('kontoprint')) {
 		$konto_id = array();
 		$x = 0;
 		$numericRange = null;
+		// Two numeric account numbers compared as numbers. Whole numbers are compared digit by digit (leading zeros
+		// dropped, the longer number is the larger), so a long account number is not rounded as a float would be.
+		$compareAccountNumbers = static function (string $a, string $b): int {
+			if (ctype_digit($a) && ctype_digit($b)) {
+				$a = ltrim($a, '0');
+				$b = ltrim($b, '0');
+				return strlen($a) <=> strlen($b) ?: strcmp($a, $b) <=> 0;
+			}
+			return (float)$a <=> (float)$b;
+		};
 		if (is_numeric($konto_fra)) {
 			#20161124
 			// SST-819 This compared $konto_fra with itself, so it was never true and the range
@@ -2992,7 +3003,7 @@ if (!function_exists('kontoprint')) {
 					// kontonr is a text column, so kontonr >= '100' and kontonr <= '200' also took 1000-1999. A range of
 					// numbers picks the accounts whose number lies in it as a number, in the order of the account card on
 					// the screen (rapportfunc.php kontokort()); the loop below skips the others.
-					$numericRange = array((float)$konto_fra, (float)$konto_til);
+					$numericRange = array(trim((string)$konto_fra), trim((string)$konto_til));
 					$qtxt = "select id,gruppe,kontonr from adresser where art = '$kontoart_esc' and (lukket is null or lukket != 'on') order by kontonr";
 				} else {
 					$qtxt = "select id,gruppe from adresser where kontonr>='$konto_fra_esc' and kontonr<='$konto_til_esc' and art = '$kontoart_esc' and (lukket is null or lukket != 'on')";
@@ -3011,7 +3022,7 @@ if (!function_exists('kontoprint')) {
 		while ($r = db_fetch_array($q)) {
 			if ($numericRange) {
 				$number = trim((string)$r['kontonr']);
-				if (!is_numeric($number) || (float)$number < $numericRange[0] || (float)$number > $numericRange[1]) {
+				if (!is_numeric($number) || $compareAccountNumbers($number, $numericRange[0]) < 0 || $compareAccountNumbers($number, $numericRange[1]) > 0) {
 					continue;
 				}
 			}
