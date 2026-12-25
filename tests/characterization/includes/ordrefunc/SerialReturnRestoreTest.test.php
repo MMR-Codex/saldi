@@ -22,6 +22,7 @@
 // 20261225 CL/MMR SST-1247 A second POS or '0'-flag return of a line whose serial number is back stops without saving; a POS return without marks is delivered as before (Codex round 7).
 // 20261225 CL/MMR SST-1247 With batch control the return line's $serienr text shows its serial numbers (Codex round 8).
 // 20261225 CL/MMR SST-1247 The sale line's $serienr text keeps its serial numbers after a return; partial returns show their own (Codex round 9).
+// 20261225 CL/MMR SST-1247 Another position's text lists only its own serial numbers (Codex round 10).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -634,10 +635,30 @@ final class SerialReturnRestoreTest extends CharacterizationTestCase
         self::assertSame(['SN-A', 'SN-B'], $this->inStock($item));
     }
 
-    /** The text of the order's line 1 with its variables filled in by includes/var2str.php. */
-    private function lineText(int $orderId, string $text): string
+    /** A serial item on position 2 of the sale, a plain item on position 1: each position's text lists only its own. */
+    public function testTheTextOfAnotherPositionListsOnlyItsOwnSerialNumbers(): void
     {
-        return $this->runChildJson('run_var2str.php', [$orderId, 1, $text, CharacterizationEnv::testDb()])['text'];
+        $debtor = self::$fx->debtor();
+        $item = $this->serialItem(true);
+        $plain = self::$fx->item(['salgspris' => 100]);
+        $sale = self::$fx->order($debtor, [['item' => $plain, 'antal' => 1], ['item' => $item, 'antal' => 1]], ['status' => 3]);
+        $saleLine = self::lineIds($sale['id'])[1];
+        self::rows("UPDATE ordrelinjer SET serienr = 'on', leveret = antal WHERE id = $1", [$saleLine]);
+        self::rows('INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, $2, 0, 1, $3)', [$item['id'], $saleLine, 'SN-P2']);
+        $note = $this->returnOrder($debtor, $item, [$saleLine], 'DK');
+        $this->markForReturn($item, ['SN-P2'], $saleLine);
+
+        self::assertSame('OK', $this->deliver($note, 'page')['returned']);
+
+        self::assertSame('Solgt SN-P2', $this->lineText($sale['id'], 'Solgt $serienr', 2));
+        self::assertSame('Solgt ', $this->lineText($sale['id'], 'Solgt $serienr', 1));
+        self::assertSame('Retur SN-P2', $this->lineText($note, 'Retur $serienr'));
+    }
+
+    /** The text of the order's line on position $posnr with its variables filled in by includes/var2str.php. */
+    private function lineText(int $orderId, string $text, int $posnr = 1): string
+    {
+        return $this->runChildJson('run_var2str.php', [$orderId, $posnr, $text, CharacterizationEnv::testDb()])['text'];
     }
 
     /**
