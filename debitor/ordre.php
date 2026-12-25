@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -317,6 +317,7 @@
 // 20261218 CL/MMR Merged master into MB-178.
 // 20261223 CL/MMR SST-1063 Review: the alert for a line that could not be added converts its text from ISO-8859-15 only when it is not valid UTF-8.
 //                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
+// 20261225 CL/MMR SST-1336 Kreditér gives the credit note the invoice's percentage surcharge (ordrer.procenttillag), so invoicing it credits the surcharge too.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -2471,9 +2472,13 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 		// 20261119 A credit note keeps the credited order's reverse charge (ordrer.omvbet), as Del ordre and Kopier do.
 		// Without it the credit note drew no O/B box, its save cleared the lines' omvbet, and it credited VAT the invoice never charged.
 		$nyOmvbet = '';
+		// SST-1336 ... and its percentage surcharge (ordrer.procenttillag), which bogfor() adds as a line when the credit note is invoiced;
+		// the surcharge line itself is not copied (the line copy below skips it), so without it the credit note credited the goods only.
+		$nyProcenttillag = 'NULL'; // a new order made here keeps no surcharge of its own, as before
 		if (strstr($b_submit, 'Kred') && $kred_ord_id) {
-			$kredRow = db_fetch_array(db_select("select omvbet from ordrer where id = '" . (int)$kred_ord_id . "'", __FILE__ . " linje " . __LINE__));
+			$kredRow = db_fetch_array(db_select("select omvbet, procenttillag from ordrer where id = '" . (int)$kred_ord_id . "'", __FILE__ . " linje " . __LINE__));
 			if ($kredRow && $kredRow['omvbet']) $nyOmvbet = 'on';
+			if ($kredRow) $nyProcenttillag = "'" . (float)$kredRow['procenttillag'] . "'";
 		}
 		$qtxt = "INSERT INTO ordrer (";
 		$qtxt .= "ordrenr, konto_id, kontonr, kundeordnr, firmanavn, addr1, addr2, postnr, ";
@@ -2481,14 +2486,14 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 		$qtxt .= "lev_bynavn, lev_kontakt, lev_land, lev_email, betalingsdage, betalingsbet, ";
 		$qtxt .= "cvrnr, ean, institution, email, mail_fakt, phone, notes, art, ordredate,";
 		$qtxt .= " momssats, status, ref,performed_by, lev_adr, valuta, projekt, sprog, pbs, afd, restordre, ";
-		$qtxt .= "felt_1, felt_2, felt_3, felt_4, felt_5, vis_lev_addr, omvbet";
+		$qtxt .= "felt_1, felt_2, felt_3, felt_4, felt_5, vis_lev_addr, omvbet, procenttillag";
 		$qtxt .= ") VALUES (";
 		$qtxt .= "'$ordrenr', '$konto_id', '$kontonr', '$kundeordnr', '$firmanavn', '$addr1', '$addr2', '$postnr', ";
 		$qtxt .= "'$bynavn', '$land', '$kontakt', '$lev_firmanavn', '$lev_addr1', '$lev_addr2', '$lev_postnr', ";
 		$qtxt .= "'$lev_bynavn', '$lev_kontakt', '$lev_land', '$lev_email', '" . (int) $betalingsdage . "', '" . db_escape_string((string) $betalingsbet) . "', ";
 		$qtxt .= "'$cvrnr', '$ean', '$institution', '$email', '" . db_escape_string((string) $mail_fakt) . "', '" . db_escape_string((string) $phone) . "', '$notes', '" . db_escape_string((string) $art) . "', '$ordredate', ";
 		$qtxt .= "'" . (float) $momssats . "', " . (int) $status . ", '" . db_escape_string((string) $ref) . "','" . db_escape_string((string) $performed_by) . "', '" . db_escape_string((string) $lev_adr) . "', '" . db_escape_string((string) $valuta) . "', '" . db_escape_string((string) $masterprojekt) . "', '" . db_escape_string((string) $formularsprog) . "', '" . db_escape_string((string) $pbs) . "', '$afd', ";
-		$qtxt .= "'0', '$felt_1', '$felt_2', '$felt_3', '$felt_4', '$felt_5', '$vis_lev_addr', '$nyOmvbet')";
+		$qtxt .= "'0', '$felt_1', '$felt_2', '$felt_3', '$felt_4', '$felt_5', '$vis_lev_addr', '$nyOmvbet', $nyProcenttillag)";
 		db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 
 		# Porto vare system
