@@ -300,18 +300,28 @@ require_once __DIR__ . '/kassekladde_includes/columnLayout.php';
 require_once __DIR__ . '/kassekladde_includes/journalHistory.php';
 
 /**
- * SST-1291 Whether a new journal line holds data of its own beyond Bilag, Dato and Beskrivelse: a Fakturanr., an
- * amount other than 0, an Afdeling or a Projekt. The two clean-ups after "=" (an auto-generated line of a balanced
- * voucher, and a saved line without accounts) that drop a line repeating the line above never drop such a line.
+ * SST-1291 Whether a journal line in the save holds data of its own beyond Bilag, Dato and Beskrivelse: a
+ * Fakturanr. (also "0"), an amount that is not zero (also one that is not a valid number yet, so it reaches the
+ * validation), an Afdeling, a Projekt, a Forfaldsdato, a betalings-id or a Medarbejder. The clean-ups of the save
+ * that drop a line repeating the line above never drop such a line.
  *
- * @param string $faktura the line's Fakturanr.
- * @param string $belob   the line's amount as typed (Danish or US decimals)
- * @param string $afd     the line's Afdeling
- * @param string $projekt the line's Projekt
+ * @param string $faktura      Fakturanr.
+ * @param string $belob        the amount as typed
+ * @param string $afd          Afdeling
+ * @param string $projekt      Projekt
+ * @param string $forfaldsdato Forfaldsdato
+ * @param string $betalId      betalings-id
+ * @param string $ansat        Medarbejder
  * @return bool
  */
-function kkLineHasOwnData($faktura, $belob, $afd, $projekt) {
-	return (string)$faktura !== '' || afrund((float)usdecimal((string)$belob), 2) != 0 || (string)$afd !== '' || (string)$projekt !== '';
+function kkLineHasOwnData($faktura, $belob, $afd, $projekt, $forfaldsdato, $betalId, $ansat) {
+	foreach (array($faktura, $afd, $projekt, $forfaldsdato, $betalId, $ansat) as $value) {
+		if (trim((string)$value) !== '') {
+			return true;
+		}
+	}
+	$belob = trim((string)$belob);
+	return $belob !== '' && !preg_match('/^[-+]?0*(?:[.,]0*)?$/', $belob); // only a written zero is no amount
 }
 
 require_once __DIR__ . '/kassekladde_includes/invoiceReuse.php';
@@ -1364,21 +1374,21 @@ if ($_POST) {
 		$betal_id[$x] = trim(if_isset($_POST[$y], ''));
 		# SST-1291 the line above as typed: by now its values are escaped for SQL (where it was staged, below). "=" copies
 		# from it, and the clean-ups that drop a line repeating the line above compare Beskrivelse with it, so both sides
-		# are compared as typed. A line with an Afdeling or Projekt is not dropped here either (Fakturanr. and amount already kept it).
+		# are compared as typed. None of them drops a line with data of its own (kkLineHasOwnData()).
 		$kkAbove = if_array($kkTyped, $x - 1);
 		$kkTextAbove = ifset($kkAbove, 'beskrivelse', ifset($beskrivelse, $x - 1, ''));
 		if (is_numeric($bilag[$x])) { #20230302 - you can't subtract 1 from a string
 			if (
 				$submit != 'lookup' && (!$bilag[$x] || $bilag[$x] == $bilag[$x - 1] || $bilag[$x] - 1 == $bilag[$x - 1])
 				&& (!$dato[$x] || $dato[$x] == $dato[$x - 1]) && (!$beskrivelse[$x] || $beskrivelse[$x] == $kkTextAbove)
-				&& !$d_type[$x] && !$k_type[$x] && !$debet[$x] && !$kredit[$x] && !$faktura[$x] && !$belob[$x] && !$afd[$x] && !$projekt[$x]
+				&& !$d_type[$x] && !$k_type[$x] && !$debet[$x] && !$kredit[$x] && !$belob[$x] && !kkLineHasOwnData($faktura[$x], $belob[$x], $afd[$x], $projekt[$x], $forfaldsdato[$x], $betal_id[$x], $ansat[$x])
 			) {
 				$bilag[$x] = '-'; #20170418
 				$dato[$x] = ''; # 20251217 Clear date when row marked for deletion - fixes empty rows showing date/amount/currency
 			} elseif (
 				$submit != 'lookup' && (!$bilag[$x] || $bilag[$x] == $bilag[$x - 1]) && (!$dato[$x] || $dato[$x] == $dato[$x - 1])
 				&& (!$beskrivelse[$x] || $beskrivelse[$x] == $kkTextAbove) && !$d_type[$x] && !$k_type[$x] && !$debet[$x]
-				&& !$kredit[$x] && !$faktura[$x] && !$belob[$x] && !$afd[$x] && !$projekt[$x]
+				&& !$kredit[$x] && !$belob[$x] && !kkLineHasOwnData($faktura[$x], $belob[$x], $afd[$x], $projekt[$x], $forfaldsdato[$x], $betal_id[$x], $ansat[$x])
 			) {
 				$bilag[$x] = '-'; #20230302
 				$dato[$x] = ''; # 20251217 Clear date when row marked for deletion - fixes empty rows showing date/amount/currency
@@ -1421,7 +1431,7 @@ if ($_POST) {
 		if ($kredit[$x])                     $kontrolsum       = $kontrolsum - $dkkamount[$x];
 		$bilagssum[$x] = $kontrolsum;
 		# fjerner autogenererede linjer hvis bilaget er i balance
-		if (!$kontrolsum && !$d_type[$x] && !$k_type[$x] && !$debet[$x] && !$kredit[$x] && $bilag[$x] == $bilag[$x - 1] && $dato[$x] == $dato[$x - 1] && $beskrivelse[$x] == $kkTextAbove && !kkLineHasOwnData($faktura[$x], $belob[$x], $afd[$x], $projekt[$x])) {
+		if (!$kontrolsum && !$d_type[$x] && !$k_type[$x] && !$debet[$x] && !$kredit[$x] && $bilag[$x] == $bilag[$x - 1] && $dato[$x] == $dato[$x - 1] && $beskrivelse[$x] == $kkTextAbove && !kkLineHasOwnData($faktura[$x], $belob[$x], $afd[$x], $projekt[$x], $forfaldsdato[$x], $betal_id[$x], $ansat[$x])) {
 			$bilag[$x] = "-";
 			$dato[$x] = ''; # 20251217 Clear date when row marked for deletion - fixes empty rows showing date/amount/currency
 		}
@@ -1675,7 +1685,7 @@ if ($_POST) {
 			$x >1 && $id[$x] && !$debet[$x] && !$kredit[$x]
 			&& $bilag[$x] == $bilag[$x - 1]
 			&& $dato[$x] == $dato[$x - 1]
-			&& $beskrivelse[$x] == $kkTextAbove && !kkLineHasOwnData($faktura[$x], $belob[$x], $afd[$x], $projekt[$x])
+			&& $beskrivelse[$x] == $kkTextAbove && !kkLineHasOwnData($faktura[$x], $belob[$x], $afd[$x], $projekt[$x], $forfaldsdato[$x], $betal_id[$x], $ansat[$x])
 		) { #20210920
 			$bilag[$x] = '-';
 		}
