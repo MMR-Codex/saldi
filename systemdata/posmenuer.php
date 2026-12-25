@@ -58,6 +58,7 @@
 // 20261004 SS Shown inside the settings frame (top.php) with the Kasse tab list and breadcrumb, instead of its own Close header.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261225 CL/MMR SST-1296 Saving an item button writes the Pris field and Til-/fravalg back to the item only when the button already held that item and the clerk changed them; a new button no longer sets the price to 0.
+//                 The button's item is found once (findOpenItemByNumber(), escaped, letter case ignored); the item list fills Pris with VAT like the field.
 @session_start();
 $s_id = session_id();
 $title = "POS menuer";
@@ -78,6 +79,16 @@ $icon_back = '<svg xmlns="http://www.w3.org/2000/svg" width="20px" height="20px"
 $buttonTextArr = setAccordinglyLanguage();
 
 /**
+ * The open item with this item number, as a Varenr button finds it (letter case ignored), or false.
+ *
+ * @return array<string, mixed>|false
+ */
+function findOpenItemByNumber(string $varenr) {
+	$qtxt = "select * from varer where lower(varenr) = lower('" . db_escape_string($varenr) . "') and lukket != 'on'";
+	return db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+}
+
+/**
  * Writes an item button's Pris field and Til-/fravalg choice back to its item.
  *
  * Both are drawn only for a button that already holds an item, filled from that item (where $d == 1 below). They are
@@ -89,11 +100,13 @@ $buttonTextArr = setAccordinglyLanguage();
  * @param string $folgevarer the Til-/fravalg choice: "-<menu number>" or "-" for none
  */
 function saveItemButtonItemFields(int $menuId, int $row, int $col, string $butvnr, string $localPrice, string $folgevarer): void {
-	$qtxt = "select v.id, v.salgspris, v.folgevare from pos_buttons b join varer v on v.id = b.vare_id ";
-	$qtxt .= "where b.menu_id = '$menuId' and b.row = '$row' and b.col = '$col' ";
-	$qtxt .= "and b.funktion = '1' and lower(v.varenr) = lower('" . db_escape_string($butvnr) . "')";
-	if (!$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+	if (!$r = findOpenItemByNumber($butvnr)) {
 		return;
+	}
+	$qtxt = "select id from pos_buttons where menu_id = '$menuId' and row = '$row' and col = '$col' ";
+	$qtxt .= "and funktion = '1' and vare_id = '" . (int) $r['id'] . "'";
+	if (!db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+		return; // a new button, or one given another item
 	}
 	$itemSet = array();
 	$price = usdecimal($localPrice, 2);
@@ -288,8 +301,7 @@ if ($menuvalg == 'ny') {
 		$buttxt = db_escape_string($buttxt);
 		$buttxt = str_replace("<br>", "\n", $buttxt);
 		if ($butfunc == 1) {
-			$qtxt = "select * from varer where lower(varenr)='" . strtolower($butvnr) . "' and lukket !='on'";
-			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+			$r = findOpenItemByNumber((string) $butvnr);
 			if (!$buttxt)
 				$buttxt = db_escape_string($r['beskrivelse']);
 			$butvnr = (int) $r['id'];
@@ -1029,7 +1041,7 @@ while ($r = db_fetch_array($q)) {
       onclick='
         document.getElementsByName(\"butvnr\")[0].value=\"$r[varenr]\"; 
         document.getElementsByName(\"buttxt\")[0].value=\"$r[beskrivelse]\"; 
-        document.getElementsByName(\"localPrice\")[0].value=\"" . dkDecimal($r["salgspris"]) . "\"; 
+        if (document.getElementsByName(\"localPrice\")[0]) document.getElementsByName(\"localPrice\")[0].value=\"" . dkDecimal($r["salgspris"] * 1.25) . "\";
         close_menu_popup(); 
       '
     >
