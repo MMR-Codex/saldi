@@ -18,6 +18,7 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  *
  * History:
  * 20261225 CL/MMR SST-1317 Created.
+ * 20261225 CL/MMR SST-1317 A typed line break and a typed backslash with n are told apart in the answer (Codex round 1).
  */
 final class PosVoucherStatusTest extends CharacterizationTestCase
 {
@@ -44,7 +45,7 @@ final class PosVoucherStatusTest extends CharacterizationTestCase
 	public function test_a_number_that_cannot_be_a_gift_card_answers_not_found_without_a_database_error(): void
 	{
 		$got = [];
-		foreach (['', '   ', 'abc', "12'3", '12 34', '1e5', '-5', '123456789012345678901234567890'] as $number) {
+		foreach (['', '   ', 'abc', "12'3", '12 34', "12\r\n34", '12\\n34', '1e5', '-5', '123456789012345678901234567890'] as $number) {
 			$res = $this->checkStatus($number);
 			$got[$number] = [$res['dbError'], $res['alerts']];
 		}
@@ -56,6 +57,9 @@ final class PosVoucherStatusTest extends CharacterizationTestCase
 				'abc' => [false, ['Gavekortnummer: abc: ikke fundet!']],
 				"12'3" => [false, ["Gavekortnummer: 12'3: ikke fundet!"]],
 				'12 34' => [false, ['Gavekortnummer: 12 34: ikke fundet!']],
+				// a real line break is shown as one, a typed backslash and n as those two characters
+				"12\r\n34" => [false, ["Gavekortnummer: 12\r\n34: ikke fundet!"]],
+				'12\\n34' => [false, ['Gavekortnummer: 12\\n34: ikke fundet!']],
 				'1e5' => [false, ['Gavekortnummer: 1e5: ikke fundet!']],
 				'-5' => [false, ['Gavekortnummer: -5: ikke fundet!']],
 				'123456789012345678901234567890' => [false, ['Gavekortnummer: 123456789012345678901234567890: ikke fundet!']],
