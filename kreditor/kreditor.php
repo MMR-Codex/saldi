@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---------------kreditor/kreditor.php---ver 5.1.1------2026-12-06----
+// ---------------kreditor/kreditor.php---ver 5.1.1------2026-12-25----
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -38,6 +38,7 @@
 #ob_start();
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261206 GEM/LH Removed unused getStatusOptions().
+// 20261225 CL/MMR SST-1270 The search over «Ansvarlig» looks for the employees' initials; it compared the employee id (an integer) with ILIKE, which PostgreSQL refuses.
 @session_start();
 $s_id = session_id();
 
@@ -337,9 +338,10 @@ $grid_data = array(
                 return getEmployeeInitials();
             },
 			 'generateSearch' => function($column, $term) {
-				$field = $column['sqlOverride'] == '' ? $column['field'] : $column['sqlOverride'];
-				$term = db_escape_string($term);
-				return "{$field} ILIKE '%$term%'";
+				// The column shows initials, but kontoansvarlig holds the employee's id (an integer, which ILIKE refuses):
+				// search the initials of the employees instead. The grid hands the term over addslashes()-escaped.
+				$likeTerm = db_escape_string(db_escape_like_pattern(stripslashes($term)));
+				return "adresser.kontoansvarlig IN (SELECT id FROM ansatte WHERE initialer ILIKE '%$likeTerm%')";
 			}
         )
     ),
