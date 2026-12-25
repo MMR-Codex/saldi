@@ -784,7 +784,7 @@ if ($fp) {
 				if (in_array($feltnavn[$y], itemImportDecimalFields(), true)) { # 20261225 written as numbers: 89,95 or an empty cell stopped the whole import with an SQL error
 					$decimalCell = itemImportDecimalCell($felt[$y]);
 					if ($decimalCell === NULL) $skriv_linje=0; // skipped and listed (itemImportInvalidNumberField()), nothing written
-					else $felt[$y] = (string)$decimalCell;
+					else $felt[$y] = $decimalCell;
 				}
  				if ($feltnavn[$y]=='gruppe')	{
 					if ($tmp=find_varegrp($felt[$y])) $felt[$y]=$tmp;
