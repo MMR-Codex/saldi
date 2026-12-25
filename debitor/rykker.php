@@ -32,6 +32,7 @@
 // 20261225 CL/MMR SST-1277 Changing a reminder's currency moved to reminderChangeCurrency() (reminderIncludes/changeCurrency.php), which no longer breaks on the new currency's rate.
 //                 The change keeps the reminder's inkasso mark.
 //                 An invoice line without a rate in the reminder's currency no longer divides by zero when the reminder is shown (Codex round 1).
+//                 The Inkasso button sets the inkasso mark only after a currency change went through, and a stored rate of 0 counts as missing (Codex round 2).
 
 @session_start();
 $s_id=session_id();
@@ -52,10 +53,6 @@ $mail_fakt=if_isset($_POST['mail_fakt']);
 $submit=if_isset($_POST['submit']);
 $rykker_id=if_isset($_GET['rykker_id']);
 
-if ($rykker_id && $inkasso) {
-	db_modify("update ordrer set felt_5 = 'inkasso' where id='$rykker_id'",__FILE__ . " linje " . __LINE__);
-	$felt_5='inkasso';
-}
 if ($submit || $inkasso) {
 	$linjeantal=if_isset($_POST['linjeantal']);
 	if (!$rykker_id) $rykker_id=if_isset($_POST['rykker_id']);
@@ -82,6 +79,11 @@ if ($submit || $inkasso) {
 			print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
 			exit;
 		}
+	}
+	// The inkasso mark is set after the currency change went through, so a refused change records no collection attempt.
+	if ($rykker_id && $inkasso) {
+		db_modify("update ordrer set felt_5 = 'inkasso' where id='" . (int)$rykker_id . "'",__FILE__ . " linje " . __LINE__);
+		$felt_5='inkasso';
 	}
 	#20140707
 	$qtxt = "update ordrer set email ='$email',mail_fakt='$mail_fakt',kontakt='$kontakt',sprog = '$newFormLanguage' ";
@@ -379,8 +381,9 @@ if ($menu=='T') {
 			if ($valuta!="DKK") {
 				$valutakurs=0; // this invoice's own rate; a missing one must not reuse the previous line's or divide by zero
 				if ($r3=db_fetch_array(db_select("select kurs from grupper, valuta where grupper.art='VK' and grupper.box1='$valuta' and valuta.gruppe = ".nr_cast("grupper.kodenr")." and valuta.valdate <= '$r2[transdate]' order by valuta.valdate desc",__FILE__ . " linje " . __LINE__))) {
-					$valutakurs=$r3['kurs'];
-				} else print "<BODY onLoad=\"javascript:alert('Ups - ingen valutakurs i $valuta for faktura $r2[faktnr]')\">";	
+					$valutakurs=(float)$r3['kurs']; // a stored rate of 0.000 counts as missing
+				}
+				if (!$valutakurs) print "<BODY onLoad=\"javascript:alert('Ups - ingen valutakurs i $valuta for faktura $r2[faktnr]')\">";
 			} else $valutakurs=100;
 			$dkkpris[$x]=$r2['amount']*$opp_valkurs[$x]/100;
 			if ($valuta!="DKK" && ($opp_valuta[$x]!=$valuta))  $pris[$x]=($valutakurs) ? $dkkpris[$x]*100/$valutakurs : 0;
