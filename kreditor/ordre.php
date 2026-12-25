@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- kreditor/ordre.php --- ver 5.1.1 --- 2026-11-20 ---
+// --- kreditor/ordre.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -123,6 +123,7 @@
 //                Saving the header escapes postnr, bynavn, lev_postnr, lev_bynavn, cvrnr and kundeordnr, so an apostrophe in them no longer breaks update ordrer or insert into ordrer.
 //                postnr and bynavn are escaped where the SQL is built, so the account lookup still gets them unescaped; filling them from the supplier card no longer escapes bynavn early.
 //                Filling the header from the supplier card escapes cvrnr.
+// 20261225 CL/MMR SST-1313 Gem on an order in a foreign currency stores the newest rate on or before the order date, not the oldest (the lookup sorted ascending).
 @session_start();
 $s_id=session_id();
 
@@ -786,8 +787,9 @@ if(isset($_POST['status'])) $status=$_POST['status'];
 			$r= db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 			$valutakode = $r ? (int)$r['kodenr'] : 0;
 			$ordredato = dkdato($ordredate);
+			# The newest rate on or before the order date, as Bogfør and a new line take it (ascending took the oldest).
 			$qtxt = "select kurs from valuta where valdate <= '$ordredate' and gruppe = '$valutakode' ";
-			$qtxt.= "order by valuta.valdate limit 1";
+			$qtxt.= "order by valuta.valdate desc limit 1";
 			if ($r= db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
 				$valutakurs=$r['kurs']*1; #20120814 *1 + naeste linje tilfojet.
 				if (!$valutakurs) print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $ordredato')\">";
