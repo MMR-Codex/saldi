@@ -5,8 +5,9 @@
 // (includes/ordrefunc.php) and answers the new line's id, read as the newest line of the item on the order. When
 // opret_ordrelinje() refused the line (it returns its reason as text), that lookup still found an earlier line of the
 // same item, so the shop got that line's id and took the line as added; on an order without such a line it got null.
-// Now a refusal is answered with opret_ordrelinje()'s reason (UTF-8) and no line id. The refusal for an item group
-// without a sales account also no longer prints a browser alert before the JSON answer.
+// Now a refusal is answered with opret_ordrelinje()'s reason (UTF-8) and no line id. What opret_ordrelinje() prints
+// for a browser (the alert for an item group without a sales account) is caught by the API, so it no longer comes
+// before the JSON answer; browser callers still get it.
 //
 // Driven as a webshop calls it, through support/run_rest_api.php. Made-up data only; the item group, account and
 // item are the test's own.
