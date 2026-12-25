@@ -109,6 +109,7 @@
 //                 A post in a third currency gets its DKK value from its own amount and rate, before it is shown in the account's currency.
 //                 The regulation link for a settled account tests the account's balance as a number, not its formatted text.
 //                 Every rate lookup in kontokort() takes only a rate above 0; a third-currency post without a usable rate stays in its currency, says so, and the account gets no regulation link.
+//                 A third-currency post stored at rate 100 (the posting's fallback) has its own rate looked up, as one stored at 0.
 
 
 include_once(__DIR__ . '/reportFunc/showOpenPosts.php');
@@ -1398,6 +1399,10 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 			$udlign_id[$y] = $r2['udlign_id'];
 			$dkkamount[$y] = $amount[$y]; // default; overwritten below if currency conversion applies
 
+			if ($valuta != 'DKK' && $oppvaluta[$y] != 'DKK' && $oppvaluta[$y] != '-' && $oppvaluta[$y] != $valuta && $valutakurs[$y] == 100) {
+				// a post in a third currency stored at 100 (the posting's fallback rate) gets its own rate looked up, as one stored at 0
+				$valutakurs[$y] = 0;
+			}
 			if ($oppvaluta[$y] != 'DKK' && $valutakurs[$y] == 100) {
 				if ($menu == 'S') {
 					$grp3 = kk_lookup_vkgroup($oppvaluta[$y]);
