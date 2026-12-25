@@ -62,9 +62,11 @@
 // 20261225 CL/MMR SST-1301 A currency button with a foreign currency is saved with the currency's code as its text; reading the code stopped the page with a fatal error.
 // 20261225 CL/MMR SST-1304 An item button's Pris field, its save and the item list use the item's own VAT rate (vatPercent(), as the item card), not always 25 %.
 //                 A VAT-free item showed 25 % too much, and a price typed for it was saved 20 % too low.
+//                 The form carries the fiscal year it showed Pris in (localPriceYear), and the save uses that year's rate.
 /**
  * Injected by ../includes/online.php, included below:
  * @var int $sprog_id
+ * @var int $regnaar
  */
 @session_start();
 $s_id = session_id();
@@ -107,15 +109,22 @@ function findOpenItemByNumber(string $varenr) {
 
 /**
  * The factor an item's price without VAT is multiplied by to show it with VAT in the Pris field: 1 plus the VAT rate of
- * the item's group in the fiscal year in use (vatPercent(), as the item card), so 1 for a VAT-free item.
+ * the item's group in the fiscal year (vatPercent(), as the item card), so 1 for a VAT-free item.
+ *
+ * @param int|string $group the item's group (varer.gruppe)
+ * @param int        $year  the fiscal year; 0 for the one in use ($regnaar)
  */
-function itemButtonVatFactor($group): float {
+function itemButtonVatFactor($group, int $year = 0): float {
+	global $regnaar;
 	static $factors = array();
 	$group = (int) $group;
-	if (!isset($factors[$group])) {
-		$factors[$group] = 1 + (float) vatPercent($group) / 100;
+	if ($year < 1) {
+		$year = (int) $regnaar;
 	}
-	return $factors[$group];
+	if (!isset($factors["$year:$group"])) {
+		$factors["$year:$group"] = 1 + (float) vatPercent($group, $year) / 100;
+	}
+	return $factors["$year:$group"];
 }
 
 /**
@@ -124,13 +133,15 @@ function itemButtonVatFactor($group): float {
  * Both are drawn only for a button that already holds an item, filled from that item (where $d == 1 below). They are
  * written back only when the button still holds the same item and the clerk changed them, so a new item button, or a
  * button given another item, keeps the item's own price and follow-up. The Pris field shows the price with the item's own
- * VAT (itemButtonVatFactor()), and a typed price is saved without it.
+ * VAT (itemButtonVatFactor()) in the fiscal year the form was drawn in, and a typed price is saved without that VAT, so
+ * a year switch in another tab between drawing and saving does not change the price.
  *
  * @param array  $r          the open item the form's item number names (findOpenItemByNumber())
  * @param string $localPrice the Pris field, as typed (Danish decimals)
  * @param string $folgevarer the Til-/fravalg choice: "-<menu number>" or "-" for none
+ * @param int    $vatYear    the fiscal year the form showed Pris in (localPriceYear); 0 for the one in use
  */
-function saveItemButtonItemFields(int $menuId, int $row, int $col, array $r, string $localPrice, string $folgevarer): void {
+function saveItemButtonItemFields(int $menuId, int $row, int $col, array $r, string $localPrice, string $folgevarer, int $vatYear = 0): void {
 	$qtxt = "select id from pos_buttons where menu_id = '$menuId' and row = '$row' and col = '$col' ";
 	$qtxt .= "and funktion = '1' and vare_id = '" . (int) $r['id'] . "'";
 	if (!db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
@@ -138,7 +149,7 @@ function saveItemButtonItemFields(int $menuId, int $row, int $col, array $r, str
 	}
 	$itemSet = array();
 	$price = usdecimal($localPrice, 2);
-	$vatFactor = itemButtonVatFactor($r['gruppe']);
+	$vatFactor = itemButtonVatFactor($r['gruppe'], $vatYear);
 	if (abs($price - round($r['salgspris'] * $vatFactor, 2)) >= 0.005) {
 		$itemSet[] = "salgspris = " . (float) $price . "/" . (float) $vatFactor;
 	}
@@ -159,6 +170,7 @@ $menu_id = if_isset($_POST['menu_id'], 0);
 $beskrivelse = if_isset($_POST['beskrivelse']);
 $localPrice = if_isset($_POST['localPrice'], 0);
 $localPriceOnForm = isset($_POST['localPrice']); // the Pris field is on the form only for a button that holds an item
+$localPriceYear = (int) ifset($_POST, 'localPriceYear', 0); // the fiscal year the form showed Pris in; 0 (an older form) is the one in use
 $plads = if_isset($_POST['plads']);
 $cols = if_isset($_POST['cols']) * 1;
 $rows = if_isset($_POST['rows']) * 1;
@@ -236,7 +248,7 @@ if (isset($_GET['menu_id'])) {
 }
 
 if ($buttonItem && $localPriceOnForm) {
-	saveItemButtonItemFields((int) $menu_id, (int) $ret_row, (int) $ret_col, $buttonItem, (string) $localPrice, (string) $folgevarer);
+	saveItemButtonItemFields((int) $menu_id, (int) $ret_row, (int) $ret_col, $buttonItem, (string) $localPrice, (string) $folgevarer, $localPriceYear);
 }
 
 $beskrivelse = db_escape_string($beskrivelse);
@@ -635,6 +647,7 @@ if (($menu_id) && $ret_col && $ret_row) {
 	if ($d == '1') {
 		print "<INPUT CLASS='inputbox' TYPE='text' style='width:100px;text-align:center' ";
 		print "name='localPrice' value='$localPrice'><br>\n";
+		print "<input type='hidden' name='localPriceYear' value='" . (int) $regnaar . "'>\n";
 
 		# Til fra valg select
 		print "<select CLASS='inputbox' style='width:100px;text-align:center' name='folgevarer'>\n";
