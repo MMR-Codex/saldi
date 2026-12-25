@@ -52,6 +52,8 @@
 // 20261225 CL/MMR SST-1278 The statement's currency comes from the supplier's creditor group (KG), not the customer group with the same number.
 //                 Opened without a from-date, a supplier without posts no longer stops the page, and does not reuse the previous supplier's dates; its period starts at the period's end, as on the customer page.
 //                 The creditor group is read in the active fiscal year (creditorGroupCurrency()), as kreditor/ordre.php does (Codex round 1).
+// 20261225 CL/MMR SST-1279 With several suppliers each statement has its own e-mail, period and account fields, so Send mail(s) and Send som PDF reach every supplier, not only the last one.
+//                 The footer holds the fields for a single supplier.
 @session_start();
 $s_id=session_id();
 
@@ -394,7 +396,14 @@ for($x=1; $x<=$kontoantal; $x++) {
 	$footer_fra       = htmlspecialchars($fra[$x]);
 	$footer_til       = htmlspecialchars($til[$x]);
 	$footer_konto_id  = htmlspecialchars($konto_id[$x]);
-	
+	// With several suppliers each statement carries its own e-mail, period and account in the form; the footer
+	// holds them for one supplier only (it showed the last supplier's fields alone, so only that one was mailed).
+	if ($kontoantal > 1) {
+		print "<tr><td colspan=\"8\">email til: <input type=\"text\" name=\"email[$x]\" value=\"$footer_email\"> Periode: ";
+		print "<input type=\"date\" style=\"text-align:right\" size=\"10\" name=\"fra[$x]\" value=\"" . date('Y-m-d', strtotime($footer_fra)) . "\"> - ";
+		print "<input type=\"date\" style=\"text-align:right\" size=\"10\" name=\"til[$x]\" value=\"" . date('Y-m-d', strtotime($footer_til)) . "\">";
+		print "<input type=\"hidden\" name=\"konto_id[$x]\" value=\"$footer_konto_id\"></td></tr>\n";
+	}
 	####
 }
 ###########
@@ -414,16 +423,19 @@ $footer_til = date('Y-m-d', strtotime($footer_til));
         <div style="text-align: center;">
           <hr style="position: relative; left: 0; width: 100vw; height: 1px; background: #ccc; margin: 0 0 4px calc(-51.6vw + 50%); border: none; padding: 0;">
 
-
+<?php if ($kontoantal <= 1) { // several suppliers: the fields are in each statement above ?>
 			email til: 
             <input type="text" name="email[<?php echo $x-1; ?>]" value="<?php echo $footer_email; ?>">
             Periode: 
             <input type="date" style="text-align:right" size="10" name="fra[<?php echo $x-1; ?>]" value="<?php echo $footer_fra; ?>"> - 
             <input type="date" style="text-align:right" size="10" name="til[<?php echo $x-1; ?>]" value="<?php echo $footer_til; ?>">
+<?php } ?>
 			<hr style="width: 100vw; height: 10px; background-color: rgb(200, 200, 200); margin: 4px 0 4px calc(-51.6vw + 50%); border: none; padding: 0;">
 			<hr style="width: 100vw; height: 1px; background-color: #ccc; margin: 0 0 4px calc(-51.6vw + 50%); border: none; padding: 0;">
 
+<?php if ($kontoantal <= 1) { ?>
             <input type="hidden" name="konto_id[<?php echo $x-1; ?>]" value="<?php echo $footer_konto_id; ?>">
+<?php } ?>
             <input type="hidden" name="kilde" value="<?php echo $kilde; ?>">
         </div>
 
