@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- kreditor/bogfor.php --- ver 5.1.1 --- 2026-12-04 ---
+// --- kreditor/bogfor.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -51,6 +51,8 @@
 // 20261119 CDX/NTR Merge the refreshed supplier posting base while preserving the adapter hand-off.
 // 20261201 CDX/NTR Validate the locked supplier order type before finalizing and posting (SD-599).
 // 20261204 CL/MMR SST-1087 Sets are recalculated from their parts once per item after all lines are posted, also for parts without delvare.
+// 20261225 CL/MMR SST-1307 An invoice dated in a month closed for VAT is refused with the lock's message before posting, as sales are.
+//                 With immediate posting of purchases it gave «Uforudset hændelse» from the database trigger.
 
 @session_start();
 $s_id=session_id();
@@ -155,6 +157,13 @@ if (!$row['levdate']){
 	$ym=$year.$month;
 	if (($ym<$aarstart)||($ym>$aarslut)){
 		print "<BODY onLoad=\"javascript:alert('Leveringsdato udenfor regnskabs&aring;r')\">";
+		print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
+		transaktion("rollback");
+		exit;
+	}
+	// A month closed for VAT (moms_periode_luk) is refused before anything is written, as for a sales invoice
+	if ($periodErr = check_periode_luk($levdate)) {
+		print "<BODY onLoad=\"javascript:alert(" . htmlspecialchars(json_encode($periodErr), ENT_QUOTES) . ")\">";
 		print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
 		transaktion("rollback");
 		exit;
