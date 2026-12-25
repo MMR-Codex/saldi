@@ -106,6 +106,8 @@
 //                 A rate of 0 is not used (it divided by zero); a DKK post with no usable rate says so in its text.
 //                 The DKK regulation link is worked out per account, with no amount left from the row or account before, and is not offered for a regulation of 0.
 //                 The GET lookups at the top of kontokort() use ifset().
+//                 A post in a third currency gets its DKK value from its own amount and rate, before it is shown in the account's currency.
+//                 The regulation link for a settled account tests the account's balance as a number, not its formatted text.
 
 
 include_once(__DIR__ . '/reportFunc/showOpenPosts.php');
@@ -1480,8 +1482,9 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 				if (!$dagskurs)
 					$dagskurs = 100;
 				$beskrivelse[$y] .= " $oppvaluta[$y] " . dkdecimal($amount[$y], 2) . " Kurs $valutakurs[$y]";
-				$amount[$y] *= $valutakurs[$y] / $dagskurs;
+				// the DKK value from the post's own amount and rate, before the amount is shown in the account's currency
 				$dkkamount[$y] = $amount[$y] * $valutakurs[$y] / 100;
+				$amount[$y] *= $valutakurs[$y] / $dagskurs;
 			} else {
 				$beskrivelse[$y] = $r2['beskrivelse'];
 				$dkkamount[$y] = $amount[$y]; //20160503
@@ -1704,7 +1707,7 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 							} else
 								$title = NULL;
 						}
-					} elseif ($regulering && !$difflink && $y == count($oppId) && abs($tmp) < 0.01 && abs($dkksum) > 0.01 && $regnslut >= date("Y-m-d")) {
+					} elseif ($regulering && !$difflink && $y == count($oppId) && abs($kontosum) < 0.01 && abs($dkksum) > 0.01 && $regnslut >= date("Y-m-d")) {
 						$title .= "Klik for at regulere værdien i DKK fra " . dkdecimal($dkksum, 2) . " til " . dkdecimal($dkksum + $regulering, 2) . " pr. " . date("d-m-Y");
 						$tmp2 = "<a href=\"../includes/ret_valutadiff.php?bfdate=" . date("Y-m-d") . "&";
 						$tmp2 .= "valuta=$valuta&diff=$regulering&post_id=$oppId[$y]&dato_fra=$dato_fra&dato_til=$dato_til&";
@@ -1839,7 +1842,7 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 							} else
 								$title = NULL;
 						}
-					} elseif ($regulering && !$difflink && $y == count($oppId) && abs(intval($tmp)) < 0.01 && abs($dkksum) > 0.01 && $regnslut >= date("Y-m-d")) {
+					} elseif ($regulering && !$difflink && $y == count($oppId) && abs($kontosum) < 0.01 && abs($dkksum) > 0.01 && $regnslut >= date("Y-m-d")) {
 						$title .= "Klik for at regulere værdien i DKK fra " . dkdecimal($dkksum, 2) . " til " . dkdecimal($dkksum + $regulering, 2) . " pr. " . date("d-m-Y");
 						$tmp2 = "<a href=\"../includes/ret_valutadiff.php?bfdate=" . date("Y-m-d") . "&";
 						$tmp2 .= "valuta=$valuta&diff=$regulering&post_id=$oppId[$y]&dato_fra=$dato_fra&dato_til=$dato_til&";
@@ -1987,7 +1990,7 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 							} else
 								$title = NULL;
 						}
-					} elseif ($regulering && !$difflink && $y == count($oppId) && abs(intval($tmp)) < 0.01 && abs($dkksum) > 0.01 && $regnslut >= date("Y-m-d")) {
+					} elseif ($regulering && !$difflink && $y == count($oppId) && abs($kontosum) < 0.01 && abs($dkksum) > 0.01 && $regnslut >= date("Y-m-d")) {
 						$title .= "Klik for at regulere værdien i DKK fra " . dkdecimal($dkksum, 2) . " til " . dkdecimal($dkksum + $regulering, 2) . " pr. " . date("d-m-Y");
 						$tmp2 = "<a href=\"../includes/ret_valutadiff.php?bfdate=" . date("Y-m-d") . "&";
 						$tmp2 .= "valuta=$valuta&diff=$regulering&post_id=$oppId[$y]&dato_fra=$dato_fra&dato_til=$dato_til&";
