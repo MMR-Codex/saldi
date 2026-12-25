@@ -19,10 +19,12 @@
 // Prints one JSON line on stdout:
 //   status - the HTTP status the script set
 //   body   - what it printed
+//   warnings - the PHP warnings and notices raised on the way ("message (file:line)"), kept off stdout
 //
 // History:
 // 20261105 CL/LH Created for RemoteBookingLinkTest.
 // 20261105 CL/LH An optional fifth argument is the request body, read as php://input (ChartestRequestBody, RemoteBookingOverlapTest).
+// 20261225 CL/MMR SST-1261 The warnings raised on the way are reported in the JSON line (RentalStaffOrderVatTest).
 
 if ($argc < 5) {
     fwrite(STDERR, "usage: php run_rental_api.php <query string> <session_id> <host> <http|https|proxy-https> [request body]\n");
@@ -37,7 +39,9 @@ $chartestBody = $argv[5] ?? null;
 require_once __DIR__ . '/ChartestRequestBody.php';
 
 error_reporting(E_ALL);
-set_error_handler(static function (): bool {
+$GLOBALS['chartestWarnings'] = [];
+set_error_handler(static function (int $errno, string $errstr, string $errfile = '', int $errline = 0): bool {
+    $GLOBALS['chartestWarnings'][] = $errstr . ' (' . basename($errfile) . ':' . $errline . ')';
     return true; // keep the legacy includes' warnings off stdout
 });
 
@@ -78,7 +82,7 @@ $chartestReport = static function () use ($chartestLevel): void {
     if (getenv('SALDI_CHAR_DEBUG')) {
         fwrite(STDERR, $body . "\n");
     }
-    fwrite(STDOUT, "\n" . json_encode(['status' => http_response_code(), 'body' => $body], JSON_INVALID_UTF8_SUBSTITUTE) . "\n");
+    fwrite(STDOUT, "\n" . json_encode(['status' => http_response_code(), 'body' => $body, 'warnings' => $GLOBALS['chartestWarnings']], JSON_INVALID_UTF8_SUBSTITUTE) . "\n");
 };
 // Registered from a shutdown function, so it runs after the ones the script registers (includes/errorReport.php).
 register_shutdown_function(static function () use ($chartestReport): void {
