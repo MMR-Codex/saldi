@@ -6,8 +6,13 @@
 //                 It runs in an isolated schema in the database named by the SALDI_ZREPORT_DSN environment variable (set by the test).
 //                 It prints one JSON line: the VAT section (vatPayments()), the item groups (productGroupDescription()) and the turnover (calculateTurnover()).
 //                 Register 1 sold today 1 x 100 kr. (125 with 25 % VAT) and 1 x 99.20 kr. (124 with VAT) in item group Tilbehør, and 1 x 50 kr. in the VAT-free item group Gebyr.
+// 20261225 CL/MMR SST-1306 Every PHP diagnostic fails the run (E_ALL), except the known legacy warnings, which are counted and reported (review round 1).
+//                 Those are setCountAndTotal()'s count/sellPrice keys and, without the fix, vatPayments()'s price key.
 
-error_reporting(E_ALL & ~E_WARNING & ~E_DEPRECATED);
+error_reporting(E_ALL);
+set_error_handler(function($severity, $message, $file, $line) {
+	throw new ErrorException($message, 0, $severity, $file, $line);
+});
 $dsn = getenv('SALDI_ZREPORT_DSN');
 if (!extension_loaded('pgsql') || !$dsn) {
 	fwrite(STDERR, "SALDI_ZREPORT_DSN and the pgsql extension are required\n");
@@ -51,12 +56,38 @@ try {
 		(3, 20, 'gebyr', 50, 1, 0, 0, 50)");
 	pg_query($connection, "INSERT INTO batch_salg VALUES (10, 1, '$today', 1, 100), (10, 2, '$today', 1, 99.2), (20, 3, '$today', 1, 50)");
 
+	// Before SST-1306 vatPayments() added to a 'price' key that did not exist yet: that warning is counted and reported,
+	// so the run on a tree without the fix still shows its numbers; any other diagnostic fails the run.
+	$priceWarnings = 0;
+	set_error_handler(function($severity, $message, $file, $line) use (&$priceWarnings) {
+		if ($message === 'Undefined array key "price"' && basename($file) === 'rapportData.php') {
+			$priceWarnings++;
+			return true;
+		}
+		throw new ErrorException($message, 0, $severity, $file, $line);
+	});
+	$vatRows = vatPayments(1, $today);
+	restore_error_handler();
+	fwrite(STDERR, "NOTE: vatPayments() raised the legacy 'Undefined array key \"price\"' warning $priceWarnings time(s)\n");
 	$vat = array();
-	foreach (vatPayments(1, $today) as $key => $row) {
+	foreach ($vatRows as $key => $row) {
 		$vat[(string)$key] = round((float)($row['price'] ?? 0), 2);
 	}
+	// setCountAndTotal() reads the group's count/sellPrice keys before setting them (legacy, not changed here): only those
+	// two warnings are allowed, counted and reported; any other diagnostic still fails the run.
+	$knownWarnings = 0;
+	set_error_handler(function($severity, $message, $file, $line) use (&$knownWarnings) {
+		if (in_array($message, array('Undefined array key "count"', 'Undefined array key "sellPrice"'), true) && basename($file) === 'rapportData.php') {
+			$knownWarnings++;
+			return true;
+		}
+		throw new ErrorException($message, 0, $severity, $file, $line);
+	});
+	$groupRows = productGroupDescription(1, $today);
+	restore_error_handler();
+	fwrite(STDERR, "NOTE: setCountAndTotal() raised the known legacy count/sellPrice warnings $knownWarnings time(s)\n");
 	$groups = array();
-	foreach (productGroupDescription(1, $today) as $row) {
+	foreach ($groupRows as $row) {
 		if (isset($row['description'])) $groups[$row['description']] = round((float)$row['sellPrice'], 2);
 	}
 	$turnover = calculateTurnover(1, $today);

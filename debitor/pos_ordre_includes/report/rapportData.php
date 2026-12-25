@@ -114,9 +114,9 @@ function paymentMethods($kasse,$date) {
 function vatPayments($kasse,$date) {
     $vat;
     $idArray = makeOrderIdArray($kasse,$date);
-#    $qtxt = "select * from ordrelinjer"; # made by LSN
+    # $qtxt = "select * from ordrelinjer"; # made by LSN
     $qtxt = "select ordrelinjer.* from ordrelinjer,ordrer where ordrer.id=ordrelinjer.ordre_id and ordrer.fakturadate =  '$date'";
-     $ordrelines = db_select($qtxt, __FILE__ . " linje " . __LINE__);
+    $ordrelines = db_select($qtxt, __FILE__ . " linje " . __LINE__);
     $total = 0;
     while($order = db_fetch_array($ordrelines)) {
         $vat = $order['momssats'];
