@@ -23,6 +23,7 @@ use PHPUnit\Framework\TestCase;
  *
  * History:
  * 20261105 CL/LH Created.
+ * 20261225 CL/MMR SST-1326 An amount typed with a thousands point (10.000, 1.234.567, 10.000*) is saved as that amount, not as 10 or 1.
  */
 final class BudgetManyAccountsSaveTest extends TestCase
 {
@@ -159,6 +160,29 @@ final class BudgetManyAccountsSaveTest extends TestCase
         }
         $expected[] = "insert into budget(regnaar,kontonr,md,amount) values (17,'1020'' or ''1''=''1','2','7')";
         $expected[] = "update budget set amount='0' where id='77'";
+        $expected[] = 'delete from budget where amount = 0';
+        self::assertSame($expected, $this->writes($body));
+    }
+
+    public function testAnAmountWithAThousandsPointIsSavedAsThatAmount(): void
+    {
+        $cells = [
+            1 => [1 => ['10.000', 0], 2 => ['1.234.567', 0], 3 => ['-2.500', 0], 4 => ['10.000,50', 0], 5 => ['1234', 0], 6 => ['12,5', 0]],
+            2 => [1 => ['10.000*', 0]],
+        ];
+
+        [$status, $body] = $this->post($this->packedFields(2, $cells));
+
+        self::assertSame('', $this->log());
+        self::assertSame(200, $status, $body);
+        $expected = [];
+        // Typed as in Danish: a point between groups of three digits is a thousands point; a comma is the decimal comma.
+        foreach ([1 => '10000', 2 => '1234567', 3 => '-2500', 4 => '10001', 5 => '1234', 6 => '13'] as $z => $amount) {
+            $expected[] = "insert into budget(regnaar,kontonr,md,amount) values (17,'1010','$z','$amount')";
+        }
+        for ($z = 1; $z <= self::MONTHS; $z++) {
+            $expected[] = "insert into budget(regnaar,kontonr,md,amount) values (17,'1020','$z','10000')";
+        }
         $expected[] = 'delete from budget where amount = 0';
         self::assertSame($expected, $this->writes($body));
     }
