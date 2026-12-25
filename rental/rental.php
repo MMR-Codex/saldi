@@ -49,6 +49,7 @@
 // 20261123 CL/ASR Integration: remoteBookingLink() builds the link on the scheme, host and port the page was opened on (20261105), with the account in ?db= (SST-992).
 // 20261225 CL/MMR SST-1253 opret_ordrelinje() reads a variant's types as ids joined by a tab, as includes/ordrefunc.php does, so the line gets the text of every type.
 //                 It read them as one number, which gave «A non-numeric value» on PHP 8 and only the first type's text.
+//                 A type without a text is left out, as in includes/ordrefunc.php.
     @session_start();
     $s_id=session_id();
     $header = "nix";
@@ -1601,7 +1602,8 @@
                     continue;
                 }
                 $qtxt="SELECT beskrivelse FROM variant_typer WHERE id = '$typeId'";
-                if ($r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
+                $r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
+                if ($r && isset($r['beskrivelse']) && $r['beskrivelse'] !== '') { // a type without a text is left out, as in includes/ordrefunc.php
                     $variantTexts[] = db_escape_string($r['beskrivelse']); // goes into the order line's insert with the description
                 }
             }

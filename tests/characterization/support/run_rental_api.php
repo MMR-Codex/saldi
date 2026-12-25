@@ -19,10 +19,13 @@
 // Prints one JSON line on stdout:
 //   status - the HTTP status the script set
 //   body   - what it printed
+//   warnings - every PHP warning, notice and deprecation the request raised, as "path:line: message" (path from
+//              the repository root); @-suppressed calls are left out. They stay off stdout as before.
 //
 // History:
 // 20261105 CL/LH Created for RemoteBookingLinkTest.
 // 20261105 CL/LH An optional fifth argument is the request body, read as php://input (ChartestRequestBody, RemoteBookingOverlapTest).
+// 20261225 CL/MMR SST-1253 The JSON line also lists the request's PHP warnings (RentalOrderVariantTextTest).
 
 if ($argc < 5) {
     fwrite(STDERR, "usage: php run_rental_api.php <query string> <session_id> <host> <http|https|proxy-https> [request body]\n");
@@ -37,8 +40,15 @@ $chartestBody = $argv[5] ?? null;
 require_once __DIR__ . '/ChartestRequestBody.php';
 
 error_reporting(E_ALL);
-set_error_handler(static function (): bool {
-    return true; // keep the legacy includes' warnings off stdout
+$chartestRoot = dirname(__DIR__, 3) . '/';
+$chartestWarnings = [];
+set_error_handler(static function (int $errno, string $errstr, string $errfile, int $errline) use (&$chartestWarnings, $chartestRoot): bool {
+    // @-suppressed calls arrive with error_reporting() masked.
+    if (error_reporting() & $errno) {
+        $file = str_starts_with($errfile, $chartestRoot) ? substr($errfile, strlen($chartestRoot)) : $errfile;
+        $chartestWarnings[] = "$file:$errline: $errstr";
+    }
+    return true; // keep the legacy includes' warnings off stdout; they are listed in the JSON line
 });
 
 $_SERVER['REQUEST_METHOD'] = $chartestBody === null ? 'GET' : 'POST';
@@ -70,7 +80,7 @@ chdir(dirname(__DIR__, 3) . '/rental'); // the script uses ../includes/... relat
 
 ob_start();
 $chartestLevel = ob_get_level();
-$chartestReport = static function () use ($chartestLevel): void {
+$chartestReport = static function () use ($chartestLevel, &$chartestWarnings): void {
     while (ob_get_level() > $chartestLevel) {
         ob_end_flush();
     }
@@ -78,7 +88,7 @@ $chartestReport = static function () use ($chartestLevel): void {
     if (getenv('SALDI_CHAR_DEBUG')) {
         fwrite(STDERR, $body . "\n");
     }
-    fwrite(STDOUT, "\n" . json_encode(['status' => http_response_code(), 'body' => $body], JSON_INVALID_UTF8_SUBSTITUTE) . "\n");
+    fwrite(STDOUT, "\n" . json_encode(['status' => http_response_code(), 'body' => $body, 'warnings' => $chartestWarnings], JSON_INVALID_UTF8_SUBSTITUTE) . "\n");
 };
 // Registered from a shutdown function, so it runs after the ones the script registers (includes/errorReport.php).
 register_shutdown_function(static function () use ($chartestReport): void {
