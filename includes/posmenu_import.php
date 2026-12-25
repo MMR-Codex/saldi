@@ -1,5 +1,5 @@
 <?php
-// --- /systemdata/posmenu_import.php ---------- vers. 4.1.1 -- 2025-08-06 --
+// --- /systemdata/posmenu_import.php ---------- vers. 5.1.1 -- 2026-12-25 --
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -15,12 +15,14 @@
 // but WITHOUT ANY KIND OF CLAIM OR WARRANTY. See
 // GNU General Public License for more details.
 //
-// Copyright (c) 2005-2025 Saldi.dk ApS
+// Copyright (c) 2005-2026 Danosoft ApS
 // --------------------------------------------------------------------------
 // 20211124 CA  Import POS menus from a file
 // 20220307 PHR Set db_escape_string on 'beskrivelse'
 // 20250130 migrate utf8_en-/decode() to mb_convert_encoding
 // 20250806 PHR - PHP8 (*1 -> (int))
+// 20261225 CL/MMR SST-1298 A menu keeps its project (box9) and every text is escaped once, so an apostrophe no longer gets a backslash.
+//                 The buttons' column heading is no longer imported as a button.
 
 function posmenu_import($filnavn) {
 
@@ -51,15 +53,15 @@ if ($fp) {
 				if ((substr($vare_id,0,1))=="'"&&(substr($vare_id,-1))=="'") $vare_id=(substr($vare_id,1,strlen($vare_id)-2));
 				if ((substr($colspan,0,1))=="'"&&(substr($colspan,-1))=="'") $colspan=(substr($colspan,1,strlen($colspan)-2));
 				if ((substr($rowspan,0,1))=="'"&&(substr($rowspan,-1))=="'") $rowspan=(substr($rowspan,1,strlen($rowspan)-2));
-				$beskrivelse=addslashes($beskrivelse);
+				if ($menu_id == 'menu_id') continue; // the column heading
 				$color=trim($color); 
 				$menu_id=(int)$menu_id; $col=(int)$col; $row=(int)$row; $colspan=(int)$colspan; $rowspan=(int)$rowspan; $funktion=(int)$funktion; $vare_id=(int)$vare_id;
 				$qtxt = "insert into pos_buttons (menu_id,row,col,beskrivelse,color,funktion,vare_id,colspan,rowspan) values ";
-				$qtxt.= "('$menu_id','$row','$col','". db_escape_string($beskrivelse) ."','$color','$funktion','$vare_id','$colspan','$rowspan')";
+				$qtxt.= "('$menu_id','$row','$col','". db_escape_string($beskrivelse) ."','". db_escape_string($color) ."','$funktion','$vare_id','$colspan','$rowspan')";
 				db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 			} else if ( $importtable===2 ) { # Import table grupper
 				list($beskrivelse, $art, $kode, $kodenr, $box1, $box2, $box3, $box4, $box5, $box6, $box7, $box8, $box9, $box10, $box11, $box12) = explode(chr(9),$linje);
-				if ((substr($beskrivelse,0,1))=="'"&&(substr($menu_id,-1))=="'") $menu_id=(substr($menu_id,1,strlen($menu_id)-2));
+				if ((substr($beskrivelse,0,1))=="'"&&(substr($beskrivelse,-1))=="'") $beskrivelse=(substr($beskrivelse,1,strlen($beskrivelse)-2));
 				if ((substr($art,0,1))=="'"&&(substr($art,-1))=="'") $art=(substr($art,1,strlen($art)-2));
 				if ((substr($kode,0,1))=="'"&&(substr($kode,-1))=="'") $kode=(substr($kode,1,strlen($kode)-2));
 				if ((substr($kodenr,0,1))=="'"&&(substr($kodenr,-1))=="'") $kodenr=(substr($kodenr,1,strlen($kodenr)-2));
@@ -75,11 +77,12 @@ if ($fp) {
 				if ((substr($box10,0,1))=="'"&&(substr($box10,-1))=="'") $box10=(substr($box10,1,strlen($box10)-2));
 				if ((substr($box11,0,1))=="'"&&(substr($box11,-1))=="'") $box11=(substr($box11,1,strlen($box11)-2));
 				if ((substr($box12,0,1))=="'"&&(substr($box12,-1))=="'") $box12=(substr($box12,1,strlen($box12)-2));
-				$beskrivelse=addslashes($beskrivelse);
-				$art=trim($art); $box1=trim($box1); $box6=trim($box6); $box7=trim($box7); $box8=trim($box8); $box9=trim($box); $box12=trim($box12);
 				$xa=(int)$xa; $ya=(int)$ya; $xb=(int)$xb* $yb=(int)$yb; $str=(int)$str; $color=(int)$color;
 				if ($beskrivelse != 'beskrivelse') {
-					$box1 = db_escape_string($box1);
+					// Every text once through db_escape_string(): the menu's place (kode), name (box1), project (box9) ...
+					foreach (array('beskrivelse', 'art', 'kode', 'kodenr', 'box1', 'box2', 'box3', 'box4', 'box5', 'box6', 'box7', 'box8', 'box9', 'box10', 'box11', 'box12') as $field) {
+						$$field = db_escape_string(trim((string)$$field));
+					}
 					$qtxt = "insert into grupper ";
 					$qtxt.= "(beskrivelse,art,kode,kodenr,box1,box2,box3,box4,box5,box6,box7,box8,box9,box10,box11,box12) ";
 					$qtxt.= "values ";
