@@ -1,19 +1,21 @@
 <?php
 // tests/characterization/debitor/SplitRemainderVariantTest.test.php
 //
-// «Del ordre» on the order page (debitor/ordre.php) and bulk invoicing with Delfakturer (debitor/massefakt.php) move the
-// undelivered rest of a line to a new order. They wrote the new line without the line's variant (variant_id) and
-// warehouse (lager). levering() in includes/ordrefunc.php refuses a line of an item with variants that has no variant
-// («Ingen variantinformation for varenr ...»), so the remainder of a variant line could be neither delivered nor
-// invoiced, and a remainder from another warehouse than 1 was drawn from warehouse 1.
+// «Del ordre» on the order page (debitor/ordre.php) moves the undelivered rest of a partly delivered line to a new
+// order. It wrote the new line without the line's variant (variant_id) and warehouse (lager). levering() in
+// includes/ordrefunc.php refuses a line of an item with variants that has no variant («Ingen variantinformation for
+// varenr ...»), so the remainder of a variant line could be neither delivered nor invoiced, and a remainder from
+// another warehouse than 1 was drawn from warehouse 1. (Bulk invoicing with Delfakturer, debitor/massefakt.php, writes
+// its remainder the same way; it is not changed here, see SST-1337.)
 //
-// Pins: the remainder line keeps the variant and the warehouse on both routes (warehouse 1 for «Del ordre», whose
-// remainder is then invoiced; warehouse 2 for bulk invoicing). Runs the pages through support/run_debitor_order_page.php (and the invoice through
-// support/run_order_invoice.php, the delivery through support/run_order_lifecycle.php) against the class's own tenant
-// and skips cleanly when the database stack is not reachable.
+// Pins: the remainder line keeps the variant, the warehouse, and a description, unit and supplier item number with
+// apostrophes and quotes, and the remainder is invoiced. Runs the page through support/run_debitor_order_page.php (the
+// delivery through support/run_order_lifecycle.php, the invoice through support/run_order_invoice.php) against the
+// class's own tenant and skips cleanly when the database stack is not reachable.
 //
 // History:
 // 20261225 CL/MMR SST-1337 Created.
+//                 Codex round 1: bulk invoicing left out (its remainder is invoiced in the same run without a stock check); texts with apostrophes and quotes.
 
 declare(strict_types=1);
 
@@ -81,7 +83,7 @@ final class SplitRemainderVariantTest extends CharacterizationTestCase
     private static function lines(int $ordrenr): array
     {
         return self::rows(
-            "SELECT o.id, l.antal, l.variant_id, l.lager FROM ordrer o JOIN ordrelinjer l ON l.ordre_id = o.id AND l.vare_id > 0
+            "SELECT o.id, l.antal, l.variant_id, l.lager, l.beskrivelse, l.enhed, l.lev_varenr FROM ordrer o JOIN ordrelinjer l ON l.ordre_id = o.id AND l.vare_id > 0
              WHERE o.ordrenr = $1 AND o.art = 'DO' ORDER BY o.id",
             [$ordrenr]
         );
@@ -91,6 +93,7 @@ final class SplitRemainderVariantTest extends CharacterizationTestCase
     {
         $this->setting('DIV', 3, 'box4', ''); // Hurtigfakturering off: the order page offers Del ordre only without it
         $order = $this->variantOrder(10, 1, 100);
+        self::rows("UPDATE ordrelinjer SET beskrivelse = $1, enhed = $2, lev_varenr = $3 WHERE ordre_id = $4", ['Kim\'s 24" skærm', 'stk\'', "L'7", $order['id']]);
         $out = $this->runChildJson('run_order_lifecycle.php', ['deliver', $order['id'], 4, CharacterizationEnv::testDb()]);
         $this->assertSame('OK', $out['levering'], 'precondition: 4 of 10 delivered');
         $html = $this->page('debitor/ordre.php', "id={$order['id']}");
@@ -102,29 +105,13 @@ final class SplitRemainderVariantTest extends CharacterizationTestCase
         $lines = self::lines($order['ordrenr']);
         $this->assertCount(2, $lines, 'Del ordre made the remainder order');
         $rest = $lines[1];
-        $this->assertSame(['antal' => '6.000', 'variant_id' => (string)$order['variant'], 'lager' => '1'],
-            ['antal' => $rest['antal'], 'variant_id' => $rest['variant_id'], 'lager' => $rest['lager']],
-            'the remainder keeps the variant and the warehouse (they were empty)');
+        $this->assertSame(['antal' => '6.000', 'variant_id' => (string)$order['variant'], 'lager' => '1', 'beskrivelse' => 'Kim\'s 24" skærm', 'enhed' => 'stk\'', 'lev_varenr' => "L'7"],
+            ['antal' => $rest['antal'], 'variant_id' => $rest['variant_id'], 'lager' => $rest['lager'], 'beskrivelse' => $rest['beskrivelse'], 'enhed' => $rest['enhed'], 'lev_varenr' => $rest['lev_varenr']],
+            'the remainder keeps the variant, the warehouse and the texts (variant and warehouse were empty)');
 
         // the remainder is invoiced (it was refused: «Ingen variantinformation»)
         $out = $this->runChildJson('run_order_invoice.php', ['invoice', (int)$rest['id'], CharacterizationEnv::testDb()]);
         $this->assertSame('OK', $out['bogfor'] ?? null, 'the remainder is invoiced: ' . json_encode($out, JSON_UNESCAPED_UNICODE));
         $this->assertEqualsWithDelta(1200.0, (float)$out['sum'], 0.005, '6 x 200,00');
-    }
-
-    public function testBulkInvoicingWithDelfakturerKeepsTheVariantAndWarehouse(): void
-    {
-        $this->setting('MFAKT', 1, 'box2', 'on'); // Delfakturer in bulk invoicing
-        $this->setting('MFAKT', 1, 'box3', '0');  // no delivery deadline
-        $after = (int)self::one('SELECT coalesce(max(id), 0) AS id FROM ordrer')['id'];
-        $order = $this->variantOrder(2, 2, 1); // 2 ordered, 1 in stock: the bulk run splits the order
-
-        $this->page('debitor/massefakt.php', "valg=ordrer&ordre_id=$after");
-
-        $lines = self::lines($order['ordrenr']);
-        $this->assertCount(2, $lines, 'the bulk run split the order in two');
-        $this->assertSame(['antal' => '1.000', 'variant_id' => (string)$order['variant'], 'lager' => '2'],
-            ['antal' => $lines[1]['antal'], 'variant_id' => $lines[1]['variant_id'], 'lager' => $lines[1]['lager']],
-            'the remainder keeps the variant and the warehouse (they were empty)');
     }
 }
