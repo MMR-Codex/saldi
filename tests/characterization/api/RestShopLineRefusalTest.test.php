@@ -17,6 +17,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1256 Created.
+// 20261225 CL/MMR SST-1259 A unit merged into an earlier line of the item at the same price (PO) is answered with that line's id.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -301,5 +302,46 @@ final class RestShopLineRefusalTest extends CharacterizationTestCase
         $more = $this->shopLine($orderId, $item, '100', $encode);
         $this->assertSame($first['lines'][0]['id'], (string)$more['answer'], 'a valid unit afterwards is merged into the line and answered with its id');
         $this->assertSame(2.0, self::itemLines($orderId, $item)[0]['antal']);
+    }
+
+    /**
+     * On a PO, opret_ordrelinje() adds a unit at the price of an earlier line of the item to that line. The answer is the
+     * id of the line the unit went to, not the newest line of the item (prices 100, 100, 80, 100: the fourth unit goes to
+     * the 100 line, the newest line is the 80 one). The id is answered as a JSON string, as before (compared without a cast).
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('encodings')]
+    public function test_a_unit_merged_into_an_earlier_line_is_answered_with_that_lines_id(string $encode): void
+    {
+        $item = $this->item('SST1256-M' . $encode);
+
+        $orderId = $this->emptyOrder('PO');
+        $first = $this->shopLine($orderId, $item, '100', $encode);
+        $this->assertSame($first['lines'][0]['id'], $first['answer'], 'the first unit is a line, answered with its id');
+        $same = $this->shopLine($orderId, $item, '100', $encode);
+        $this->assertSame([['id' => $first['lines'][0]['id'], 'antal' => 2.0, 'pris' => 100.0]], $same['lines'], 'the second unit at 100 goes to that line');
+        $this->assertSame($first['lines'][0]['id'], $same['answer'], 'and is answered with its id');
+        $other = $this->shopLine($orderId, $item, '80', $encode);
+        $this->assertCount(2, $other['lines'], 'a unit at 80 is a new line');
+        $this->assertSame($other['lines'][1]['id'], $other['answer'], 'answered with the new line\'s id');
+        $again = $this->shopLine($orderId, $item, '100', $encode);
+        $this->assertSame(
+            [['id' => $first['lines'][0]['id'], 'antal' => 3.0, 'pris' => 100.0], ['id' => $other['lines'][1]['id'], 'antal' => 1.0, 'pris' => 80.0]],
+            $again['lines'],
+            'a fourth unit at 100 goes to the 100 line'
+        );
+        $this->assertSame($first['lines'][0]['id'], $again['answer'], 'and is answered with the 100 line\'s id, not the 80 line\'s');
+    }
+
+    /** Control: on a DO every unit is a line of its own (prices 100, 80, 100), answered with its id. */
+    #[\PHPUnit\Framework\Attributes\DataProvider('encodings')]
+    public function test_each_unit_on_a_do_is_answered_with_its_own_lines_id(string $encode): void
+    {
+        $item = $this->item('SST1256-D' . $encode);
+        $orderId = $this->emptyOrder('DO');
+        $answers = [];
+        foreach (['100', '80', '100'] as $price) {
+            $answers[] = $this->shopLine($orderId, $item, $price, $encode)['answer'];
+        }
+        $this->assertSame(array_column(self::itemLines($orderId, $item), 'id'), $answers, 'on a DO each unit is a line of its own, answered with its id');
     }
 }

@@ -120,6 +120,7 @@
 // 20261225 CL/MMR SST-1250 insert_shop_orderline(): when opret_ordrelinje() refuses the line for a VAT code without a VAT account, the answer is its reason (UTF-8), not the id of an earlier line of the same item on the order (which looked like the line was added).
 // 20261225 CL/MMR SST-1256 insert_shop_orderline(): when opret_ordrelinje() refuses the line for any other reason (it returns the reason as text, e.g. «Brug stregkode ved variant_varer», an item without an item group, a price above the limit), the answer is that reason (UTF-8, converted from the connection's encoding), not the id of an earlier line of the same item on the order (or null), which looked like the line was added.
 //                 What opret_ordrelinje() prints for a browser (e.g. the alert for an item group without a sales account) is caught and logged, so the answer stays one JSON document.
+// 20261225 CL/MMR SST-1259 insert_shop_orderline(): a unit that opret_ordrelinje() adds to an earlier line of the item at the same price (PO) is answered with that line's id, not the newest line of the item.
 
 
 date_default_timezone_set('Europe/Copenhagen');
@@ -881,6 +882,7 @@ function insert_shop_orderline($brugernavn,$ordre_id,$shop_vare_id,$shop_varenr,
 		$line_art = $ordre_art ? $ordre_art : 'DO';
 		fwrite($log,__line__." opret_ordrelinje($ordre_id,$vare_id,".db_escape_string(shop_input_text($varenr)).",$antal,".db_escape_string(shop_input_text($beskrivelse)).",$pris,$rabat,'100','$line_art',$momsfri,$posnr,'0','','',$discountType,'0','','','',$lager,".__line__.")\n");
 		$GLOBALS['opretOrdrelinjeRefusal'] = ''; // SST-1250 set by opret_ordrelinje() when it refuses the line for a VAT code without a VAT account
+		$GLOBALS['opretOrdrelinjeId'] = 0; // set by opret_ordrelinje() to the id of the line it wrote (an earlier line it added the quantity to, or a new line)
 		ob_start(); // SST-1256 opret_ordrelinje() may print a browser alert (e.g. an item group without a sales account); the API answers JSON only, so it is caught and logged
 		$lineSum = opret_ordrelinje($ordre_id,$vare_id,db_escape_string(shop_input_text($varenr)),$antal,db_escape_string(shop_input_text($beskrivelse)),$pris,$rabat,'100',$line_art,$momsfri,$posnr,'0','','',$discountType,'0','','','',$lager,__LINE__);
 		$printed = (string) ob_get_clean();
@@ -900,10 +902,17 @@ function insert_shop_orderline($brugernavn,$ordre_id,$shop_vare_id,$shop_varenr,
 			// The reason's literals are ASCII and its item number and texts (findtekst()) are in the connection's encoding, so it is converted from that, not guessed from the bytes
 			return $utf8Connection ? mb_scrub($lineSum, 'UTF-8') : mb_convert_encoding($lineSum, 'UTF-8', 'ISO-8859-15');
 		}
-		$qtxt = "select max(id) as id from ordrelinjer where ordre_id = '$ordre_id' and vare_id = '" . (int)$vare_id . "'";
-		fwrite($log,__line__." $qtxt\n");
-		if ($r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) $linje_id = $r['id'];
-		else $linje_id = 0;
+		if ($GLOBALS['opretOrdrelinjeId'] > 0) { // the line the quantity went to: on a PO an earlier line of the item at the same price, which need not be the newest line of the item
+			$linje_id = (string)$GLOBALS['opretOrdrelinjeId']; // a string, as the id read from the database always was in the JSON answer
+		} else {
+			$qtxt = "select max(id) as id from ordrelinjer where ordre_id = '$ordre_id' and vare_id = '" . (int)$vare_id . "'";
+			fwrite($log,__line__." $qtxt\n");
+			if ($r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
+				$linje_id = $r['id'];
+			} else {
+				$linje_id = 0;
+			}
+		}
 	}else{
 		// MB-107: an item identity the shop sent ('' and '0' are none) that matched no item gets no line. It used to become the
 		// two blank 0-kr lines below, answered as a success, so the order stayed a 0.00 kr offer. A client may ignore the

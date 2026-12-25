@@ -263,6 +263,7 @@
 //                 That warning is a browser alert only when the caller is not a web service (REST/SOAP/import), so their answer stays as before (e.g. the REST API's JSON).
 //                 The found-item block has braces on its multiline if bodies (the same lines as SST-1238).
 // 20261225 CL/MMR SST-1256 opret_ordrelinje(): a quantity too large to write («Antal (..) er for stort, reducer antal», a new line or a merge into an earlier line) also sets $GLOBALS['opretOrdrelinjeRefusal'] for a web service caller, so the REST API answers the reason instead of the id of an earlier line; the browser alert and the return value are as before.
+// 20261225 CL/MMR SST-1259 opret_ordrelinje(): for a web service caller $GLOBALS['opretOrdrelinjeId'] is the id of the line it wrote: the earlier line a PO quantity was added to, or the new line.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/jsString.php'); # jsString() - the VAT account stop in opret_ordrelinje() (SST-1250)
@@ -3546,7 +3547,10 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 		$antal = $r['antal'] + $antal;
 		if (($art != 'PO' || $antal) && $antaldiff && $r['id']) {
 			if (abs($antal) < 100000000000) {
-				db_modify("update ordrelinjer set m_rabat='0', antal=antal+$antaldiff where id = '$r[id]'", __FILE__ . " linje " . __LINE__);
+				$mergeResult = db_modify("update ordrelinjer set m_rabat='0', antal=antal+$antaldiff where id = '$r[id]'", __FILE__ . " linje " . __LINE__);
+				if ($webservice && substr((string)$mergeResult, 0, 2) !== '1' . chr(9)) {
+					$GLOBALS['opretOrdrelinjeId'] = (int)$r['id']; # the line the quantity went to, for the REST API's answer
+				}
 				if ($samlevare == 'on') {
 					db_modify("update ordrelinjer set antal=antal/$r[antal]*$antal where samlevare = '$linje_id'", __FILE__ . " linje " . __LINE__);
 				}
@@ -3663,7 +3667,11 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 			$qtxt .= "'$omvbet','$saet','$fast_db','$lev_varenr','$tilfravalgNy','$lager','$barcodeNew')";
 			#			fwrite($log, __line__." $qtxt\n");
 			if (abs($antal) < 100000000000) {
-				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+				$insertResult = db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+				if ($webservice && substr((string)$insertResult, 0, 2) !== '1' . chr(9)) {
+					$rNew = db_fetch_array(db_select("select max(id) as id from ordrelinjer where ordre_id = '$id' and vare_id = '$vare_id'", __FILE__ . " linje " . __LINE__));
+					$GLOBALS['opretOrdrelinjeId'] = (int)$rNew['id']; # the line just written, for the REST API's answer
+				}
 				if ($kundedisplay) {
 					kundedisplay($beskrivelse, $VatPrice * $antal, 0); #20201206
 				}
