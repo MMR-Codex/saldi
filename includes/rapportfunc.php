@@ -108,6 +108,7 @@
 //                 The GET lookups at the top of kontokort() use ifset().
 //                 A post in a third currency gets its DKK value from its own amount and rate, before it is shown in the account's currency.
 //                 The regulation link for a settled account tests the account's balance as a number, not its formatted text.
+//                 Every rate lookup in kontokort() takes only a rate above 0; a third-currency post without a usable rate stays in its currency, says so, and the account gets no regulation link.
 
 
 include_once(__DIR__ . '/reportFunc/showOpenPosts.php');
@@ -1404,7 +1405,7 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 				} else {
 					$r3 = db_fetch_array(db_select("select kodenr from grupper where box1 = '$oppvaluta[$y]' and art='VK'", __FILE__ . " linje " . __LINE__));
 					$grp3 = $r3['kodenr'] ?? 0;
-					$r3 = db_fetch_array(db_select("select kurs from valuta where gruppe ='$grp3' and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__));
+					$r3 = db_fetch_array(db_select("select kurs from valuta where gruppe ='$grp3' and kurs > 0 and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__));
 					$valutakurs[$y] = ($r3['kurs'] ?? 0) * 1;
 				}
 				$dkkamount[$y] = $amount[$y] * $valutakurs[$y] / 100;
@@ -1447,7 +1448,7 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 					} else {
 						$r3 = db_fetch_array(db_select("select kodenr from grupper where box1 = '$oppvaluta[$y]' and art='VK'", __FILE__ . " linje " . __LINE__));
 						$grp3 = $r3['kodenr'] ?? 0;
-						$r3 = db_fetch_array(db_select("select kurs from valuta where gruppe ='$grp3' and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__));
+						$r3 = db_fetch_array(db_select("select kurs from valuta where gruppe ='$grp3' and kurs > 0 and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__));
 						$valutakurs[$y] = ($r3['kurs'] ?? 0) * 1;
 					}
 				}
@@ -1471,20 +1472,33 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 					if (!$valutakurs[$y]) {
 						$r3 = db_fetch_array(db_select("select kodenr from grupper where box1 = '$oppvaluta[$y]' and art='VK'", __FILE__ . " linje " . __LINE__));
 						$grp3 = $r3['kodenr'] ?? 0;
-						$r3 = db_fetch_array(db_select("select kurs from valuta where gruppe ='$grp3' and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__));
+						$r3 = db_fetch_array(db_select("select kurs from valuta where gruppe ='$grp3' and kurs > 0 and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__));
 						$valutakurs[$y] = ($r3['kurs'] ?? 0) * 1;
 					}
 					$r3 = db_fetch_array(db_select("select kodenr from grupper where box1 = '$valuta' and art='VK'", __FILE__ . " linje " . __LINE__));
 					$grp3 = $r3['kodenr'] ?? 0;
-					$r3 = db_fetch_array(db_select("select kurs from valuta where gruppe ='$grp3' and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__));
+					$r3 = db_fetch_array(db_select("select kurs from valuta where gruppe ='$grp3' and kurs > 0 and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__));
 					$dagskurs = ($r3['kurs'] ?? 0) * 1;
 				}
-				if (!$dagskurs)
+				// DKK is the base currency: its rate is 100
+				if ($valuta == 'DKK') {
 					$dagskurs = 100;
+				}
+				if ($oppvaluta[$y] == 'DKK' && !$valutakurs[$y]) {
+					$valutakurs[$y] = 100;
+				}
 				$beskrivelse[$y] .= " $oppvaluta[$y] " . dkdecimal($amount[$y], 2) . " Kurs $valutakurs[$y]";
-				// the DKK value from the post's own amount and rate, before the amount is shown in the account's currency
-				$dkkamount[$y] = $amount[$y] * $valutakurs[$y] / 100;
-				$amount[$y] *= $valutakurs[$y] / $dagskurs;
+				if ($valutakurs[$y] > 0 && $dagskurs > 0) {
+					// the DKK value from the post's own amount and rate, before the amount is shown in the account's currency
+					$dkkamount[$y] = $amount[$y] * $valutakurs[$y] / 100;
+					$amount[$y] *= $valutakurs[$y] / $dagskurs;
+				} else {
+					// no usable rate for the post's or the account's currency: the amount stays in the post's currency, the text
+					// says so, and the account gets no regulation link
+					$dkkamount[$y] = $valutakurs[$y] > 0 ? $amount[$y] * $valutakurs[$y] / 100 : 0;
+					$beskrivelse[$y] .= " ($oppvaluta[$y], ingen kurs for " . ($valutakurs[$y] > 0 ? $valuta : $oppvaluta[$y]) . ")";
+					$difflink = 1;
+				}
 			} else {
 				$beskrivelse[$y] = $r2['beskrivelse'];
 				$dkkamount[$y] = $amount[$y]; //20160503
