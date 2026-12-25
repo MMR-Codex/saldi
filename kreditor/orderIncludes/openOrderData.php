@@ -51,6 +51,7 @@
 // 20261120 CL/SZ MB-139 The header fields (address, e-mail, CVR-nr., delivery address and Rekv. nr.) escape their values, so O'Brien Trading shows in full and Gem no longer saves it back as O.
 // 20261126 CL/SZ MB-139 The escaping keeps ENT_SUBSTITUTE, so a value with a byte the charset can't read shows with a replacement character instead of an empty field that Gem would save.
 // 20261225 CL/MMR SST-1314 «Leveringsadresse» is shown once the order is saved: on a new order the picked address was lost.
+//                 The variables the button uses are documented in a provenance block (Codex round 1).
 //
 /*
 $attachId    = null;
@@ -59,7 +60,17 @@ $kundeordnr  = null;
 $projekt[0]  = null;
 $udskriv_til = null;
 */
+/**
+ * Set by kreditor/ordre.php ordreside() (the opened order; 0 for a new one), which includes orderIncludes/openOrder.php, which includes this file:
+ * @var int $id
+ * Injected by ../includes/online.php via kreditor/ordre.php (global in ordreside()):
+ * @var int $sprog_id
+ */
 include '../includes/topline_settings.php';
+/**
+ * Set by ../includes/topline_settings.php, included here:
+ * @var string $buttonStyle
+ */
 print "<!-- BEGIN orderIncludes/openOrderData.php -->";
 /*
 $attachId    = if_isset($attachId,NULL);

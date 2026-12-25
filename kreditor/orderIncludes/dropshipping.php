@@ -25,6 +25,7 @@
 // ----------------------------------------------------------------------
 // 20261225 CL/MMR SST-1314 The order id and the address id are read as numbers, and without an order (a new order is not saved yet) nothing is written.
 //                 The pick updated «where id=», a database error, or no order, and the address was lost.
+//                 The pick branch is indented with tabs throughout, and a missing search parameter gives no warning (Codex round 1).
 
 @session_start();
 $s_id = session_id();
@@ -39,7 +40,7 @@ include(__DIR__ . '/../../includes/grid.php');
 // Get parameters
 $id = (int)ifset($_GET, 'id', 0); // the purchase order; 0 while a new order is not saved yet
 $adresse = ifset($_GET, 'adresse', null);
-$search = if_isset($_GET["search"], "");
+$search = ifset($_GET, 'search', '');
 
 // Handle the table display
 if ($adresse === null) {
@@ -218,19 +219,19 @@ if ($adresse === null) {
 	$adresse = (int)$adresse;
 	$q = db_select("select firmanavn, addr1, addr2, bynavn, postnr from adresser where id='$adresse'",__FILE__ . " linje " . __LINE__);
 	if ($row = db_fetch_array($q)) {
-        $qtxt = "update ordrer set 
+		$qtxt = "update ordrer set
             lev_navn='".db_escape_string($row["firmanavn"])."',
             lev_addr1='".db_escape_string($row["addr1"])."',
             lev_addr2='".db_escape_string($row["addr2"])."',
             lev_postnr='".db_escape_string($row["postnr"])."',
             lev_bynavn='".db_escape_string($row["bynavn"])."'
         where id='$id'";
-        db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-        header("Location: ../ordre.php?id=$id");
-        exit;
-    } else {
-        // Redirect to address selection page if address not found
-        header("Location: ?id=$id");
-        exit;
-    }
+		db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+		header("Location: ../ordre.php?id=$id");
+		exit;
+	} else {
+		// Redirect to address selection page if address not found
+		header("Location: ?id=$id");
+		exit;
+	}
 }
