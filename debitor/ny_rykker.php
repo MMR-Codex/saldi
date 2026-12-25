@@ -42,6 +42,7 @@
 // 20261110 CDX/ASR Require module write access before this mutation endpoint runs.
 // 20261225 CL/MMR SST-1275 A new dunning in a foreign currency takes the newest rate on or before the dunning date, not the oldest (the 20210507 fix covered only Ny rykker).
 //                 Both rate lookups use nr_cast() instead of ::INT, and the missing-rate alert names the dunning date.
+// 20261225 CL/MMR SST-1289 No rate on or before the dunning date: the account gets no dunning (nor next level) instead of the previous account's rate.
 // --------------------- Bekrivelse ------------------------
 // Ved generering af en rykker oprettes en ordre med art = R1. Hver ordre der indgår i rykkeren oprettes som en ordrelinje
 // hvor feltet enhed indeholder id fra openpost tabellen og serienr indeholder forfaldsdatoen,.Beskrivelse indeholde beskrivelse.
@@ -210,6 +211,7 @@ for ($i=0; $i<=$konto_antal; $i++) {
 				} else {
 					$tmp = dkdato($rykkerdate);
 					print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $tmp')\">";
+					continue; # no rate on or before the dunning date: no dunning for this account (it took the previous account's rate)
 				}
 			} else {
 				$valuta='DKK';
@@ -307,6 +309,7 @@ for ($i=0; $i<=$konto_antal; $i++) {
 				} else {
 					$tmp = dkdato($rykkerdate);
 					print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $tmp')\">";
+					continue; # no rate on or before the dunning date: no dunning for this account (it took the previous account's rate)
 				}
 			} else {
 				$valuta='DKK';
