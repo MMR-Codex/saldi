@@ -21,6 +21,7 @@
 //
 // History:
 // 20261224 CL/MMR SST-1250 Created.
+// 20261225 CL/MMR SST-1256 The webshop's answer for an item without an item group is opret_ordrelinje()'s reason, no longer null.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -440,7 +441,10 @@ final class OrderLineVatCodeWithoutAccountTest extends CharacterizationTestCase
         self::rows("DELETE FROM settings WHERE var_name = 'maxDepVatRate_" . self::DEPARTMENT . "'");
         self::rows('UPDATE varer SET gruppe = NULL WHERE id = $1', [$item['id']]);
         $result = $this->shopLine($this->emptyOrder(), $item, $encode, $barcode);
-        $this->assertNull($result['answer'], 'an item without an item group is answered as before (no line id)');
+        // SST-1256: answered with opret_ordrelinje()'s reason, not a line id (the item number as opret_ordrelinje() escapes it)
+        $this->assertIsString($result['answer'], 'an item without an item group is answered with the reason, no line id');
+        $this->assertStringStartsWith('Varenr ', $result['answer']);
+        $this->assertStringEndsWith(' er ikke tilknyttet en varegruppe!', $result['answer']);
         $this->assertSame([], $result['lines']);
     }
 
