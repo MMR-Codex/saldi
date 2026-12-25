@@ -116,6 +116,7 @@
 // 20261225 CL/MMR SST-1329 kontoprint() picks a range of account numbers as numbers: the text comparison took 1000-1999 into a print of 100-200.
 //                 Whole account numbers are compared digit by digit, so a long number is not rounded as a float (Codex round 1).
 //                 Only a range of whole numbers is compared as numbers; other account numbers keep the text comparison (Codex round 2).
+//                 That text comparison is made by the database with the column's collation, as before (Codex round 3).
 
 require_once __DIR__ . '/formFuncIncludes/htmlStyle.php';
 require_once __DIR__ . '/formFuncIncludes/htmlLayoutVersion.php';
@@ -3063,7 +3064,9 @@ if (!function_exists('kontoprint')) {
 					// whole numbers picks the accounts whose whole number lies in it, in the order of the account card on
 					// the screen (rapportfunc.php kontokort()); the loop below skips the others.
 					$numericRange = array(trim((string)$konto_fra), trim((string)$konto_til));
-					$qtxt = "select id,gruppe,kontonr from adresser where art = '$kontoart_esc' and (lukket is null or lukket != 'on') order by kontonr";
+					// text_in_range is the old text comparison, made by the database with the column's own collation.
+					$qtxt = "select id,gruppe,kontonr,case when kontonr>='$konto_fra_esc' and kontonr<='$konto_til_esc' then 1 else 0 end as text_in_range ";
+					$qtxt.= "from adresser where art = '$kontoart_esc' and (lukket is null or lukket != 'on') order by kontonr";
 				} else {
 					$qtxt = "select id,gruppe from adresser where kontonr>='$konto_fra_esc' and kontonr<='$konto_til_esc' and art = '$kontoart_esc' and (lukket is null or lukket != 'on')";
 				}
@@ -3092,8 +3095,8 @@ if (!function_exists('kontoprint')) {
 				if (ctype_digit($number)) {
 					$inRange = $compareAccountNumbers($number, $numericRange[0]) >= 0 && $compareAccountNumbers($number, $numericRange[1]) <= 0;
 				} else {
-					// an account number that is not a whole number (letters, a sign, decimals) keeps the text comparison
-					$inRange = strcmp((string)$r['kontonr'], (string)$konto_fra) >= 0 && strcmp((string)$r['kontonr'], (string)$konto_til) <= 0;
+					// an account number that is not a whole number (letters, a sign, decimals) keeps the database's text comparison
+					$inRange = (int)$r['text_in_range'] === 1;
 				}
 				if (!$inRange) {
 					continue;
