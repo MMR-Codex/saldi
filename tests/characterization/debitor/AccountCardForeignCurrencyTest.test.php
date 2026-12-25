@@ -19,11 +19,16 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  * - a rate of 0 is not used (the latest rate above 0 is), and the page does not stop;
  * - with no rate for the currency, the payment stays in DKK, its text says there is no rate, and no regulation link
  *   is offered.
+ * - a post in a third currency (USD on a EUR account) counts its DKK value from its own amount and rate, and is offered
+ *   no regulation;
+ * - the link for a settled account from an earlier year needs a balance of 0, not a balance that shows as 0 in text;
+ * also with the top menu (T).
  * The page runs as a child process (support/run_openpost_report.php).
  *
  * History:
  * 20261225 CL/MMR SST-1318 Created.
  * 20261225 CL/MMR SST-1318 The regulation link per account, a rate of 0 and a missing rate (Codex round 1).
+ * 20261225 CL/MMR SST-1318 A post in a third currency, the settled-account link from an earlier year, and the top menu (Codex round 2).
  */
 final class AccountCardForeignCurrencyTest extends CharacterizationTestCase
 {
@@ -107,15 +112,17 @@ final class AccountCardForeignCurrencyTest extends CharacterizationTestCase
 					$link = ['diff' => (string)$q['diff'], 'post_id' => (string)$q['post_id']];
 				}
 			}
-			$rows[$m[0]] = ['debet' => $cells[6], 'kredit' => $cells[7], 'saldo' => $cells[8], 'tekst' => $cells[3], 'link' => $link];
+			$tds = $tr->getElementsByTagName('td');
+			$title = $tds->item(8) instanceof DOMElement ? $tds->item(8)->getAttribute('title') : '';
+			$rows[$m[0]] = ['debet' => $cells[6], 'kredit' => $cells[7], 'saldo' => $cells[8], 'tekst' => $cells[3], 'link' => $link, 'title' => $title];
 		}
 		return $rows;
 	}
 
-	/** @return array<string, array{string}> the menu setting: the standard menu (S, a new user's) and the classic one */
+	/** @return array<string, array{string}> the menu setting: the standard menu (S, a new user's), the classic one and the top menu (T) */
 	public static function menus(): array
 	{
-		return ['standard menu' => ['S'], 'classic menu' => ['']];
+		return ['standard menu' => ['S'], 'classic menu' => [''], 'top menu' => ['T']];
 	}
 
 	#[\PHPUnit\Framework\Attributes\DataProvider('menus')]
@@ -172,5 +179,53 @@ final class AccountCardForeignCurrencyTest extends CharacterizationTestCase
 		$this->assertSame('7.450,00', $rows['Betaling F6']['kredit'], 'not converted');
 		$this->assertStringContainsString('ingen kurs', $rows['Betaling F6']['tekst'], 'the text says there is no rate');
 		$this->assertSame([null, null], [$rows['Faktura F6']['link'], $rows['Betaling F6']['link']], 'no regulation link without a rate');
+	}
+	#[\PHPUnit\Framework\Attributes\DataProvider('menus')]
+	public function test_a_post_in_a_third_currency_counts_its_own_dkk_value(string $menu): void
+	{
+		$code = "EUE$menu";
+		$group = $this->euroDebtorGroup(['2020-01-01' => 745], $code);
+		$insert = "INSERT INTO openpost (konto_id, konto_nr, faktnr, amount, beskrivelse, udlignet, transdate, forfaldsdate, valuta, valutakurs, projekt, kladde_id, refnr)
+			VALUES ($1, $2, $3, $4, $5, '0', $6, $6, 'USD', 700, '', 0, 0)";
+		$got = [];
+		// USD 149 at 700 is DKK 1.043, which is EUR 140 at 745: the account shows EUR 140 and DKK 1.043, nothing to regulate
+		foreach (['F7' => -149, 'F8' => 149] as $tag => $usd) {
+			$debtor = self::$fx->debtor();
+			self::rows('UPDATE adresser SET gruppe = $1 WHERE id = $2', [$group, $debtor['id']]);
+			self::rows($insert, [$debtor['id'], $debtor['kontonr'], $tag, $usd, "Faktura $tag", date('Y-m-d')]);
+			$rows = $this->accountCard($debtor['kontonr'], $debtor['kontonr'], $menu);
+			$row = $rows["Faktura $tag"];
+			$got[$tag] = [$row['saldo'], $row['title'], $row['link']];
+		}
+		$this->assertSame(
+			['F7' => ['-140,00', 'DKK: -1.043,00', null], 'F8' => ['140,00', 'DKK: 1.043,00', null]],
+			$got,
+			'the balance in EUR, its DKK value from the post\'s own rate, and no regulation link'
+		);
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('menus')]
+	public function test_the_settled_account_link_needs_a_balance_of_0(string $menu): void
+	{
+		$lastYear = (int)date('Y') - 1;
+		$code = "EUF$menu";
+		$group = $this->euroDebtorGroup(["$lastYear-12-20" => 740, "$lastYear-12-21" => 745], $code);
+		$insert = "INSERT INTO openpost (konto_id, konto_nr, faktnr, amount, beskrivelse, udlignet, transdate, forfaldsdate, valuta, valutakurs, projekt, kladde_id, refnr)
+			VALUES ($1, $2, $3, $4, $5, '0', $6, $6, $7, $8, '', $9, $9)";
+		$got = [];
+		// last year: invoiced EUR 1.000 at 740, paid 7.446,28 kr. (EUR 999,50 left 0,50) or 7.450 kr. (settled, 50 kr. to regulate)
+		foreach (['F9' => 7446.28, 'F10' => 7450] as $tag => $paid) {
+			$debtor = self::$fx->debtor();
+			self::rows('UPDATE adresser SET gruppe = $1 WHERE id = $2', [$group, $debtor['id']]);
+			self::rows($insert, [$debtor['id'], $debtor['kontonr'], $tag, 1000, "Faktura $tag", "$lastYear-12-20", $code, 740, 0]);
+			self::rows($insert, [$debtor['id'], $debtor['kontonr'], $tag, -$paid, "Betaling $tag", "$lastYear-12-21", 'DKK', 100, 1]);
+			$rows = $this->accountCard($debtor['kontonr'], $debtor['kontonr'], $menu);
+			$got[$tag] = [$rows["Betaling $tag"]['saldo'], $rows["Betaling $tag"]['link']['diff'] ?? null];
+		}
+		$this->assertSame(
+			['F9' => ['0,50', null], 'F10' => ['0,00', '50']],
+			$got,
+			'only the settled account (balance 0) is offered the regulation of its DKK value'
+		);
 	}
 }
