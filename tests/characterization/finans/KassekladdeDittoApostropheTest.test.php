@@ -11,11 +11,14 @@
 //
 // Pins: "=" in Beskrivelse and Fakturanr. saves the text of the line above exactly, also across two "=" lines;
 // "=>" ... "<=" saves it exactly on every line of the range; a text without an apostrophe is saved as before.
+// A line typed with the same text as the line above, without accounts but with its own Fakturanr. and amount,
+// is kept, also when saved again (Codex round 1: comparing typed texts unescaped removed it).
 //
 // Requires the docker-compose stack - skips cleanly otherwise.
 //
 // History:
 // 20261225 CL/MMR SST-1291 Created.
+// 20261225 CL/MMR SST-1291 Codex round 1: a typed line with the text of the line above and no accounts is kept.
 
 require_once __DIR__ . '/../support/CharacterizationEnv.php';
 
@@ -83,13 +86,16 @@ final class KassekladdeDittoApostropheTest extends TestCase
 				"bila$n" => $line['bilag'] ?? '=',
 				"dato$n" => $line['dato'] ?? '=',
 				"besk$n" => $line['besk'] ?? '',
-				"d_ty$n" => 'F',
-				"debe$n" => (string)self::$accounts[0],
-				"k_ty$n" => 'F',
-				"kred$n" => (string)self::$accounts[1],
+				"d_ty$n" => array_key_exists('accounts', $line) && !$line['accounts'] ? '' : 'F',
+				"debe$n" => array_key_exists('accounts', $line) && !$line['accounts'] ? '' : (string)self::$accounts[0],
+				"k_ty$n" => array_key_exists('accounts', $line) && !$line['accounts'] ? '' : 'F',
+				"kred$n" => array_key_exists('accounts', $line) && !$line['accounts'] ? '' : (string)self::$accounts[1],
 				"fakt$n" => $line['fakt'] ?? '',
 				"belo$n" => $line['belob'],
 			];
+			if (isset($line['id'])) {
+				$post['id'][$n] = $line['id'];
+			}
 		}
 		$result = CharacterizationEnv::runChild(
 			__DIR__ . '/../support/run_kassekladde_save.php',
@@ -155,5 +161,26 @@ final class KassekladdeDittoApostropheTest extends TestCase
 			$this->assertSame($text, $line['beskrivelse'], "Beskrivelse, line " . ($i + 1));
 			$this->assertSame($text, $line['faktura'], "Fakturanr., line " . ($i + 1));
 		}
+	}
+
+	public function test_a_typed_line_with_the_text_above_and_no_accounts_is_kept(): void
+	{
+		$kladdeId = $this->journal();
+		$bilag = (string)++self::$voucher;
+		$this->save($kladdeId, [
+			['bilag' => $bilag, 'dato' => '13-06-' . self::$year, 'besk' => "O'Brien", 'fakt' => "O'Brien", 'belob' => '50,00'],
+			['bilag' => $bilag, 'dato' => '13-06-' . self::$year, 'besk' => "O'Brien", 'fakt' => 'REF', 'belob' => '12,00', 'accounts' => false],
+		]);
+
+		$lines = $this->lines($kladdeId);
+		$this->assertSame([["O'Brien", "O'Brien", '50.000'], ["O'Brien", 'REF', '12.000']], array_map('array_values', $lines), 'both lines are saved');
+
+		// Gem again: both saved lines are updated and kept
+		$ids = array_column(CharacterizationEnv::rows(self::$tenant, 'SELECT id FROM kassekladde WHERE kladde_id = $1 ORDER BY id', [$kladdeId]), 'id');
+		$this->save($kladdeId, [
+			['id' => $ids[0], 'bilag' => $bilag, 'dato' => '13-06-' . self::$year, 'besk' => "O'Brien", 'fakt' => "O'Brien", 'belob' => '50,00'],
+			['id' => $ids[1], 'bilag' => $bilag, 'dato' => '13-06-' . self::$year, 'besk' => "O'Brien", 'fakt' => 'REF', 'belob' => '12,00', 'accounts' => false],
+		]);
+		$this->assertSame([["O'Brien", "O'Brien", '50.000'], ["O'Brien", 'REF', '12.000']], array_map('array_values', $this->lines($kladdeId)), 'both lines are kept on a second save');
 	}
 }
