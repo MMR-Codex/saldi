@@ -21,7 +21,7 @@ if ($argc < 3) {
 $sessionId = $argv[1];
 $post = $argv[3] ?? null;
 
-error_reporting(E_ERROR | E_PARSE); // the legacy page is warning-noisy; keep child output usable
+error_reporting(E_ALL); // warnings stay visible (doc/ai/convention_testing_error_visibility.md); the assertions read the database
 
 $_SERVER['REQUEST_METHOD'] = $post === null ? 'GET' : 'POST';
 $_SERVER['REQUEST_URI'] = '/saldi/kreditor/betalinger.php' . ($argv[2] === '' ? '' : '?' . $argv[2]);
