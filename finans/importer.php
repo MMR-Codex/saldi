@@ -45,6 +45,7 @@
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261225 CL/MMR SST-1281 Flyt: the column kredit(konto) sets the credit side's type, not the debit side's, and the types start empty on every line.
 //                 A filled debitor or kreditor wins over the account column on the same line whatever the column order, and an empty account column changes nothing.
+//                 Flyt escapes or casts every value it builds into its SQL, and every multi-line body in flyt_data() has braces (Codex round 1).
 @session_start();
 $s_id = session_id();
 $css = "../css/standard.css";
@@ -596,9 +597,12 @@ function flyt_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bila
 	global $charset, $fieldnames, $bruger_id;
 
 	$box2 = $feltnavn[0];
-	for ($y = 1; $y <= $feltantal; $y++)
+	for ($y = 1; $y <= $feltantal; $y++) {
 		$box2 .= "," . $feltnavn[$y];
-	db_modify("update grupper set box1='$feltantal',box2='$box2',box3='$datoformat' where ART='KASKL' and kode='2' and kodenr='$bruger_id'", __FILE__ . " linje " . __LINE__);
+	}
+	$qtxt = "update grupper set box1='" . (int)$feltantal . "',box2='" . db_escape_string($box2) . "',box3='" . db_escape_string($datoformat) . "' ";
+	$qtxt .= "where ART='KASKL' and kode='2' and kodenr='" . (int)$bruger_id . "'";
+	db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 
 	$afd = $fakturanr = $d_type = $k_type = $forfaldsdate = $komma = $semikolon = $tabulator = NULL;
 	transaktion('begin');
@@ -615,17 +619,19 @@ function flyt_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bila
 				$felt = explode($splitter, $linje);
 				for ($y = 0; $y < $feltantal; $y++) {
 					(isset($felt[$y])) ? $felt[$y] = trim($felt[$y]) : $felt[$y] = NULL;
-					if ((substr($felt[$y], 0, 1) == '"') && (substr($felt[$y], -1) == '"'))
+					if ((substr($felt[$y], 0, 1) == '"') && (substr($felt[$y], -1) == '"')) {
 						$felt[$y] = substr($felt[$y], 1, strlen($felt[$y]) - 2);
+					}
 					if ($feltnavn[$y] == 'dato') {
 						#						$felt[$y]=datotjek($datoformat,$felt[$y]); # Udkommenteret 20180611
 					}
 					#					if ($feltnavn[$y]=='dato') $felt[$y]=str_replace(".","-",$felt[$y]);
 					if (strstr($feltnavn[$y], 'beløb')) {
-						if (nummertjek($felt[$y]) == 'DK')
+						if (nummertjek($felt[$y]) == 'DK') {
 							$felt[$y] = (float) usdecimal($felt[$y]);
-						elseif (nummertjek($felt[$y]) != 'US')
+						} elseif (nummertjek($felt[$y]) != 'US') {
 							$skriv_linje = 0;
+						}
 					}
 				}
 			}
@@ -634,34 +640,36 @@ function flyt_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bila
 				$d_type = $k_type = NULL; // a line's types never carry over from the line before
 				for ($y = 0; $y <= $feltantal; $y++) {
 					$felt[$y] = if_isset($felt[$y],NULL);
-					if ($feltnavn[$y] == 'bilag')
+					if ($feltnavn[$y] == 'bilag') {
 						$bilag = (int) $felt[$y];
+					}
 					$bilag = preg_replace("/[^0-9]/", "", $bilag); #20210827
-					if (!$bilag)
-						$bilag = $bilag;
 					if (!$amount && $feltnavn[$y] == 'debet(beløb)') {
-						if (nummertjek($felt[$y]) == 'DK')
+						if (nummertjek($felt[$y]) == 'DK') {
 							$amount = (float) usdecimal($felt[$y]);
-						elseif (nummertjek($felt[$y]) == 'US')
+						} elseif (nummertjek($felt[$y]) == 'US') {
 							$amount = (float) $felt[$y];
+						}
 					}
 					if (!$amount && $feltnavn[$y] == 'kredit(beløb)') {
-						if (nummertjek($felt[$y]) == 'DK')
+						if (nummertjek($felt[$y]) == 'DK') {
 							$amount = (float) usdecimal($felt[$y]);
-						elseif (nummertjek($felt[$y]) == 'US')
+						} elseif (nummertjek($felt[$y]) == 'US') {
 							$amount = (float) $felt[$y];
+						}
 						$amount *= -1;
 					}
 					if (!$amount && $feltnavn[$y] == 'beløb') {
-						if (nummertjek($felt[$y]) == 'DK')
+						if (nummertjek($felt[$y]) == 'DK') {
 							$amount = (float) usdecimal($felt[$y]);
-						elseif (nummertjek($felt[$y]) == 'US')
+						} elseif (nummertjek($felt[$y]) == 'US') {
 							$amount = (float) $felt[$y];
+						}
 					} elseif ($feltnavn[$y] == "dato") {
 						$transdate = usdate(datotjek($datoformat, $felt[$y]));
-					} elseif ($feltnavn[$y] == "beskrivelse")
+					} elseif ($feltnavn[$y] == "beskrivelse") {
 						$beskrivelse = $felt[$y];
-					elseif ($feltnavn[$y] == "debet(konto)") {
+					} elseif ($feltnavn[$y] == "debet(konto)") {
 						// the account is the fallback for an empty debitor, so it never replaces a debitor read earlier on the line
 						if ((string)$felt[$y] !== '' && $d_type != "D") {
 							$d_type = "F";
@@ -683,38 +691,39 @@ function flyt_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bila
 							$k_type = "K";
 							$kredit = $felt[$y];
 						}
-					} elseif ($feltnavn[$y] == "fakturanr")
+					} elseif ($feltnavn[$y] == "fakturanr") {
 						$fakturanr = $felt[$y];
-					elseif ($feltnavn[$y] == "forfaldsdag") {
+					} elseif ($feltnavn[$y] == "forfaldsdag") {
 						($felt[$y]) ? $forfaldsdate = usdate($felt[$y]) : $forfaldsdate = NULL;
 					} elseif ($feltnavn[$y] == "afd") {
 						$afd = $felt[$y];
 					}
 				}
-				if (!$transdate)
+				if (!$transdate) {
 					$transdate = date('Y-m-d'); #20150105
+				}
 				if ($amount) {
 					$bilag = (int)$bilag;
-					$amount *= 1;
+					$amount = (float)$amount;
+					// the file's values are escaped as text: the database still refuses a value its column cannot hold, as before
 					$qtxt = "insert into kassekladde (bilag,transdate,beskrivelse,faktura,amount,kladde_id";
 					if ($debet)        $qtxt .= ",d_type,debet";
 					if ($kredit)       $qtxt .= ",k_type,kredit";
 					if ($forfaldsdate) $qtxt .= ",forfaldsdate";
-					if ($afd)
-						$qtxt .= ",afd";
+					if ($afd)          $qtxt .= ",afd";
 					$qtxt .= ")";
 					$qtxt .= " values ";
-					$qtxt .= "('$bilag','$transdate','" . db_escape_string($beskrivelse) . "','" . db_escape_string($fakturanr) . "',";
-					$qtxt .= "'$amount','$kladde_id'";
-					if ($debet)        $qtxt .= ",'$d_type','$debet'";
-					if ($kredit)       $qtxt .= ",'$k_type','$kredit'";
-					if ($forfaldsdate) $qtxt .= ",'$forfaldsdate'";
-					if ($afd)
-						$qtxt .= ",'$afd'";
+					$qtxt .= "('$bilag','" . db_escape_string($transdate) . "','" . db_escape_string($beskrivelse) . "','" . db_escape_string($fakturanr) . "',";
+					$qtxt .= "'$amount','" . (int)$kladde_id . "'";
+					if ($debet)        $qtxt .= ",'$d_type','" . db_escape_string($debet) . "'";
+					if ($kredit)       $qtxt .= ",'$k_type','" . db_escape_string($kredit) . "'";
+					if ($forfaldsdate) $qtxt .= ",'" . db_escape_string($forfaldsdate) . "'";
+					if ($afd)          $qtxt .= ",'" . db_escape_string($afd) . "'";
 					$qtxt .= ")";
 					db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-					if (!in_array('bilag', $feltnavn))
+					if (!in_array('bilag', $feltnavn)) {
 						$bilag++;
+					}
 				}
 			}
 		}
@@ -723,7 +732,7 @@ function flyt_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bila
 	unlink($filnavn); # sletter filen.
 	unlink($filnavn . "2"); # sletter filen.
 	transaktion('commit');
-	print "<meta http-equiv=\"refresh\" content=\"0;URL=kassekladde.php?kladde_id=$kladde_id\">";
+	print "<meta http-equiv=\"refresh\" content=\"0;URL=kassekladde.php?kladde_id=" . (int)$kladde_id . "\">";
 }
 
 function nummertjek($nummer) {
