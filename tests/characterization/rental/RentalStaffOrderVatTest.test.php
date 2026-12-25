@@ -12,7 +12,8 @@
 //
 // Pins: the order of a VAT-free item has 0 % and no VAT on its header; the order of a 25 %
 // item priced per week, booked for ten days, has 25 % and sum and VAT in whole øre that
-// match its item line; and no request is written to rental/order.txt.
+// match its item line; no request is written to rental/order.txt; and a stand whose item is
+// gone looks up no VAT rate (no warning from that lookup; what fails after it is unchanged).
 //
 // Runs against the class's own test database through support/run_rental_api.php and skips
 // cleanly when the database stack is not reachable.
@@ -91,6 +92,28 @@ final class RentalStaffOrderVatTest extends CharacterizationTestCase
         $this->assertSame($before, is_file($log) ? (string) file_get_contents($log) : null, 'rental/order.txt is left as it was');
     }
 
+    public function test_a_stand_whose_item_is_gone_looks_up_no_vat_rate(): void
+    {
+        $item = self::$fx->item(['salgspris' => 300]);
+        [$customer, $body] = $this->booking($item['id'], 7);
+        self::rows('DELETE FROM varer WHERE id = $1', [$item['id']]);
+
+        // What follows the lookup (the item's text and price, the item line) fails on the missing item as before,
+        // so the call is run without the crash check of runChild()
+        $res = CharacterizationEnv::runChild(dirname(__DIR__) . '/support/run_rental_api.php', ['createOrder', CharacterizationEnv::sessionId(), 'localhost:5000', 'http', $body]);
+        $lines = array_values(array_filter(explode("\n", trim($res['stdout'])), 'strlen'));
+        $json = $lines !== [] ? json_decode(end($lines), true) : null;
+        $this->assertIsArray($json, "run_rental_api.php reported nothing.\nstdout: {$res['stdout']}\nstderr: {$res['stderr']}");
+
+        $source = explode("\n", (string) file_get_contents(dirname(__DIR__, 3) . '/rental/rental.php'));
+        $lookup = array_keys(array_filter($source, static fn(string $line): bool => str_contains($line, '$itemGroup = ')));
+        $this->assertCount(1, $lookup, "CreateOrder's item group lookup is found in rental/rental.php");
+        $at = '(rental.php:' . ($lookup[0] + 1) . ')';
+        foreach ($json['warnings'] as $warning) {
+            $this->assertStringNotContainsString($at, $warning, 'the VAT lookup reads no item that is not there');
+        }
+    }
+
     /**
      * Books a stand of the item for a customer as the staff booking page does («Opret booking» with «Automatisk ordre»
      * on), asks for its order (createOrder) and answers the order's header and its priced lines.
@@ -98,6 +121,32 @@ final class RentalStaffOrderVatTest extends CharacterizationTestCase
      * @return array{header:array{sum:float, moms:float, momssats:float}, linesVat:float}
      */
     private function createOrder(int $itemId, int $days): array
+    {
+        [$customer, $body] = $this->booking($itemId, $days);
+        $res = $this->runChildJson('run_rental_api.php', ['createOrder', CharacterizationEnv::sessionId(), 'localhost:5000', 'http', $body]);
+        $this->assertSame('"Ordren er nu oprettet"', trim((string) $res['body']), 'the page made the order');
+
+        $header = self::one('SELECT id, sum, moms, momssats FROM ordrer WHERE konto_id = $1 ORDER BY id DESC LIMIT 1', [$customer['id']]);
+        $this->assertNotNull($header, 'the order is written');
+        $linesVat = 0.0;
+        foreach (self::rows('SELECT antal, pris, rabat, momssats FROM ordrelinjer WHERE ordre_id = $1 AND vare_id > 0', [$header['id']]) as $line) {
+            // as debitor/ordre.php adds it up when the order is opened
+            $net = (float) $line['antal'] * ((float) $line['pris'] - (float) $line['pris'] * (float) $line['rabat'] / 100);
+            $linesVat += $net * (float) $line['momssats'] / 100;
+        }
+        return [
+            'header' => ['sum' => (float) $header['sum'], 'moms' => (float) $header['moms'], 'momssats' => (float) $header['momssats']],
+            'linesVat' => $linesVat,
+        ];
+    }
+
+    /**
+     * A stand of the item, a customer and the booking of the stand for the days from 1 March 2027, and the body the
+     * page sends for its order.
+     *
+     * @return array{0:array{id:int}, 1:string}
+     */
+    private function booking(int $itemId, int $days): array
     {
         $stand = (int) self::one('INSERT INTO rentalitems (item_name, product_id) VALUES ($1, $2) RETURNING id', ['Stand ' . $itemId, $itemId])['id'];
         $customer = self::$fx->debtor();
@@ -117,21 +166,7 @@ final class RentalStaffOrderVatTest extends CharacterizationTestCase
             'days' => $days,
             'booking_id' => $booking,
         ]);
-        $res = $this->runChildJson('run_rental_api.php', ['createOrder', CharacterizationEnv::sessionId(), 'localhost:5000', 'http', $body]);
-        $this->assertSame('"Ordren er nu oprettet"', trim((string) $res['body']), 'the page made the order');
-
-        $header = self::one('SELECT id, sum, moms, momssats FROM ordrer WHERE konto_id = $1 ORDER BY id DESC LIMIT 1', [$customer['id']]);
-        $this->assertNotNull($header, 'the order is written');
-        $linesVat = 0.0;
-        foreach (self::rows('SELECT antal, pris, rabat, momssats FROM ordrelinjer WHERE ordre_id = $1 AND vare_id > 0', [$header['id']]) as $line) {
-            // as debitor/ordre.php adds it up when the order is opened
-            $net = (float) $line['antal'] * ((float) $line['pris'] - (float) $line['pris'] * (float) $line['rabat'] / 100);
-            $linesVat += $net * (float) $line['momssats'] / 100;
-        }
-        return [
-            'header' => ['sum' => (float) $header['sum'], 'moms' => (float) $header['moms'], 'momssats' => (float) $header['momssats']],
-            'linesVat' => $linesVat,
-        ];
+        return [$customer, (string) $body];
     }
 
     /** A VAT-free copy (box7 on) of an item group in the fiscal year, under a free group number. */
