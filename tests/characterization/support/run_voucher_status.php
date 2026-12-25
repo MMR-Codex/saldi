@@ -21,6 +21,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1317 Created for PosVoucherStatusTest.
+// 20261225 CL/MMR SST-1317 \n and \r in an alert are read as the line break and carriage return they stand for (Codex round 1).
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_voucher_status.php <tenant_db> <number>\n");
@@ -69,7 +70,8 @@ if (preg_match_all("/<script type='text\\/javascript'>alert\\((.*?)\\);<\\/scrip
     foreach ($m[1] as $literal) {
         // a JavaScript string in single quotes, with backslash escapes
         if (preg_match("/^'((?:[^'\\\\\\n]|\\\\.)*)'$/s", $literal, $s)) {
-            $alerts[] = preg_replace_callback('/\\\\(.)/s', fn($c) => $c[1], $s[1]);
+            // \n and \r are a line break and a carriage return, any other escaped character stands for itself
+            $alerts[] = preg_replace_callback('/\\\\(.)/s', fn($c) => ['n' => "\n", 'r' => "\r"][$c[1]] ?? $c[1], $s[1]);
         } else {
             $alerts[] = null;
         }

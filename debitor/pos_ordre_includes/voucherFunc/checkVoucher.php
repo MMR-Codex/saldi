@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- debitor/pos_ordre_includes/voucherFunc/checkVoucher.php --- ver 5.1.1 --- 2026-12-25 ---
+// ---- debitor/pos_ordre_includes/voucherFunc/checkVoucher.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -50,7 +50,7 @@ function voucherstatus($id,$konto_id) {
 		$barcode = voucherStatusBarcode($typed);
 		$gkId = 0;
 		if ($barcode !== null) {
-			$qtxt="select id,item_id from voucher where barcode = '$barcode'";
+			$qtxt="select id,item_id from voucher where barcode = '" . db_escape_string($barcode) . "'";
 			$r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 			if ($r) {
 				$gkId   = (int)$r['id'];
