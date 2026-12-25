@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- systemdata/importer_kontoplan.php --- ver 5.1.1 --- 2026-11-13 ---
+// --- systemdata/importer_kontoplan.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -54,6 +54,7 @@
 //                 The page's own Tilbage and page_bar title are gone; its form and steps are unchanged.
 //                 The div that centres the page's content opens inside the content column, so the title and the menu are not centred.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261225 CL/MMR SST-1292 Kontotype X (Sideskift), which the export writes, is imported: one per file, a second one is a red line.
 @session_start();
 $s_id=session_id();
 
@@ -210,7 +211,13 @@ function tjek_kolonner($feltnavn, $feltantal) {
 	return $feltnavn;
 }
 
-function tjek_linje($linje, $file_charset, $splitTegn, $feltnavn, $feltantal, &$kontonumre) {
+/**
+ * Checks one line of the file. $kontonumre collects the account numbers met so far (a number may come once) and
+ * $sideskift whether a Sideskift account (type X) was met (a chart of accounts has one, as Kontokort allows).
+ *
+ * @return array{felt: array<int, mixed>, fejl: int}
+ */
+function tjek_linje($linje, $file_charset, $splitTegn, $feltnavn, $feltantal, &$kontonumre, &$sideskift) {
 	global $charset;
 
 	$fejl = 0;
@@ -221,7 +228,8 @@ function tjek_linje($linje, $file_charset, $splitTegn, $feltnavn, $feltantal, &$
 		$linje = iconv($file_charset, $charset.'//TRANSLIT', $linje);
 	}
 	$felt = explode($splitTegn, $linje);
-	$kontotyper = array("H", "D", "S", "Z", "R");
+	// SST-1292 X is Sideskift: the export writes it, so a re-import of a chart keeps its Sideskift account
+	$kontotyper = array("H", "D", "S", "Z", "R", "X");
 	$typeKolonne = array_search('Kontotype', $feltnavn);
 	$kontotype = ($typeKolonne === false) ? '' : fjern_citationstegn($felt[$typeKolonne] ?? '');
 	for ($y = 0; $y <= $feltantal; $y++) {
@@ -232,6 +240,9 @@ function tjek_linje($linje, $file_charset, $splitTegn, $feltnavn, $feltantal, &$
 			else $kontonumre[] = $felt[$y];
 		} elseif ($navn == 'Kontotype' && !in_array($felt[$y], $kontotyper)) {
 			$fejl = 1;
+		} elseif ($navn == 'Kontotype' && $felt[$y] == 'X') {
+			if ($sideskift) $fejl = 1; // a second Sideskift account
+			$sideskift = true;
 		} elseif ($navn == 'Moms' && $felt[$y] && !preg_match('/^[SKEY][0-9]+$/', $felt[$y])) {
 			$fejl = 1;
 		} elseif ($navn == 'Fra_kto') {
@@ -295,13 +306,14 @@ function vis_data($file_charset, $filnavn, $splitter, $feltnavn, $feltantal) {
 
 	$splitTegn = $splitters[$splitter] ?? ';';
 	$kontonumre = array();
+	$sideskift = false;
 	$advaret = 0;
 	$fp = fopen($filnavn, "r");
 	if ($fp) {
 		while (!feof($fp)) {
 			$linje = trim((string)fgets($fp));
 			if (!$linje) continue;
-			$tjek = tjek_linje($linje, $file_charset, $splitTegn, $feltnavn, $feltantal, $kontonumre);
+			$tjek = tjek_linje($linje, $file_charset, $splitTegn, $feltnavn, $feltantal, $kontonumre, $sideskift);
 			if ($tjek['fejl'] && !$advaret) {
 				alert(findtekst('5223|Røde linjer indeholder fejl og bliver ikke importeret', $sprog_id));
 				$advaret = 1;
@@ -335,6 +347,7 @@ function overfoer_data($file_charset, $filnavn, $splitter, $feltnavn, $feltantal
 
 	$splitTegn = $splitters[$splitter];
 	$kontonumre = array();
+	$sideskift = false;
 	$linjer = array();
 	$balance = 0;
 	$fp = fopen($filnavn, "r");
@@ -342,7 +355,7 @@ function overfoer_data($file_charset, $filnavn, $splitter, $feltnavn, $feltantal
 		while (!feof($fp)) {
 			$linje = trim((string)fgets($fp));
 			if (!$linje) continue;
-			$tjek = tjek_linje($linje, $file_charset, $splitTegn, $feltnavn, $feltantal, $kontonumre);
+			$tjek = tjek_linje($linje, $file_charset, $splitTegn, $feltnavn, $feltantal, $kontonumre, $sideskift);
 			if (!$tjek['fejl']) $linjer[] = $tjek['felt'];
 		}
 		fclose($fp);
