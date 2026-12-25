@@ -1,5 +1,5 @@
 <?php
-// #----------------- soapserver/invoice.php -----ver 5.1.1---- 2026.12.24 ----------
+// #----------------- soapserver/invoice.php -----ver 5.1.1---- 2026.12.25 ----------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -24,9 +24,16 @@
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261224 CL/MMR SST-1239 A delivery levering() turns down (e.g. an item with serial numbers) is rolled back before the error answer, now that levering() returns instead of ending the request.
 //                 An order id that is not a positive whole number (leading zeros allowed) is refused before any query (the unused $table split of it is gone), and the includes are anchored to __DIR__ (Codex).
+// 20261225 CL/MMR SST-1260 invoice() declares the session values that includes/connect.php and includes/online.php set as globals (fiscal year, account database, base currency, user, PDF converters).
+//                 levering(), bogfor() and formularprint() read them as globals and found them empty, so the item group lookup failed in SQL and the order was not invoiced.
+//                 An order that is already invoiced is refused before anything is written, so a repeated call does not deliver and post it again.
+//                 bogfor()'s bare OK is read without an undefined-index warning.
 ini_set("soap.wsdl_cache_enabled", "0");
 
 function invoice($string) {
+	// includes/connect.php and includes/online.php below set the session's values (fiscal year, account database, base currency, user,
+	// PDF converters) in this function; levering(), bogfor() and formularprint() read them as globals, so they are the globals here
+	global $baseCurrency, $bruger_id, $brugernavn, $charset, $customAlertText, $db, $db_encode, $db_id, $db_skriv_id, $db_type, $pdftk, $ps2pdf, $regnaar, $sprog_id, $weasyprint, $webservice;
 	$webservice='1';
 
 	$fp=fopen("../temp/invoice.log","w");
@@ -55,7 +62,11 @@ function invoice($string) {
 		return('1'.chr(9)."Invalid order ID");
 	}
 	$ordre_id=(int)$ordre_id;
-	$r=db_fetch_array(db_select("select momssats from ordrer where id = '$ordre_id'",__FILE__ . " linje " . __LINE__));
+	$r=db_fetch_array(db_select("select momssats,status,fakturanr from ordrer where id = '$ordre_id'",__FILE__ . " linje " . __LINE__));
+	if ($r && ((int)ifset($r, 'status', 0) >= 3 || !in_array(trim((string)ifset($r, 'fakturanr', '')), array('', '0'), true))) { # an invoiced order is not delivered and posted again, e.g. when the client repeats a call whose mail failed
+		fclose($fp);
+		return('1'.chr(9)."Order already invoiced");
+	}
 	$momssats=$r['momssats']*1;
 	$x=0;
 	$ordresum=0;
@@ -106,7 +117,7 @@ function invoice($string) {
 	$linje="bogfor($ordre_id,'on')";
 	fwrite($fp,$linje."\n");
 	$svar=bogfor($ordre_id,'on');
-	list($fejl,$svar)=explode(chr(9),$svar);
+	list($fejl,$svar)=array_pad(explode(chr(9),$svar,2),2,''); # bogfor() answers a bare OK when it posted
 	fwrite($fp,$fejl." ".$svar."\n");
 	if ($fejl!='OK') {
 		$linje="$fejl";
