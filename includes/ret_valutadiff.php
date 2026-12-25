@@ -3,8 +3,8 @@
 //                        / __| / \ | | |   \| |
 //                        \__ \/ _ \| |_| |) | |
 //                        |___/_/ \_|___|___/|_|
-
-// ------------includes/ret_valutadiff.php-------patch 3.6.6----2016-04-14--------
+//
+// ------------includes/ret_valutadiff.php-------ver 5.1.1----2026-12-25--------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -23,12 +23,15 @@
 // En dansk oversaettelse af licensen kan laeses her:
 // http://www.saldi.dk/dok/GNU_GPL_v2.html
 //
-// Copyright (c) 2003-2016 DANOSOFT ApS
+// Copyright (c) 2003-2026 Danosoft ApS
 // ----------------------------------------------------------------------
 // 20151116 - Funktion sat ud af drift.
 // 20160226 - Rutiner omskrevet og opdateret
 // 20160413 - at bogføringsdato hentes med $_GET søg $bfdate
 // 20160414 - Viste netativt fortegn på skærm
+// 20261225 CL/MMR SST-1334 The open item's text is escaped where it goes into the postings and the adjustment row, so a text with an apostrophe no longer breaks the SQL on OK (nothing was booked).
+//                 The open item's id and the currency code from the address are cast or escaped in their lookups, and so are the booking date, the customer's account and group in the postings and lookups.
+//                 The difference account and the collective account must be account numbers (0 is none); otherwise the page says so and books nothing. The booking block is indented as it runs.
 
 @session_start();
 $s_id=session_id();
@@ -69,7 +72,7 @@ if ($afbryd) {
 $logdate=date("Y-m-d");
 $logtime=date("H:i");
 
-$query = db_select("select * from openpost where id='$post_id'",__FILE__ . " linje " . __LINE__); #$post_id er den post som skal udlignes.
+$query = db_select("select * from openpost where id='" . (int)$post_id . "'",__FILE__ . " linje " . __LINE__); #$post_id er den post som skal udlignes.
 if ($row = db_fetch_array($query)) {
 	$konto_id=$row['konto_id'];
 	$refnr=$row['refnr'];
@@ -78,22 +81,24 @@ if ($row = db_fetch_array($query)) {
 	$faktnr=$row['faktnr'];
 	$kontonr=$row['konto_nr'];
 	$beskrivelse=$row['beskrivelse']." (Valutadiff (DKK ".dkdecimal($dkkdiff)."))";
+	$beskrivelseSql=db_escape_string($beskrivelse); // the item's own text may hold an apostrophe
 	$valutakurs=afrund($row['valutakurs']*1,3);
 	if (!$valutakurs) $valutakurs=100;
 	$udlign='on';
 	print "<input type = hidden name=konto_id value=$konto_id>";
 } else print "<meta http-equiv=\"refresh\" content=\"0;URL=$retur?rapport=kontokort.php&layout=$layout\">";
-	$r=db_fetch_array(db_select("select box3 from grupper where art='VK' and box1='$valuta'",__FILE__ . " linje " . __LINE__));
- if (!$diffkto=$r['box3']) {
+// The currency's difference account must be an account number (not empty, not 0)
+$r=db_fetch_array(db_select("select box3 from grupper where art='VK' and box1='" . db_escape_string($valuta) . "'",__FILE__ . " linje " . __LINE__));
+$diffkto=trim((string)ifset($r, 'box3', ''));
+if (!preg_match('/^[0-9]*[1-9][0-9]*$/', $diffkto)) {
 	print "<BODY onLoad=\"javascript:alert('Kontonummer for valutadifferencer ikke fundet')\">";
 	print "<meta http-equiv=\"refresh\" content=\"0;URL=$retur?rapport=kontokort.php&layout=$layout\">";
 	exit;
- }
-#}
+}
 
-if ($row = db_fetch_array(db_select("select box1, box2, box3, box4 from grupper where art='RA' and kodenr='$regnaar'",__FILE__ . " linje " . __LINE__))){
-		$regnstart=trim($row['box2'])."-".trim($row['box1'])."-01";
-		$regnslut=usdate("31-".trim($row['box3'])."-".trim($row['box4']))	; #usdate bruges for at sikre korrekt dato.
+if ($row = db_fetch_array(db_select("select box1, box2, box3, box4 from grupper where art='RA' and kodenr='" . (int)$regnaar . "'",__FILE__ . " linje " . __LINE__))){
+	$regnstart=trim($row['box2'])."-".trim($row['box1'])."-01";
+	$regnslut=usdate("31-".trim($row['box3'])."-".trim($row['box4']))	; #usdate bruges for at sikre korrekt dato.
 } else {
 	$alerttekst='Regnskabs&aring;r ikke oprettet!';
 	print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
@@ -104,32 +109,42 @@ if (!$bfdate) {
 	elseif ($transdate>$regnslut) $bfdate=$regnslut;
 	else $bfdate=$transdate;
 }
-$qtxt="select gruppe,art from adresser where id = '$konto_id'";
+$qtxt="select gruppe,art from adresser where id = '" . (int)$konto_id . "'";
 $r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 $gruppe=trim($r['gruppe']);
 $art=trim($r['art']);
 if (substr($art,0,1)=='D') $art='DG';
 else $art='KG';
-$qtxt="select box2 from grupper where art='$art' and kodenr='$gruppe'";
+$qtxt="select box2 from grupper where art='$art' and kodenr='" . db_escape_string($gruppe) . "'";
 $r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-$samlekonto=$r['box2'];
+$samlekonto=trim((string)ifset($r, 'box2', ''));
+// The group's collective account must be an account number too (not empty, not 0)
+if (!preg_match('/^[0-9]*[1-9][0-9]*$/', $samlekonto)) {
+	print "<BODY onLoad=\"javascript:alert('Samlekonto for kontoens gruppe ikke fundet')\">";
+	print "<meta http-equiv=\"refresh\" content=\"0;URL=$retur?rapport=kontokort.php&layout=$layout\">";
+	exit;
+}
 $dkkdiff=afrund($dkkdiff,2);
+// The values the postings and the adjustment row are written with
+$bfdateSql=db_escape_string($bfdate);
+$kontonrSql=db_escape_string($kontonr);
+$kontoIdSql=(int)$konto_id;
 $qtxt="select sum(debet) as debet, sum(kredit) as kredit from transaktioner where kontonr='$samlekonto'";
 $r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 $tmp=$r['debet']-$r['kredit'];
-	if ($godkend) {
+if ($godkend) {
 	transaktion('begin');
-		if ($dkkdiff >= 0.01) {
-		$qtxt="insert into transaktioner (kontonr, bilag, transdate, logdate, logtime, beskrivelse, kredit, kladde_id,afd, ansat, projekt, ordre_id)values('$diffkto','0','$bfdate','$logdate','$logtime','$beskrivelse','$dkkdiff','0','0','0','0','0')";
+	if ($dkkdiff >= 0.01) {
+		$qtxt="insert into transaktioner (kontonr, bilag, transdate, logdate, logtime, beskrivelse, kredit, kladde_id,afd, ansat, projekt, ordre_id)values('$diffkto','0','$bfdateSql','$logdate','$logtime','$beskrivelseSql','$dkkdiff','0','0','0','0','0')";
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-		$qtxt="insert into transaktioner (kontonr, bilag, transdate, logdate, logtime, beskrivelse, debet, kladde_id,afd, ansat, projekt, ordre_id)values('$samlekonto','0','$bfdate','$logdate','$logtime','$beskrivelse','$dkkdiff','0','0','0','0','0')";
+		$qtxt="insert into transaktioner (kontonr, bilag, transdate, logdate, logtime, beskrivelse, debet, kladde_id,afd, ansat, projekt, ordre_id)values('$samlekonto','0','$bfdateSql','$logdate','$logtime','$beskrivelseSql','$dkkdiff','0','0','0','0','0')";
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 		$tmp=$dkkdiff*-1;
 	} elseif ($dkkdiff <= -0.01) {
 		$tmp=$dkkdiff*-1;
-		$qtxt="insert into transaktioner (kontonr, bilag, transdate, logdate, logtime, beskrivelse, debet, kladde_id,afd, ansat, projekt, ordre_id)values($diffkto, '0','$bfdate','$logdate','$logtime','$beskrivelse','$tmp','0','0','0','0','0')";
+		$qtxt="insert into transaktioner (kontonr, bilag, transdate, logdate, logtime, beskrivelse, debet, kladde_id,afd, ansat, projekt, ordre_id)values('$diffkto', '0','$bfdateSql','$logdate','$logtime','$beskrivelseSql','$tmp','0','0','0','0','0')";
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-		$qtxt="insert into transaktioner (kontonr, bilag, transdate, logdate, logtime, beskrivelse, kredit, kladde_id,afd, ansat, projekt, ordre_id)values('$samlekonto','0','$bfdate','$logdate','$logtime','$beskrivelse','$tmp','0','0','0','0','0')";
+		$qtxt="insert into transaktioner (kontonr, bilag, transdate, logdate, logtime, beskrivelse, kredit, kladde_id,afd, ansat, projekt, ordre_id)values('$samlekonto','0','$bfdateSql','$logdate','$logtime','$beskrivelseSql','$tmp','0','0','0','0','0')";
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 	}
 	$qtxt="select sum(debet) as debet, sum(kredit) as kredit from transaktioner where kontonr='$samlekonto'";
@@ -137,10 +152,10 @@ $tmp=$r['debet']-$r['kredit'];
 	$tmp=$r['debet']-$r['kredit'];
 	$qtxt="insert into openpost (konto_id,konto_nr,amount,beskrivelse,udlignet,transdate,kladde_id,refnr,valuta,valutakurs,udlign_id,udlign_date) ";
 	$qtxt.="values ";
-	$qtxt.="('$konto_id','$kontonr','$dkkdiff','$beskrivelse','1','$bfdate','0','0','-','0','0','$bfdate')";
-#xit;
+	$qtxt.="('$kontoIdSql','$kontonrSql','$dkkdiff','$beskrivelseSql','1','$bfdateSql','0','0','-','0','0','$bfdateSql')";
+	#xit;
 	db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-#exit;
+	#exit;
 	transaktion('commit');
 	print "<meta http-equiv=\"refresh\" content=\"0;URL=$retur?rapportart=Kontokort&dato_fra=$dato_fra&dato_til=$dato_til&konto_fra=$konto_fra&konto_til=$konto_til&submit=ok&layout=$layout\">";
 } else {
