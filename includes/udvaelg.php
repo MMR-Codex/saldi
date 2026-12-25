@@ -40,6 +40,7 @@
 //                 Kontrolspor's «Søgetekst» missed the entry for a text with a comma, e.g. «Husleje, januar».
 // 20261225 CL/MMR SST-1320 On MySQL/MariaDB a text (TEXT) is matched with lower() like, and a single number, date or time with cast(... as char) like.
 //                 ilike and ::text are PostgreSQL only and stopped the search with a database error.
+//                 The MySQL text search uses the text as typed, escaped once, with lower() in SQL; a backslash is a literal backslash.
 //
 //
 /*
@@ -95,6 +96,7 @@ if (!function_exists('udvaelg')){
 	function udvaelg ($tmp, $key, $art){
 		global $db_type;
 		$mysql = in_array(strtolower((string)$db_type), array('mysql', 'mysqli'), true);
+		$typed = (string)$tmp; // as typed, for the MySQL/MariaDB text search
 		$tmp = db_escape_string($tmp);
 		mb_internal_encoding('UTF-8');
 
@@ -142,20 +144,26 @@ if (!function_exists('udvaelg')){
 				$tmp=str_replace("*","%",$tmp);
 				$tmp=db_escape_string($tmp);
 				$udvaelg= " and lower($key) like '$tmp'";
-			} elseif ($art=="TEXT") {
-				// Case-insensitive: ilike on PostgreSQL; MySQL/MariaDB has no ilike, so there both sides are lower case
-				if ($mysql) {
-					$tmp = mb_strtolower($tmp);
-					$match = "lower($key) like";
-				} else {
-					$match = "$key ilike";
-				}
-				if (strstr($tmp,'*')) {
-					$tmp=str_replace('*','%',$tmp);
-					$udvaelg = " and $match '$tmp'";
+			} elseif ($art=="TEXT" && $mysql) {
+				// MySQL/MariaDB has no ilike: lower() on both sides in SQL, so the text stays in the connection's encoding.
+				// The text is used as typed (an apostrophe too) and escaped once; a backslash is a backslash, not LIKE's escape.
+				$pattern = str_replace('\\', '\\\\', $typed);
+				$wildcard = strstr($pattern, '*');
+				$pattern = db_escape_string(str_replace('*', '%', $pattern));
+				if ($wildcard) {
+					$udvaelg = " and lower($key) like lower('$pattern')";
 				} else {
 					// supports both exact and partial matches
-					$udvaelg = " and ($match '$tmp' or $match '%$tmp%')";
+					$udvaelg = " and (lower($key) like lower('$pattern') or lower($key) like lower('%$pattern%'))";
+				}
+			} elseif ($art=="TEXT") {
+				if (strstr($tmp,'*')) {
+					$tmp=str_replace('*','%',$tmp);
+					// Use ilike for case-insensitive matching in PostgreSQL
+					$udvaelg = " and $key ilike '$tmp'";
+				} else {
+					// Use ilike for case-insensitive matching - supports both exact and partial matches
+					$udvaelg = " and ($key ilike '$tmp' or $key ilike '%$tmp%')";
 				}
 			} elseif ($mysql) {
 				// a single number, date or time is matched as text from the start; ::text is PostgreSQL only
