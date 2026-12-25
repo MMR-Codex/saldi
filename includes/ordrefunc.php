@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-22 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -216,6 +216,7 @@
 // 20261222 CL/SZ SST-1167 bogfor(): the surcharge line (procenttillæg) is looked up after opret_ordrelinje() again, so it is marked for delivery; the update ran with id='' since 2888b3745, which Postgres refused, and the invoice stopped (live twin of #1568).
 //                The surcharge is given to opret_ordrelinje() at the order's saved rate, so an EUR order no longer gets it divided by the rate twice.
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
+// 20261225 CL/MMR SST-1262 opret_ordrelinje(): a variant's text (variant_typer) is escaped before it is added to the line text, so a variant with an apostrophe in its text is added to a debtor order instead of stopping with an SQL error.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -4787,7 +4788,7 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 			$posnr = abs($posnr); #20200813
 			#			if ($barcodeNew && !$serienr) $serienr = $barcodeNew;
 			if ($art != 'PO' && $art != 'DK' && !$webservice && $variantText) {
-				$beskrivelse .= " $variantText"; #20211129
+				$beskrivelse .= ' ' . db_escape_string($variantText, false); #20211129 the variant texts are read from the database
 			}
 			$qtxt = "insert into ordrelinjer ";
 			$qtxt .= "(ordre_id,vare_id,varenr,enhed,beskrivelse,antal,rabat,rabatart,procent,m_rabat,";
