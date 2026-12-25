@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -317,6 +317,9 @@
 // 20261218 CL/MMR Merged master into MB-178.
 // 20261223 CL/MMR SST-1063 Review: the alert for a line that could not be added converts its text from ISO-8859-15 only when it is not valid UTF-8.
 //                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
+// 20261225 CL/MMR SST-1254 Changing the department (maxDepVatRate_<afd>) when the department's VAT code has no VAT account: the order keeps its department, rate and lines, and the user is told why.
+//                 Before, the update wrote vat_account = '' into the order lines (an SQL error, "Uforudset hændelse" and an error mail) after the order header already had the department's rate.
+//                 The message has the form SST-1250 gives in opret_ordrelinje(): "Manglende konto for salgsmoms: momskode S.. for afdeling .. (afdelingen er ikke skiftet)". The department in the two queries is cast to int.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -1837,16 +1840,23 @@ if ($b_submit) {
 	}
 
 	if ($extAfd && $afd && $extAfd != $afd) {
-		$qtxt = "select var_value from settings where var_name = 'maxDepVatRate_" . $afd . "'";
+		$qtxt = "select var_value from settings where var_name = 'maxDepVatRate_" . (int) $afd . "'";
 		if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-			db_modify("update ordrelinjer set vare_id = '0' where vare_id is NULL and ordre_id = '$id'", __FILE__ . " linje " . __LINE__);
-			$qtxt = "select box1,box2 from grupper where fiscal_year = '$regnaar' and kodenr = '$afd' and art = 'SM'";
-			if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-				$momssats = $r['box2'];
-				$qtxt = "update ordrer set momssats='$momssats' where id='$id'";
-				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-				$qtxt = "update ordrelinjer set momssats='$momssats', vat_account = '$r[box1]' where vare_id != '0' and ordre_id = '$id'";
-				db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+			$qtxt = "select box1,box2 from grupper where fiscal_year = '$regnaar' and kodenr = '" . (int) $afd . "' and art = 'SM'";
+			$depVat = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+			if ($depVat && !$depVat['box1']) {
+				# SST-1254 the department's VAT code has no VAT account: the update below wrote vat_account = '' (an SQL error); the order keeps its department
+				alert("Manglende konto for salgsmoms: momskode S" . (int) $afd . " for afdeling " . (int) $afd . " (afdelingen er ikke skiftet)");
+				$afd = $extAfd;
+			} else {
+				db_modify("update ordrelinjer set vare_id = '0' where vare_id is NULL and ordre_id = '$id'", __FILE__ . " linje " . __LINE__);
+				if ($r = $depVat) {
+					$momssats = $r['box2'];
+					$qtxt = "update ordrer set momssats='$momssats' where id='$id'";
+					db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+					$qtxt = "update ordrelinjer set momssats='$momssats', vat_account = '$r[box1]' where vare_id != '0' and ordre_id = '$id'";
+					db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+				}
 			}
 		}
 	}
