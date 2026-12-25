@@ -318,6 +318,8 @@
 // 20261223 CL/MMR SST-1063 Review: the alert for a line that could not be added converts its text from ISO-8859-15 only when it is not valid UTF-8.
 //                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
 // 20261225 CL/MMR SST-1336 Kreditér gives the credit note the invoice's percentage surcharge (ordrer.procenttillag), so invoicing it credits the surcharge too.
+//                 Codex round 1: only when the line copy skips the invoice's surcharge line (credit_note_invoice_header() in orderIncludes/creditNoteHeader.php).
+//                 The surcharge line the page shows passes var2str() its own values, not the last order line's.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -682,6 +684,7 @@ include(__DIR__ . "/../includes/gs1_parser.php");  # Absolute import
 include("../includes/tid2decimal.php");
 include("../includes/stdFunc/getKontaktEmail.php");
 include_once(__DIR__ . '/orderIncludes/orderPayment.php');
+include_once(__DIR__ . '/orderIncludes/creditNoteHeader.php'); // credit_note_invoice_header(), SST-1336
 
 
 $title = findtekst('1092|Kundeordre', $sprog_id);
@@ -2471,14 +2474,14 @@ if (($status < 3 || strstr($b_submit, "Kopi") || strstr($b_submit, "Kred")) && $
 		$afd = (int)$afd;
 		// 20261119 A credit note keeps the credited order's reverse charge (ordrer.omvbet), as Del ordre and Kopier do.
 		// Without it the credit note drew no O/B box, its save cleared the lines' omvbet, and it credited VAT the invoice never charged.
+		// SST-1336 ... and its percentage surcharge (ordrer.procenttillag) when the line copy below skips the invoice's surcharge line,
+		// so invoicing the credit note credits the surcharge (orderIncludes/creditNoteHeader.php). A new order made here gets none, as before.
 		$nyOmvbet = '';
-		// SST-1336 ... and its percentage surcharge (ordrer.procenttillag), which bogfor() adds as a line when the credit note is invoiced;
-		// the surcharge line itself is not copied (the line copy below skips it), so without it the credit note credited the goods only.
-		$nyProcenttillag = 'NULL'; // a new order made here keeps no surcharge of its own, as before
+		$nyProcenttillag = 'NULL';
 		if (strstr($b_submit, 'Kred') && $kred_ord_id) {
-			$kredRow = db_fetch_array(db_select("select omvbet, procenttillag from ordrer where id = '" . (int)$kred_ord_id . "'", __FILE__ . " linje " . __LINE__));
-			if ($kredRow && $kredRow['omvbet']) $nyOmvbet = 'on';
-			if ($kredRow) $nyProcenttillag = "'" . (float)$kredRow['procenttillag'] . "'";
+			$creditHeader = credit_note_invoice_header((int)$kred_ord_id, (string)$procentvare);
+			$nyOmvbet = $creditHeader['omvbet'];
+			if ($creditHeader['procenttillag'] !== null) $nyProcenttillag = "'" . $creditHeader['procenttillag'] . "'";
 		}
 		$qtxt = "INSERT INTO ordrer (";
 		$qtxt .= "ordrenr, konto_id, kontonr, kundeordnr, firmanavn, addr1, addr2, postnr, ";
@@ -6976,7 +6979,10 @@ function ordreside($id, $regnskab)
 			if ($procenttillag) {
 				$r = db_fetch_array(db_select("select beskrivelse from varer where varenr = '$procentvare' or varenr_alias = '$procentvare' or stregkode = '$procentvare'", __FILE__ . " linje " . __LINE__));
 				$tillag = $sum * $procenttillag / 100;
-				$beskr = var2str($r['beskrivelse'], $id, $posnr[$x], $varenr[$x], $dkantal[$x], $enhed[$x], $dkpris, $dkprocent, $serienr[$x], $varemomssats[$x], $dkrabat[$x]);
+				// SST-1336 the surcharge line as bogfor() writes it (1 or -1 at the surcharge), not the values of the last order line;
+				// a credit note shows it too now, and a missing surcharge item gives an empty text instead of warnings
+				$tillagAntal = ($tillag < 0) ? -1 : 1;
+				$beskr = var2str($r ? (string)$r['beskrivelse'] : '', $id, '', (string)$procentvare, dkdecimal($tillagAntal, 2), '', dkdecimal(abs($tillag), 2), dkdecimal(100, 2), '', $momssats, dkdecimal(0, 2));
 				$beskr = str_replace('$procenttillæg;', dkdecimal($procenttillag, 2), $beskr);
 				print "<tr>\n";
 				print "<td></td>\n";
