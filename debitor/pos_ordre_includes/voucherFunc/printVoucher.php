@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- debitor/pos_ordre_includes/voucherFunc/createVoucher.php --- lap 4.1.1 --- 2025.05.12 ---
+// ---- debitor/pos_ordre_includes/voucherFunc/createVoucher.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -20,10 +20,12 @@
 // but WITHOUT ANY KIND OF CLAIM OR WARRANTY. See
 // GNU General Public License for more details.
 //
-// Copyright (c) 2021-2025 saldi.dk aps
+// Copyright (c) 2021-2026 Danosoft ApS
 // --------------------------------------------------------------------------
 //
 // 20250512 Fiscal_year
+// 20261225 CL/MMR SST-1332 SQL functions are written without a space before the parenthesis (sum(, count(): MySQL and MariaDB read «sum (» as an unknown function and stopped the query.
+//                 The values on those query lines are cast (ids) or escaped (gift card numbers).
 
 if (!function_exists('printVoucher')) {
 function printVoucher($orderId,$bc) {
@@ -54,7 +56,7 @@ function printVoucher($orderId,$bc) {
 			$r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 			$barcode[$v]   = $r['barcode'];
 			$itemId[$v]    = $r['item_id'];
-			$qtxt = "select sum (amount+vat) as amount from voucheruse where voucher_id = '$voucherId[$v]'";
+			$qtxt = "select sum(amount+vat) as amount from voucheruse where voucher_id = '" . (int)$voucherId[$v] . "'";
 			$r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 			$amount[$v] = $r['amount'];
 			$b=0;

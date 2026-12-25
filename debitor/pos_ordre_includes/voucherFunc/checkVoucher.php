@@ -25,6 +25,7 @@
 // 20261225 CL/MMR SST-1317 «Gavekort status» answers «ikke fundet» without a lookup for a number that cannot be a gift card number (empty, letters, an apostrophe).
 //                 The lookup on the numeric barcode gave a database error.
 //                 The answer is escaped for the alert, so an apostrophe in the gift card item's name no longer hides it.
+// 20261225 CL/MMR SST-1332 SQL functions are written without a space before the parenthesis (sum(, count(): MySQL and MariaDB read «sum (» as an unknown function and stopped the query.
 
 /**
  * The gift card number as typed in «Gavekort status», or null when it cannot be a gift card number.
@@ -62,7 +63,7 @@ function voucherstatus($id,$konto_id) {
 			$r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 			$gkName = $r['beskrivelse'];
             
-			$qtxt="select sum (amount+vat) as amount from voucheruse where voucher_id = '$gkId'";
+			$qtxt="select sum(amount+vat) as amount from voucheruse where voucher_id = '$gkId'";
 			$gkUses = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 			$amount = $gkUses[0];
 			$amount = number_format((float)$amount, 2, ',', '.');

@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.09 ---
+// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -159,6 +159,8 @@
 // 20261209 CL/MMR SST-1116: function posbogfor: only sales from the active fiscal year are posted again (fakturadate >= regnstart), as before 20261117.
 //                 Unposted sales from earlier years were posted into those years without a warning, and the opening-balance carry then rewrote the primo of every following year up to the active one.
 //                 posCloseCarries() gets the same lower bound, so an old unposted sale no longer makes the close wait for the carry's lock.
+// 20261225 CL/MMR SST-1332 SQL functions are written without a space before the parenthesis (sum(, count(): MySQL and MariaDB read «sum (» as an unknown function and stopped the query.
+//                 The values on those query lines are cast (ids) or escaped (gift card numbers).
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -1773,7 +1775,7 @@ if ($id && $betaling) {
 		if ($tracelog)
 			fwrite($tracelog, __FILE__ . " " . __LINE__ . " Calls betaling($id,$momssats,$betaling,$betaling2,$modtaget,$modtaget2, $kasse)\n");
 		$sum = betaling($id, $momssats, $betaling, $betaling2, $modtaget, $modtaget2, $kasse);
-		$qtxt = "select sum (amount*valutakurs/100) as paid from pos_betalinger where ordre_id='$id'";
+		$qtxt = "select sum(amount*valutakurs/100) as paid from pos_betalinger where ordre_id='" . (int)$id . "'";
 		$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 		$leftToPay = $sum - $r['paid'];
 		if (afrund($leftToPay, 2) == 0)

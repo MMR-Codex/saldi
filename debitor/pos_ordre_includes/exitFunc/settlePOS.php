@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre_includes/exitFunc/settlePOS.php --patch 4.0.8 ----2024-05-19----
+// --- debitor/pos_ordre_includes/exitFunc/settlePOS.php ver 5.1.1 ----2026-12-25----
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -21,7 +21,7 @@
 // See GNU General Public License for more details.
 // http://www.saldi.dk/dok/GNU_GPL_v2.html
 //
-// Copyright (c) 2003-2024 Saldi.dk ApS
+// Copyright (c) 2003-2026 Danosoft ApS
 // -----------------------------------------------------------------------------------------
 //
 // 20190510 LN Get data from grupper depending on the $status
@@ -36,6 +36,8 @@
 //              see also ordrefunc.php & productLines.php  
 // 20240227	PK Altered eventtype from 11999 to 12999
 // 20240519 PHR Corrected error in '$rabatgruppe' update when using percent discount
+// 20261225 CL/MMR SST-1332 SQL functions are written without a space before the parenthesis (sum(, count(): MySQL and MariaDB read «sum (» as an unknown function and stopped the query.
+//                 The values on those query lines are cast (ids) or escaped (gift card numbers).
 
 $x = 0;
 if ($status < 3) {
@@ -331,7 +333,7 @@ if ($status < 3) {
 	setcookie("saldi_bet", '', time() - 3600);
 	$ms = afrund($sum + $moms, 3);
 	$receipt_id = (int) $receipt_id;
-	$qtxt = "select sum (amount*valutakurs/100) as paid from pos_betalinger where ordre_id='$id'";
+	$qtxt = "select sum(amount*valutakurs/100) as paid from pos_betalinger where ordre_id='" . (int)$id . "'";
 	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 	$leftToPay = $_POST['sum'] - $r['paid'];
 	if (is_numeric($modtaget) && ($modtaget || ($modtaget == 0 && ($ms == 0 || $leftToPay == 0)))) {

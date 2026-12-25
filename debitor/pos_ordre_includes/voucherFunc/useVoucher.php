@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- debitor/pos_ordre_includes/voucherFunc/useVoucher.php --- lap 4.1.0 --- 2024.01.17 ---
+// ---- debitor/pos_ordre_includes/voucherFunc/useVoucher.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -20,10 +20,12 @@
 // but WITHOUT ANY KIND OF CLAIM OR WARRANTY. See
 // GNU General Public License for more details.
 //
-// Copyright (c) 2021-2024 Saldi.dk ApS
+// Copyright (c) 2021-2026 Danosoft ApS
 // --------------------------------------------------------------------------
 // 20240117 PHR - Inserted check to avoid double insert in voucheruse
-
+// 20261225 CL/MMR SST-1332 SQL functions are written without a space before the parenthesis (sum(, count(): MySQL and MariaDB read «sum (» as an unknown function and stopped the query.
+//                 The values on those query lines are cast (ids) or escaped (gift card numbers).
+//
 #function handleGiftcard($orderId) {
 if (!function_exists('useVoucher')) {
 function useVoucher($orderId, $voucherName) {
@@ -42,13 +44,13 @@ function useVoucher($orderId, $voucherName) {
 		$price = str_replace('q','',$_POST['price']);
 		$sum = $_POST['sum'];
 /*
-		$qtxt = "select sum (amount*valutakurs/100) as paid from pos_betalinger where ordre_id='$orderId'";
+		$qtxt = "select sum(amount*valutakurs/100) as paid from pos_betalinger where ordre_id='" . (int)$orderId . "'";
 		$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 		$leftToPay = $_POST['sum'] - $r['paid'];
 */
 #		if (!$price) $price=$sum;
 		
-		$qtxt="select sum (amount) as amount, sum (vat) as vat from voucheruse where voucher_id='$voucherId'";
+		$qtxt="select sum(amount) as amount, sum(vat) as vat from voucheruse where voucher_id='" . (int)$voucherId . "'";
 		$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 		$amount = $r['amount']*1;
 		$vat    = $r['vat']*1;

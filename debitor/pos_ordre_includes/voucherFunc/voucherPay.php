@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---- debitor/pos_ordre_includes/voucherFunc/voucherPay.php --- lap 4.0.5 --- 2022.07.18 ---
+// ---- debitor/pos_ordre_includes/voucherFunc/voucherPay.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -20,12 +20,14 @@
 // but WITHOUT ANY KIND OF CLAIM OR WARRANTY. See
 // GNU General Public License for more details.
 //
-// Copyright (c) 2021-2022 saldi.dk aps
+// Copyright (c) 2021-2026 Danosoft ApS
 // --------------------------------------------------------------------------
 //
 // 20210111 PHR changed elseif ($betaling == "Gavekort" || $betaling == "Gavekort på beløb") 
 //              to elseif (isset($_POST['giftcardNumber']) && !$_POST['giftcardNumber'])
 // 20220718 PHR Added $indbetaling as payment was not registered when paid to account using voucher
+// 20261225 CL/MMR SST-1332 SQL functions are written without a space before the parenthesis (sum(, count(): MySQL and MariaDB read «sum (» as an unknown function and stopped the query.
+//                 The values on those query lines are cast (ids) or escaped (gift card numbers).
 
 if (!function_exists('voucherPay')) {
 function voucherPay($orderId, $betaling, $modtaget) {
@@ -45,7 +47,7 @@ function voucherPay($orderId, $betaling, $modtaget) {
 	if ($r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) $vouchers = explode(chr(9),$r['var_value']);
 	if ($vouchers[$payCardNo] && !isset($_POST['giftcardNumber'])) {
 		if (!$modtaget && strpos($betaling,'på beløb')) {
-			$qtxt = "select sum (amount*valutakurs/100) as paid from pos_betalinger where ordre_id='$orderId'";
+			$qtxt = "select sum(amount*valutakurs/100) as paid from pos_betalinger where ordre_id='" . (int)$orderId . "'";
 			$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 			$modtaget = $_POST['sum'] - $r['paid'];
 		}
