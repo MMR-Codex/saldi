@@ -1,5 +1,5 @@
 <?php
-// --------includes/openpost.php ----- lap 3.0.6 ---- 2010.09.26 ---------------------------
+// --------includes/openpost.php ----- ver 5.1.1 ---- 2026.12.25 ---------------------------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -14,7 +14,7 @@
 // En dansk oversaetelse af licensen kan laeses her:
 // http://www.fundanemt.com/gpl_da.html
 //
-// Copyright (c) 2004-2026 Danosoft.ApS
+// Copyright (c) 2004-2026 Danosoft ApS
 // ----------------------------------------------------------------------
 // 20260706 MJ Optimized open items report to fetch relevant open posts in one query and preload order/reminder data.
 // 20260706 MJ Deferred reminder lists so open items page load can finish when the open items table is shown.
@@ -22,6 +22,7 @@
 // 20260706 MJ Load reminder sections without reloading the open items report.
 // 20260706 MJ Paginated open item account rendering to avoid loading every account row at once.
 // 20260723 sawaneh Fixed $rbox8->$box8 in bogfor_rykker so a stock-tracked item used as a fee is blocked; removed dead commented-out code.
+// 20261225 CL/MMR SST-1288 bogfor_nu() reads the dunning's lines without a trailing ";", which db_select() stopped as an SQL injection, so the automatic dunning run can book a standing dunning again.
 function openpost($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $art) {
 	?>
 	<script LANGUAGE="JavaScript">
@@ -785,7 +786,7 @@ function bogfor_nu($id)
 		if ($sum)	db_modify("insert into transaktioner (bilag, transdate, beskrivelse, kontonr, faktura, debet, kredit, kladde_id, afd, logdate, logtime, projekt, ordre_id) values ('$bilag', '$transdate', '$beskrivelse', '$kontonr', '$fakturanr', '$debet', '$kredit', '0', $afd, '$logdate', '$logtime', '$projekt', '$id')",__FILE__ . " linje " . __LINE__);
 		$y=0;
 		$bogf_konto = array();
-		$q = db_select("select * from ordrelinjer where ordre_id=$id;",__FILE__ . " linje " . __LINE__);
+		$q = db_select("select * from ordrelinjer where ordre_id=$id",__FILE__ . " linje " . __LINE__); # no trailing ";": db_select() stops it as an injection
 		while ($r = db_fetch_array($q)) {
 			if (!in_array($r['bogf_konto'], $bogf_konto)) {
 			$y++;
