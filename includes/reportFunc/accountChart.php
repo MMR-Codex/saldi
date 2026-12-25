@@ -49,6 +49,8 @@
 // 20261225 CL/MMR SST-1328 The base currency is compared as $baseCurrency, not as the text '$baseCurrency' in single quotes.
 //                 A post without a currency on a customer in DKK gave a database error (rate lookup with an empty group) and a conversion text.
 //                 A customer with no currency in its group was converted with the currency group of the account before it.
+//                 The regulation link for a settled account needs an account in another currency and tests its balance as a number (Codex round 1).
+//                 The rate and group lookups in accountchart() cast or escape their values; includes use __DIR__ (Codex round 1).
 
 if (!function_exists('accountchart')) {
 /**
@@ -218,13 +220,16 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 		$betalingsbet=trim($r['betalingsbet']);
 		$betalingsdage=$r['betalingsdage'];
 	
-		$r2 = db_fetch_array(db_select("select box3 from grupper where art='$art' and kodenr='$r[gruppe]'",__FILE__ . " linje " . __LINE__));
-		$valuta=trim($r2['box3']);
+		$artSql = db_escape_string($art);
+		$gruppe = (int)$r['gruppe'];
+		$r2 = db_fetch_array(db_select("select box3 from grupper where art='$artSql' and kodenr='$gruppe'",__FILE__ . " linje " . __LINE__));
+		$valuta=trim($r2['box3'] ?? '');
 		$valutakode=0; // not the currency group of the account before
 		if (!$valuta) $valuta=$baseCurrency;
 		else {
-			$r2 = db_fetch_array(db_select("select kodenr from grupper where box1 = '$valuta' and art='VK'",__FILE__ . " linje " . __LINE__));
-			$valutakode=(!empty($r2) ? $r2['kodenr'] : 0);
+			$valutaSql = db_escape_string($valuta);
+			$r2 = db_fetch_array(db_select("select kodenr from grupper where box1 = '$valutaSql' and art='VK'",__FILE__ . " linje " . __LINE__));
+			$valutakode=(!empty($r2) ? (int)$r2['kodenr'] : 0);
 		}
 		$valutakode*=1;//20140505 
 
@@ -278,14 +283,17 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 			$udlignet[$y]=$r2['udlignet'];
 			$udlign_id[$y]=$r2['udlign_id'];
 
+			$transdateSql = db_escape_string($transdate[$y]);
+			$oppvalutaSql = db_escape_string($oppvaluta[$y]);
 			if ($oppvaluta[$y]!=$baseCurrency && $valutakurs[$y]==100) {
-				$r3=db_fetch_array(db_select("select kodenr from grupper where box1 = '$oppvaluta[$y]' and art='VK'",__FILE__ . " linje " . __LINE__));
-				$r3=db_fetch_array(db_select("select kurs from valuta where gruppe ='$r3[kodenr]' and valdate <= '$transdate[$y]' order by valdate desc",__FILE__ . " linje " . __LINE__));
-					$valutakurs[$y]=$r3['kurs']*1;
-					$dkkamount[$y]=$amount[$y]*$valutakurs[$y]/100;
-					$beskrivelse[$y] = $r2['beskrivelse']." - (Omregnet fra $baseCurrency til $valuta".dkdecimal($dkkamount[$y],2).", kurs ".dkdecimal($valutakurs[$y],2).")";
-			} elseif ($valuta!="$baseCurrency" && $valutakurs[$y]==100) {
-				if ($r3=db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and valdate <= '$transdate[$y]' order by valdate desc",__FILE__ . " linje " . __LINE__))) {
+				$r3=db_fetch_array(db_select("select kodenr from grupper where box1 = '$oppvalutaSql' and art='VK'",__FILE__ . " linje " . __LINE__));
+				$oppGruppe=(int)($r3['kodenr'] ?? 0);
+				$r3=db_fetch_array(db_select("select kurs from valuta where gruppe ='$oppGruppe' and valdate <= '$transdateSql' order by valdate desc",__FILE__ . " linje " . __LINE__));
+				$valutakurs[$y]=($r3['kurs'] ?? 0)*1;
+				$dkkamount[$y]=$amount[$y]*$valutakurs[$y]/100;
+				$beskrivelse[$y] = $r2['beskrivelse']." - (Omregnet fra $baseCurrency til $valuta".dkdecimal($dkkamount[$y],2).", kurs ".dkdecimal($valutakurs[$y],2).")";
+			} elseif ($valuta!=$baseCurrency && $valutakurs[$y]==100) {
+				if ($r3=db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and valdate <= '$transdateSql' order by valdate desc",__FILE__ . " linje " . __LINE__))) {
 					$dkkamount[$y]=$amount[$y];
 					$amount[$y]=$amount[$y]*100/$r3['kurs'];
 					$beskrivelse[$y] = $r2['beskrivelse']." - (Omregnet til $valuta fra $baseCurrency ".dkdecimal($dkkamount[$y],2).", kurs ".dkdecimal($r3['kurs'],2).")";
@@ -293,30 +301,39 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 					$amount[$y]=$amount[$y]*100/$r3['kurs'];
 					$beskrivelse[$y] = $r2['beskrivelse']." - (Omregnet til $valuta fra $baseCurrency ".dkdecimal($dkkamount[$y],2).", kurs ".dkdecimal($r3['kurs'],2).")";
 				}
-			} elseif (($oppvaluta[$y]!=$baseCurrency && $valuta=="$baseCurrency" && $valutakurs[$y]!=100)) {
-					$beskrivelse[$y] = $r2['beskrivelse']." - (Omregnet til $baseCurrency fra ".$oppvaluta[$y]." ".dkdecimal($amount[$y],2).", kurs ".dkdecimal($valutakurs[$y],2).")";
-					$amount[$y]=$amount[$y]*$valutakurs[$y]/100;
-			} elseif ($valuta!="$baseCurrency" && $valuta==$oppvaluta[$y] && $valutakurs[$y]!=100) {
+			} elseif ($oppvaluta[$y]!=$baseCurrency && $valuta==$baseCurrency && $valutakurs[$y]!=100) {
+				$beskrivelse[$y] = $r2['beskrivelse']." - (Omregnet til $baseCurrency fra ".$oppvaluta[$y]." ".dkdecimal($amount[$y],2).", kurs ".dkdecimal($valutakurs[$y],2).")";
+				$amount[$y]=$amount[$y]*$valutakurs[$y]/100;
+			} elseif ($valuta!=$baseCurrency && $valuta==$oppvaluta[$y] && $valutakurs[$y]!=100) {
 				$valutakurs[$y]*=1;
 				if (!$valutakurs[$y] && $oppvaluta[$y] && $oppvaluta[$y]!='-') {
-					$r3=db_fetch_array(db_select("select kodenr from grupper where box1 = '$oppvaluta[$y]' and art='VK'",__FILE__ . " linje " . __LINE__));
-					$r3=db_fetch_array(db_select("select kurs from valuta where gruppe ='$r3[kodenr]' and valdate <= '$transdate[$y]' order by valdate desc",__FILE__ . " linje " . __LINE__));
-					$valutakurs[$y]=$r3['kurs']*1;
-				} 
-				$dkkamount[$y]=$amount[$y]*$valutakurs[$y]/100;
-					if ($oppvaluta[$y]!='-' && abs($amount[$y])>=0.005) {
-						 if (!strpos($beskrivelse[$y],'Udligning af valutadiff')) $beskrivelse[$y] = $r2['beskrivelse']." - ($baseCurrency ".dkdecimal($dkkamount[$y],2).")";
-					} elseif (abs($amount[$y])<0.005) $beskrivelse[$y] = $r2['beskrivelse'];
-					else $beskrivelse[$y] = $r2['beskrivelse']." - ($baseCurrency ".dkdecimal($amount[$y],2).")";
-					} elseif($oppvaluta[$y]!=$valuta && $oppvaluta[$y] != '-') {
-				if (!$valutakurs[$y]) {
-					$r3=db_fetch_array(db_select("select kodenr from grupper where box1 = '$oppvaluta[$y]' and art='VK'",__FILE__ . " linje " . __LINE__));
-					$r3=db_fetch_array(db_select("select kurs from valuta where gruppe ='$r3[kodenr]' and valdate <= '$transdate[$y]' order by valdate desc",__FILE__ . " linje " . __LINE__));
-					$valutakurs[$y]=$r3['kurs']*1;
+					$r3=db_fetch_array(db_select("select kodenr from grupper where box1 = '$oppvalutaSql' and art='VK'",__FILE__ . " linje " . __LINE__));
+					$oppGruppe=(int)($r3['kodenr'] ?? 0);
+					$r3=db_fetch_array(db_select("select kurs from valuta where gruppe ='$oppGruppe' and valdate <= '$transdateSql' order by valdate desc",__FILE__ . " linje " . __LINE__));
+					$valutakurs[$y]=($r3['kurs'] ?? 0)*1;
 				}
-				$r3=db_fetch_array(db_select("select kodenr from grupper where box1 = '$valuta' and art='VK'",__FILE__ . " linje " . __LINE__));
-				$r3=db_fetch_array(db_select("select kurs from valuta where gruppe ='$r3[kodenr]' and valdate <= '$transdate[$y]' order by valdate desc",__FILE__ . " linje " . __LINE__));
-				$dagskurs=$r3['kurs']*1;
+				$dkkamount[$y]=$amount[$y]*$valutakurs[$y]/100;
+				if ($oppvaluta[$y]!='-' && abs($amount[$y])>=0.005) {
+					if (!strpos($beskrivelse[$y],'Udligning af valutadiff')) {
+						$beskrivelse[$y] = $r2['beskrivelse']." - ($baseCurrency ".dkdecimal($dkkamount[$y],2).")";
+					}
+				} elseif (abs($amount[$y])<0.005) {
+					$beskrivelse[$y] = $r2['beskrivelse'];
+				} else {
+					$beskrivelse[$y] = $r2['beskrivelse']." - ($baseCurrency ".dkdecimal($amount[$y],2).")";
+				}
+			} elseif ($oppvaluta[$y]!=$valuta && $oppvaluta[$y] != '-') {
+				if (!$valutakurs[$y]) {
+					$r3=db_fetch_array(db_select("select kodenr from grupper where box1 = '$oppvalutaSql' and art='VK'",__FILE__ . " linje " . __LINE__));
+					$oppGruppe=(int)($r3['kodenr'] ?? 0);
+					$r3=db_fetch_array(db_select("select kurs from valuta where gruppe ='$oppGruppe' and valdate <= '$transdateSql' order by valdate desc",__FILE__ . " linje " . __LINE__));
+					$valutakurs[$y]=($r3['kurs'] ?? 0)*1;
+				}
+				$valutaSql=db_escape_string($valuta);
+				$r3=db_fetch_array(db_select("select kodenr from grupper where box1 = '$valutaSql' and art='VK'",__FILE__ . " linje " . __LINE__));
+				$kontoGruppe=(int)($r3['kodenr'] ?? 0);
+				$r3=db_fetch_array(db_select("select kurs from valuta where gruppe ='$kontoGruppe' and valdate <= '$transdateSql' order by valdate desc",__FILE__ . " linje " . __LINE__));
+				$dagskurs=($r3['kurs'] ?? 0)*1;
 				$beskrivelse[$y].=" $oppvaluta[$y] ".dkdecimal($amount[$y],2)." Kurs $valutakurs[$y]";
 				$amount[$y]*=$valutakurs[$y]/$dagskurs;
 				$dkkamount[$y]=$amount[$y]*$valutakurs[$y]/100;
@@ -333,7 +350,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 
 		$luk= "<a accesskey=L href=\"".htmlspecialchars((string)$returside, ENT_QUOTES)."\">";
 
-	include("../includes/topline_settings.php");
+	include(__DIR__ . "/../topline_settings.php");
 
 	if ($menu=='T') {
 		print "";
@@ -342,7 +359,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 	}
 	
 	if ($menu=='T' && $x==1) { 
-		include_once ("../includes/topmenu/header.php");
+		include_once(__DIR__ . "/../topmenu/header.php");
 		print "<div class='$kund'>$title</div>
 		<div class='content-noside'><br>";
 	} elseif ($menu=='S' && $x==1) {
@@ -361,20 +378,23 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 					<select name='typeSelect' style='$topStyle; width:100%; height:100%; font-size:inherit;'
 						 onchange='window.location.href = this.options[this.selectedIndex].value;'>\n";
 
-			if ($OpenPost == 'on') 
+			if ($OpenPost == 'on') {
 				print "<option>".findtekst('924|Vis åbne poster', $sprog_id)."</option>\n";
-			elseif ($AllAcount == 'on') 
+			} elseif ($AllAcount == 'on') {
 				print "<option>".findtekst('2699|Vis alle poster', $sprog_id)."</option>\n";  
-			
-			if ($OpenPost != 'on')
+			}
+
+			if ($OpenPost != 'on') {
 				print "<option value='rapport.php?rapportart=accountChart&kilde=openpost&kto_fra=$kto_fra
 					   &kto_til=$kto_til&dato_fra=$dato_fra&dato_til=$dato_til&konto_fra=$konto_fra&konto_til=$konto_til
 					   &submit=ok'>".findtekst('924|Vis åbne poster', $sprog_id)."</option>\n";
-						
-			if ($AllAcount != 'on') 
+			}
+
+			if ($AllAcount != 'on') {
 				print "<option value='rapport.php?rapportart=accountChart&kilde=show_all&kto_fra=$kto_fra
 					   &kto_til=$kto_til&dato_fra=$dato_fra&dato_til=$dato_til&konto_fra=$konto_fra&konto_til=$konto_til
 					   &submit=ok'>".findtekst('2699|Vis alle poster', $sprog_id)."</option>\n";
+			}
 			print "</select>
 				</td>\n";
 
@@ -393,7 +413,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 		print "</tbody></table>"; //B slut
 		print "</td></tr>\n";
 	} elseif ($x==1) {
-		include("../includes/oldDesign/header.php");
+		include(__DIR__ . "/../oldDesign/header.php");
 		print "<tr><td colspan=\"9\" height=\"8\">";
 		print "<table width=\"100%\" align=\"center\" border=\"0\" cellspacing=\"3\" cellpadding=\"0\"><tbody>"; //B
 		print "<td width=\"10%\" $top_bund>$luk ".findtekst('30|Tilbage', $sprog_id)."</a></td>";
@@ -523,7 +543,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 				if ($valuta!=$baseCurrency && $kontosum!=$dkksum) $title="$baseCurrency: $dkktmp";
 				else $title="";
 				if ($valuta!=$baseCurrency && !$difflink) {
-					if ($r=db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and valdate <= '$transdate[$y]' order by valdate desc",__FILE__ . " linje " . __LINE__))) {
+					if ($r=db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and valdate <= '".db_escape_string($transdate[$y])."' order by valdate desc",__FILE__ . " linje " . __LINE__))) {
 						$dagskurs=$r['kurs'];
 						$chkamount=$kontosum*$dagskurs/100;
 						$diff=afrund($chkamount-$dkksum,2);
@@ -536,7 +556,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 						if ($transdate[$i]==$transdate[$y] && $oppvaluta[$i]=='-') $vis_difflink=0;
 					}
 					if ($y==count($oppId) && !$kontosum) $vis_difflink=1;
-						if ($oppId[$y]>=$max_valdif_id && ($vis_difflink && (abs($regulering)>0.01 || $y==count($oppId)))) {
+					if ($oppId[$y]>=$max_valdif_id && ($vis_difflink && (abs($regulering)>0.01 || $y==count($oppId)))) {
 						$difflink=1;
 						if ($regnstart<=date("Y-m-d") && $regnslut>=date("Y-m-d")) {
 							$title.="Klik for at regulere værdien i $baseCurrency fra ".dkdecimal($dkksum,2)." til ".dkdecimal($dkksum+$regulering,2)." pr. ".dkdato($transdate[$y]);
@@ -547,7 +567,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 							$tmp=$tmp2;
 						} else $title=NULL;
 					}
-				} elseif ($y==count($oppId) && abs($tmp)<0.01 && abs($dkksum) > 0.01 && $regnslut>=date("Y-m-d")) {
+				} elseif ($valuta!=$baseCurrency && $y==count($oppId) && abs($kontosum)<0.01 && abs($dkksum) > 0.01 && $regnslut>=date("Y-m-d")) {
 					$title.="Klik for at regulere værdien i $baseCurrency fra ".dkdecimal($dkksum,2)." til ".dkdecimal($dkksum+$regulering,2)." pr. ".date("d-m-Y");
 					$tmp2="<a href=\"../includes/ret_valutadiff.php?bfdate=".date("Y-m-d")."&";
 					$tmp2.="valuta=$valuta&diff=$regulering&post_id=$oppId[$y]&dato_fra=$dato_fra&dato_til=$dato_til&";
@@ -676,7 +696,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 					if ($valuta!=$baseCurrency && $kontosum!=$dkksum) $title="$baseCurrency: $dkktmp";
 					else $title="";
 					if ($valuta!=$baseCurrency && !$difflink) {
-						if ($r=db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and valdate <= '$transdate[$y]' order by valdate desc",__FILE__ . " linje " . __LINE__))) {
+						if ($r=db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and valdate <= '".db_escape_string($transdate[$y])."' order by valdate desc",__FILE__ . " linje " . __LINE__))) {
 							$dagskurs=$r['kurs'];
 							$chkamount=$kontosum*$dagskurs/100;
 							$diff=afrund($chkamount-$dkksum,2);
@@ -692,7 +712,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 							if ($transdate[$i]==$transdate[$y] && $oppvaluta[$i]=='-') $vis_difflink=0;
 						}
 						if ($y==count($oppId) && !$kontosum) $vis_difflink=1;
-							if ($oppId[$y]>=$max_valdif_id && ($vis_difflink && (abs($regulering)>0.01 || $y==count($oppId)))) {
+						if ($oppId[$y]>=$max_valdif_id && ($vis_difflink && (abs($regulering)>0.01 || $y==count($oppId)))) {
 							$difflink=1;
 							if ($regnstart<=date("Y-m-d") && $regnslut>=date("Y-m-d")) {
 								$title.="Klik for at regulere værdien i $baseCurrency fra ".dkdecimal($dkksum,2)." til ".dkdecimal($dkksum+$regulering,2)." pr. ".dkdato($transdate[$y]);
@@ -703,7 +723,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 								$tmp=$tmp2;
 							} else $title=NULL;
 						}
-					} elseif ($y==count($oppId) && abs(intval($tmp))<0.01 && abs($dkksum) > 0.01 && $regnslut>=date("Y-m-d")) {
+					} elseif ($valuta!=$baseCurrency && $y==count($oppId) && abs($kontosum)<0.01 && abs($dkksum) > 0.01 && $regnslut>=date("Y-m-d")) {
 						$title.="Klik for at regulere værdien i $baseCurrency fra ".dkdecimal($dkksum,2)." til ".dkdecimal($dkksum+$regulering,2)." pr. ".date("d-m-Y");
 						$tmp2="<a href=\"../includes/ret_valutadiff.php?bfdate=".date("Y-m-d")."&";
 						$tmp2.="valuta=$valuta&diff=$regulering&post_id=$oppId[$y]&dato_fra=$dato_fra&dato_til=$dato_til&";
@@ -727,9 +747,9 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 	if ($menu=='T') {
 		$backClick = htmlspecialchars("location.href=".json_encode((string)$returside, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP).";", ENT_QUOTES);
 		print "<center><input type='button' onclick=\"$backClick\" accesskey='L' value='".findtekst('30|Tilbage', $sprog_id)."'></center>";
-		include_once '../includes/topmenu/footerDebRapporter.php';
+		include_once __DIR__ . '/../topmenu/footerDebRapporter.php';
 	} else {
-		include_once '../includes/oldDesign/footer.php';
+		include_once __DIR__ . '/../oldDesign/footer.php';
 	}
 }}
 ?> 
