@@ -29,6 +29,7 @@
 // 20261104 LOE SST-940 Format datotid through datotidTilTekst(), so a text date cannot stop the report.
 // 20261110 CDX/NTR SST-968 Restrict funktion to the page routes and ignore unknown request values.
 // 20261225 CL/MMR SST-1321 «Ret mappetekst», «Ret bilagtekst» and the text of an employee folder and of its attachments are escaped where they are saved, so a text with an apostrophe no longer gives a database error.
+//                 The four «Ret» views read their folder and attachment ids as numbers (and the employee id from the session), so the queries that show the text get numbers too.
 @session_start();
 $s_id                  = session_id();
 
@@ -357,7 +358,7 @@ function ret_mappe() {
 	
 	$messages = NULL;
 	
-	$mappe_id = if_isset($_GET['mappe_id']);
+	$mappe_id = (int)if_isset($_GET['mappe_id']);
 	
 	if (isset($_POST['opdater']) && $mappe_id) {
 		$mappetekst = if_isset($_POST['mappetekst']);
@@ -365,7 +366,7 @@ function ret_mappe() {
 		if (empty($mappetekst)) {
 			$messages = findtekst('3103|Mappe skal have en beskrivelse', $sprog_id)."!";
 		} else {
-			db_modify("update mappe set beskrivelse='". db_escape_string($mappetekst) ."' where id = '" . (int)$mappe_id . "'",__FILE__ . " linje " . __LINE__);
+			db_modify("update mappe set beskrivelse='". db_escape_string((string)$mappetekst) ."' where id = '" . (int)$mappe_id . "'",__FILE__ . " linje " . __LINE__);
 			print "<meta http-equiv=\"refresh\" content=\"0;URL=../sager/medarbejdermappe.php?funktion=faellesmappe\">";
 		}
 	}
@@ -409,8 +410,8 @@ function ret_bilag() {
 	
 	$messages = NULL;
 	
-	$mappe_id = if_isset($_GET['mappe_id']);
-	$bilag_id = if_isset($_GET['bilag_id']);
+	$mappe_id = (int)if_isset($_GET['mappe_id']);
+	$bilag_id = (int)if_isset($_GET['bilag_id']);
 
 	if (isset($_POST['opdater']) && $bilag_id) {
 		$bilagtekst = if_isset($_POST['bilagtekst']);
@@ -418,7 +419,7 @@ function ret_bilag() {
 		if (empty($bilagtekst)) {
 			$messages = findtekst('3112|Bilag skal have en beskrivelse', $sprog_id)."!";
 		} else {
-			db_modify("update mappebilag set beskrivelse='". db_escape_string($bilagtekst) ."' where id = '" . (int)$bilag_id . "'",__FILE__ . " linje " . __LINE__);
+			db_modify("update mappebilag set beskrivelse='". db_escape_string((string)$bilagtekst) ."' where id = '" . (int)$bilag_id . "'",__FILE__ . " linje " . __LINE__);
 			print "<meta http-equiv=\"refresh\" content=\"0;URL=../sager/medarbejdermappe.php?funktion=vis_mappe&amp;mappe_id=$mappe_id\">";
 		}
 	}
@@ -833,8 +834,8 @@ function ret_ansatmappe() {
 		
 	$messages=NULL;
 	
-	$ans_id        = $_SESSION['ans_id'];
-	$ansatmappe_id = if_isset($_GET['ansatmappe_id']);
+	$ans_id        = (int)ifset($_SESSION, 'ans_id', 0);
+	$ansatmappe_id = (int)if_isset($_GET['ansatmappe_id']);
 	if(!$ans_id) $ans_id=$ansat_id;
 	
 		//echo "ansat_id: $ansat_id<br>";echo "ans_id: $ans_id";
@@ -845,7 +846,7 @@ function ret_ansatmappe() {
 		if (empty($ansatmappetekst)) {
 			$messages = findtekst('3103|Mappe skal have en beskrivelse', $sprog_id)."!";
 		} else {
-			db_modify("update ansatmappe set beskrivelse='". db_escape_string($ansatmappetekst) ."' where id = '" . (int)$ansatmappe_id . "'",__FILE__ . " linje " . __LINE__);
+			db_modify("update ansatmappe set beskrivelse='". db_escape_string((string)$ansatmappetekst) ."' where id = '" . (int)$ansatmappe_id . "'",__FILE__ . " linje " . __LINE__);
 			print "<meta http-equiv=\"refresh\" content=\"0;URL=../sager/medarbejdermappe.php?funktion=medarbejdermappe\">";
 		}
 	}
@@ -898,9 +899,9 @@ function ret_ansatbilag() {
 	
 	$messages = NULL;
 	
-	$ans_id              = $_SESSION['ans_id'];
-	$ansatmappe_id       = if_isset($_GET['ansatmappe_id']);
-	$ansatbilag_id       = if_isset($_GET['ansatbilag_id']);
+	$ans_id              = (int)ifset($_SESSION, 'ans_id', 0);
+	$ansatmappe_id       = (int)if_isset($_GET['ansatmappe_id']);
+	$ansatbilag_id       = (int)if_isset($_GET['ansatbilag_id']);
 	if(!$ans_id) $ans_id = $ansat_id;
 	
 		//echo "ansat_id: $ansat_id<br>";echo "ans_id: $ans_id";
@@ -911,7 +912,7 @@ function ret_ansatbilag() {
 		if (empty($ansatbilagtekst)) {
 			$messages = findtekst('3112|Bilag skal have en beskrivelse', $sprog_id)."!";
 		} else {
-			db_modify("update ansatmappebilag set beskrivelse='". db_escape_string($ansatbilagtekst) ."' where id = '" . (int)$ansatbilag_id . "'",__FILE__ . " linje " . __LINE__);
+			db_modify("update ansatmappebilag set beskrivelse='". db_escape_string((string)$ansatbilagtekst) ."' where id = '" . (int)$ansatbilag_id . "'",__FILE__ . " linje " . __LINE__);
 			print "<meta http-equiv=\"refresh\" content=\"0;URL=../sager/medarbejdermappe.php?funktion=vis_ansatmappe&amp;ansatmappe_id=$ansatmappe_id\">";
 		}
 	}
