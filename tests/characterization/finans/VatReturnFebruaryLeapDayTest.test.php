@@ -7,6 +7,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1282 Created: February ends on the 28th in a year without a leap day and on the 29th in a leap year.
+//                 The report helper documents its returned array shape (Codex round 1).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -20,7 +21,11 @@ final class VatReturnFebruaryLeapDayTest extends CharacterizationTestCase
 		self::rows("INSERT INTO kontoplan (kontonr, beskrivelse, kontotype, moms, fra_kto, til_kto, lukket, primo, regnskabsaar, genvej, valuta, valutakurs) SELECT kontonr, beskrivelse, kontotype, moms, fra_kto, til_kto, lukket, 0, $1, genvej, valuta, valutakurs FROM kontoplan WHERE regnskabsaar = $2", [(string)$kodenr, self::$regnaar]);
 	}
 
-	/** The VAT report for February $year of fiscal year $kodenr, days 1 to 31 as the form offers them. */
+	/**
+	 * The VAT report for February $year of fiscal year $kodenr, days 1 to 31 as the form offers them.
+	 *
+	 * @return array{exit:int, stdout:string, stderr:string} the child run of finans/rapport.php (CharacterizationTestCase::runChild())
+	 */
 	private static function februaryReport(int $kodenr, int $year): array
 	{
 		$form = ['regnaar' => (string)$kodenr, 'rapportart' => 'momsangivelse', 'maaned_fra' => "$year|2", 'dato_fra' => '1',
