@@ -10,6 +10,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1308 Created.
+// 20261225 CL/MMR SST-1308 E_ALL after the bootstrap, diagnostics on stderr (Codex round 1).
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_text_filter.php <tenant_db> <filter>\n");
@@ -18,8 +19,10 @@ if ($argc < 3) {
 $tenantDb = $argv[1];
 $filter = $argv[2];
 require __DIR__ . '/bootstrap_ordrefunc.php';
-error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE & ~E_WARNING);
 ob_end_clean();
+error_reporting(E_ALL);
+ini_set('display_errors', 'stderr');
+ini_set('log_errors', '0');
 include_once dirname(__DIR__, 3) . '/includes/udvaelg.php';
 
 // The field type kontrolspor.php gives udvaelg() for «Søgetekst» (transaktioner.beskrivelse).
