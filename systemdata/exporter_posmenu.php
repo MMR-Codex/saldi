@@ -1,5 +1,5 @@
 <?php
-// ---- /systemdata/exporter_posmenu.php -------- ver 5.1.1 -- 2026-11-13 --
+// ---- /systemdata/exporter_posmenu.php -------- ver 5.1.1 -- 2026-12-25 --
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -32,6 +32,7 @@
 //                 The left menu of Salg with POS-menuer marked under Kasse > Skærm & kassemenuer, Tilbage above the title back to POS-menuer, the breadcrumb Indstillinger / Salg / Skærm & kassemenuer / POS-menuer / this page.
 //                 The page's own Tilbage and page_bar title are gone; its form and steps are unchanged.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261225 CL/MMR SST-1298 The menu's place (kode H or B) is exported as it is, not as the number 0.
 @session_start();
 $s_id=session_id();
 $saldifileformat="saldi_posmenus"; 
@@ -73,7 +74,7 @@ if (fwrite($fp,"fileformat".chr(9)."version".chr(9)."delimiter".chr(9)."charset"
 	while ($r=db_fetch_array($q)) {
 		$beskrivelse=$r['box1'];
 		if ($charset=="UTF-8") $beskrivelse=mb_convert_encoding($beskrivelse, 'ISO-8859-1', 'UTF-8');
-		$r['kode']=(int)$r['kode'];$r['kodenr']=(int)$r['kodenr'];$r['box2']=(int)$r['box2'];$r['box3']=(int)$r['box3'];$r['box4']=(int)$r['box4'];$r['box5']=(int)$r['box5'];
+		$r['kodenr']=(int)$r['kodenr']; // kode is the menu's place, H or B, kept as it is$r['box2']=(int)$r['box2'];$r['box3']=(int)$r['box3'];$r['box4']=(int)$r['box4'];$r['box5']=(int)$r['box5'];
 		$linje=str_replace("\n","",$r['beskrivelse'].chr(9).$r['art'].chr(9).$r['kode'].chr(9).$r['kodenr'].chr(9).$beskrivelse.chr(9).$r['box2'].chr(9).$r['box3'].chr(9).$r['box4'].chr(9).$r['box5'].chr(9).$r['box6'].chr(9).$r['box7'].chr(9).$r['box8'].chr(9).$r['box9'].chr(9).$r['box10'].chr(9).$r['box11'].chr(9).$r['box12']);
 		fwrite($fp, $linje."\r\n");
 	}
