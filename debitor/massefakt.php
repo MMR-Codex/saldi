@@ -1,5 +1,5 @@
 <?php	
-// ------------- debitor/massefakt.php ----- (modul nr 6)------ ver 5.1.1----2026-11-19-------
+// ------------- debitor/massefakt.php ----- (modul nr 6)------ ver 5.1.1----2026-12-25-------
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -33,6 +33,7 @@
 //                 A negative line is never split.
 //                 The remainder order keeps the order's reverse charge (omvbet), department (afd), PBS, e-mail, phone, extra fields and performed_by, as Del ordre copies them.
 //                 Without omvbet a credit note of the remainder credited VAT the invoice never charged, and a remainder saved or invoiced on the order page was charged VAT.
+// 20261225 CL/MMR SST-1337 delfakturer(): the remainder line keeps its variant and warehouse.
 
 @session_start();
 $s_id=session_id();
@@ -334,6 +335,8 @@ if (!$drop && $fakturer && $delfakturer) {
 		$momsfri[$x]=$r['momsfri'];
 		$samlevare[$x]=$r['samlevare'];
 		$kostpris[$x]=(float)$r['kostpris'];
+		$variant_id[$x]=(int)$r['variant_id']; # SST-1337 for the remainder line
+		$lager[$x]=(int)$r['lager'];
 		$rabatart[$x]=db_escape_string($r['rabatart']);
 		$procent[$x]=is_numeric($r['procent'])?(float)$r['procent']:100; # NULL is invoiced at 100 %
 		$omvbet[$x]=db_escape_string($r['omvbet']);
@@ -354,7 +357,7 @@ if (!$drop && $fakturer && $delfakturer) {
 				$ny_linjesum=afrund($ny_antal[$x]*$nettopris,3);
 				$ny_sum=$ny_sum+$ny_linjesum;
 				if (!$momsfri[$x] && !$omvbet[$x]) $ny_moms=$ny_moms+afrund($ny_linjesum*$linjemomssats/100,3);
-				db_modify("insert into ordrelinjer (ordre_id, posnr, varenr, vare_id, beskrivelse, enhed, antal, pris, rabat, rabatart, procent, serienr, momsfri, omvbet, kostpris) values ('$ny_id','$posnr[$x]','$varenr[$x]','$vare_id[$x]','$beskrivelse[$x]','$enhed[$x]', $ny_antal[$x], '$pris[$x]','$rabat[$x]','$rabatart[$x]','$procent[$x]','$serienr[$x]','$momsfri[$x]','$omvbet[$x]','$kostpris[$x]')",__FILE__ . " linje " . __LINE__);
+				db_modify("insert into ordrelinjer (ordre_id, posnr, varenr, vare_id, beskrivelse, enhed, antal, pris, rabat, rabatart, procent, serienr, momsfri, omvbet, kostpris, variant_id, lager) values ('$ny_id','$posnr[$x]','$varenr[$x]','$vare_id[$x]','$beskrivelse[$x]','$enhed[$x]', $ny_antal[$x], '$pris[$x]','$rabat[$x]','$rabatart[$x]','$procent[$x]','$serienr[$x]','$momsfri[$x]','$omvbet[$x]','$kostpris[$x]','$variant_id[$x]','$lager[$x]')",__FILE__ . " linje " . __LINE__); # SST-1337 the remainder keeps the line's variant and warehouse
 			}
 		}	else {
 			db_modify("insert into ordrelinjer (ordre_id, posnr, beskrivelse) values ('$ny_id','$posnr[$x]','$beskrivelse[$x]')",__FILE__ . " linje " . __LINE__);
