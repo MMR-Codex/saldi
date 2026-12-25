@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- systemdata/posmenuer.php --- ver 5.1.1 -- 2026-11-13 --
+// --- systemdata/posmenuer.php --- ver 5.1.1 -- 2026-12-25 --
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -57,6 +57,7 @@
 //                system button list with the same wrong "Sæt" option.
 // 20261004 SS Shown inside the settings frame (top.php) with the Kasse tab list and breadcrumb, instead of its own Close header.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261225 CL/MMR SST-1296 Saving an item button writes the Pris field and Til-/fravalg back to the item only when the button already held that item and the clerk changed them; a new button no longer sets the price to 0.
 @session_start();
 $s_id = session_id();
 $title = "POS menuer";
@@ -76,12 +77,46 @@ $returside = nav_back_url(if_isset($_GET, NULL, 'returside'));
 $icon_back = '<svg xmlns="http://www.w3.org/2000/svg" width="20px" height="20px" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 8l-4 4 4 4M16 12H9"></path></svg>';
 $buttonTextArr = setAccordinglyLanguage();
 
+/**
+ * Writes an item button's Pris field and Til-/fravalg choice back to its item.
+ *
+ * Both are drawn only for a button that already holds an item, filled from that item (where $d == 1 below). They are
+ * written back only when the button still holds the same item and the clerk changed them, so a new item button, or a
+ * button given another item, keeps the item's own price and follow-up. The Pris field shows the price with 25 % VAT.
+ *
+ * @param string $butvnr     the item number in the form
+ * @param string $localPrice the Pris field, as typed (Danish decimals)
+ * @param string $folgevarer the Til-/fravalg choice: "-<menu number>" or "-" for none
+ */
+function saveItemButtonItemFields(int $menuId, int $row, int $col, string $butvnr, string $localPrice, string $folgevarer): void {
+	$qtxt = "select v.id, v.salgspris, v.folgevare from pos_buttons b join varer v on v.id = b.vare_id ";
+	$qtxt .= "where b.menu_id = '$menuId' and b.row = '$row' and b.col = '$col' ";
+	$qtxt .= "and b.funktion = '1' and lower(v.varenr) = lower('" . db_escape_string($butvnr) . "')";
+	if (!$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+		return;
+	}
+	$itemSet = array();
+	$price = usdecimal($localPrice, 2);
+	if (abs($price - round($r['salgspris'] * 1.25, 2)) >= 0.005) {
+		$itemSet[] = "salgspris = " . (float) $price . "*0.8";
+	}
+	if ($folgevarer && $folgevarer != "-" && (int) $folgevarer != (int) $r['folgevare']) {
+		$itemSet[] = "folgevare = " . (int) $folgevarer;
+	} elseif ($folgevarer == "-" && (int) $r['folgevare'] < 0) {
+		$itemSet[] = "folgevare = 0"; // only a follow-up menu (negative) is chosen here; a follow-up item stays
+	}
+	if ($itemSet) {
+		db_modify("update varer set " . implode(", ", $itemSet) . " where id = '" . (int) $r['id'] . "'", __FILE__ . " linje " . __LINE__);
+	}
+}
+
 #$systemknap=array('Afslut','Bordvalg','Brugervalg','Del bord','Enter','Find bon','Flyt bord','Kasseoptælling','Kassevalg','Køkkenprint','Luk','Skuffe','Udskriv','Forfra','Ekspedient','Ryd','Afslut','Pris','Rabat','Tilbage','Ny kunde','Korrektion','Kortterminal','Send til køkken','Kør bord');
 
 $menuvalg = if_isset($_POST['menuvalg']);
 $menu_id = if_isset($_POST['menu_id'], 0);
 $beskrivelse = if_isset($_POST['beskrivelse']);
 $localPrice = if_isset($_POST['localPrice'], 0);
+$localPriceOnForm = isset($_POST['localPrice']); // the Pris field is on the form only for a button that holds an item
 $plads = if_isset($_POST['plads']);
 $cols = if_isset($_POST['cols']) * 1;
 $rows = if_isset($_POST['rows']) * 1;
@@ -153,17 +188,8 @@ if (isset($_GET['menu_id'])) {
 	}
 }
 
-if ($butfunc == 1 && $butvnr) {
-	$price = usdecimal($localPrice, 2);
-
-	$qtxt = "update varer set salgspris = $price*0.8 ";
-	if ($folgevarer && $folgevarer != "-")
-		$qtxt .= ", folgevare = $folgevarer ";
-	else if ($folgevarer && $folgevarer == "-")
-		$qtxt .= ", folgevare = 0 ";
-	$qtxt .= "where varenr = '$butvnr'";
-
-	db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+if ($butfunc == 1 && $butvnr && $localPriceOnForm) {
+	saveItemButtonItemFields((int) $menu_id, (int) $ret_row, (int) $ret_col, (string) $butvnr, (string) $localPrice, (string) $folgevarer);
 }
 
 $beskrivelse = db_escape_string($beskrivelse);
