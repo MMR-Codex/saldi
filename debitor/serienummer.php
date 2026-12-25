@@ -1,5 +1,5 @@
 <?php
-// --- /debitor/serienummer.php --- ver 5.1.1 --- 2026.12.16 ---
+// --- /debitor/serienummer.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -24,16 +24,55 @@
 // 20260916 SS Declared $permission_key (roles & permissions, phase 3)
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261216 CL/MMR SST-1139 Delivered serial numbers show the purchase order's order number (ordrenr) in the purchase order column, not its internal id; the link still opens the order by id.
+// 20261225 CL/MMR SST-1258 A serial number marked for return that an earlier credit note of the line already put back in stock is shown as returned, without a checkbox, instead of as chosen for the new credit note.
+//                 Saving the window leaves such a serial number's mark as it is, also from a window opened before it came back. The includes use __DIR__.
 @session_start();
 $s_id=session_id();
 
 $title="serienummer";
 $css="../css/standard.css";
 
-include("../includes/connect.php");
+include(__DIR__ . "/../includes/connect.php");
 $permission_key = 'debitor.ordre';
-include("../includes/online.php");
-include("../includes/std_func.php");
+include(__DIR__ . "/../includes/online.php");
+include(__DIR__ . "/../includes/std_func.php");
+include_once(__DIR__ . "/../includes/ordrefunc.php"); # serial_return_pending()
+
+/**
+ * The serial numbers marked for return from (or sold on) the credited invoice line, each with sn_pending = 0 when it is
+ * already back in stock (serial_return_pending(), SST-1247): an earlier credit note of the line took it back, so it
+ * cannot be returned again (SST-1258).
+ *
+ * @param int|string $kredLinjeId ordrelinjer.kred_linje_id of the return line
+ * @return list<array<string, string>> serienr rows with sn_pending
+ */
+function serialRowsToReturn($kredLinjeId) {
+	$rows = array();
+	$qtxt = "select serienr.*, case when " . serial_return_pending('serienr') . " then 1 else 0 end as sn_pending from serienr";
+	$qtxt .= " where abs(salgslinje_id)='" . (int)$kredLinjeId . "'";
+	$q = db_select($qtxt,__FILE__ . " linje " . __LINE__);
+	while ($r = db_fetch_array($q)) {
+		$rows[] = $r;
+	}
+	return $rows;
+}
+
+/**
+ * The ids of the serial numbers the return line may still mark or unmark: serialRowsToReturn() without those already
+ * back in stock (SST-1258).
+ *
+ * @param int|string $kredLinjeId ordrelinjer.kred_linje_id of the return line
+ * @return list<int>
+ */
+function returnableSerialIds($kredLinjeId) {
+	$ids = array();
+	foreach (serialRowsToReturn($kredLinjeId) as $r) {
+		if ((int)$r['sn_pending']) {
+			$ids[] = (int)$r['id'];
+		}
+	}
+	return $ids;
+}
 
 $batch_kob_id=if_isset($_GET['batch_kob_id'])*1;
 $linje_id=if_isset($_GET['linje_id'])*1;
@@ -77,7 +116,11 @@ if ($_POST['submit']) {
 #				db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 			}
 		} elseif ($art=='DK') {
+			$returnable = returnableSerialIds($kred_linje_id);
 			for ($x=1; $x<=$sn_antal; $x++) {
+				if (!in_array((int)$sn_id[$x], $returnable, true)) {
+					continue; # SST-1258 a serial number already back in stock (a form opened before it came back) keeps its mark
+				}
 				if (trim($valg[$x])=="on") {
 					$y++;
 					$qtxt = "update serienr set salgslinje_id=$kred_linje_id*-1 where id=$sn_id[$x]";
@@ -88,7 +131,11 @@ if ($_POST['submit']) {
 				}
 			}
 		} else {
+			$returnable = returnableSerialIds($kred_linje_id);
 			for ($x=1; $x<=$sn_antal; $x++) {
+				if (!in_array((int)$sn_id[$x], $returnable, true)) {
+					continue; # SST-1258 as above
+				}
 				if (trim($valg[$x])=="on") {
 					$y++;
 					if ($retur_linje_id[$x] > 0) {
@@ -244,11 +291,12 @@ echo "$qtxt<br>";
 		$qtxt.= "and ordrelinjer.ordre_id=ordrer.id and ordrelinjer.vare_id='$vare_id'";
 		$qtxt.=" and abs(serienr.salgslinje_id)=ordrelinjer.id";
 */
-		$qtxt = "select * from serienr where";
-		$qtxt.=" abs(salgslinje_id)='$kred_linje_id'";
-		$q = db_select($qtxt,__FILE__ . " linje " . __LINE__);
-		while ($r = db_fetch_array($q)) {
+		foreach (serialRowsToReturn($kred_linje_id) as $r) {
 #			if ($r['salgslinje_id'] > 0 || abs($r['salgslinje_id']) == $linje_id) {
+				if (!(int)$r['sn_pending']) { # SST-1258 back in stock from an earlier credit note of the line: shown, not selectable
+					print "<tr><td>$r[serienr]</td><td>" . findtekst('debtor.order.serial_already_returned|Returneret', $sprog_id) . "</td></tr>";
+					continue;
+				}
 				$sn_antal++;
 				if ($r['salgslinje_id']<0 && $checkCount < abs($antal)) {
 					$tmp= 'checked';
