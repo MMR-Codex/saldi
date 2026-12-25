@@ -16,12 +16,14 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  * converted to EUR.
  *
  * Pins: a post without a currency on a customer in DKK is shown as it is, with no database error and no conversion
- * text; over a range, a customer in DKK (a group with no currency) after a customer in EUR has its DKK amounts as they are, and the customer in
+ * text and no currency regulation link, also when the fee is the account's whole balance, in every menu; an account in
+ * EUR keeps its regulation link; over a range, a customer in DKK (a group with no currency) after a customer in EUR has its DKK amounts as they are, and the customer in
  * EUR keeps its own amounts.
  * The page runs as a child process (support/run_openpost_report.php).
  *
  * History:
  * 20261225 CL/MMR SST-1328 Created.
+ * 20261225 CL/MMR SST-1328 Every menu, a small fee alone on a DKK customer, and an EUR account's regulation link (Codex round 1).
  */
 final class AccountChartBaseCurrencyTest extends CharacterizationTestCase
 {
@@ -64,13 +66,18 @@ final class AccountChartBaseCurrencyTest extends CharacterizationTestCase
 
 	/**
 	 * The account card for these accounts as Åbne poster opens it: per post row (by its text, up to the first « - ")
-	 * the full text, debet and saldo; whether the page offers a currency regulation (ret_valutadiff.php) link.
+	 * the full text, debet and saldo; the diff of each currency regulation (ret_valutadiff.php) link on the page.
 	 *
-	 * @return array{rows: array<string, array{tekst: string, debet: string, saldo: string}>, stderr: string, regulation: bool}
+	 * @return array{rows: array<string, array{tekst: string, debet: string, saldo: string}>, stderr: string, regulation: bool, diffs: list<string>}
 	 */
-	private function accountChart(string $from, string $to): array
+	private function accountChart(string $from, string $to, string $menu = 'S'): array
 	{
 		$request = json_encode(['get' => ['rapportart' => 'accountChart', 'kilde' => 'show_all', 'konto_fra' => $from, 'konto_til' => $to]]);
+		// the user's menu setting (grupper USET box3) is made on the user's first page; 'S' is what a new user gets
+		if (!self::one("SELECT id FROM grupper WHERE art = 'USET'")) {
+			self::runChild('run_openpost_report.php', [CharacterizationEnv::sessionId(), $request]);
+		}
+		self::rows("UPDATE grupper SET box3 = $1 WHERE art = 'USET'", [$menu]);
 		$res = self::runChild('run_openpost_report.php', [CharacterizationEnv::sessionId(), $request]);
 		$dom = new DOMDocument();
 		libxml_use_internal_errors(true);
@@ -84,17 +91,33 @@ final class AccountChartBaseCurrencyTest extends CharacterizationTestCase
 			}
 			$rows[$m[0]] = ['tekst' => $cells[3], 'debet' => $cells[6], 'saldo' => $cells[8]];
 		}
-		return ['rows' => $rows, 'stderr' => $res['stderr'], 'regulation' => str_contains($res['stdout'], 'ret_valutadiff.php')];
+		$diffs = [];
+		foreach ((new DOMXPath($dom))->query("//a[contains(@href, 'ret_valutadiff.php')]") as $a) {
+			parse_str((string)parse_url(html_entity_decode($a->getAttribute('href')), PHP_URL_QUERY), $q);
+			$diffs[] = (string)($q['diff'] ?? '');
+		}
+		return ['rows' => $rows, 'stderr' => $res['stderr'], 'regulation' => $diffs !== [], 'diffs' => $diffs];
 	}
 
-	/** @return array<string, array{bool}> the customer's group: the standard group (DKK), or a group with no currency */
+	/** @return array<string, array{bool, string}> the customer's group (the standard group, DKK, or a group with no currency) and the menu */
 	public static function dkkGroups(): array
 	{
-		return ['standard group' => [false], 'group without currency' => [true]];
+		$cases = [];
+		foreach (['standard menu' => 'S', 'classic menu' => '', 'top menu' => 'T'] as $menuName => $menu) {
+			$cases["standard group, $menuName"] = [false, $menu];
+			$cases["group without currency, $menuName"] = [true, $menu];
+		}
+		return $cases;
+	}
+
+	/** @return array<string, array{string}> the menu setting */
+	public static function menus(): array
+	{
+		return ['standard menu' => ['S'], 'classic menu' => [''], 'top menu' => ['T']];
 	}
 
 	#[\PHPUnit\Framework\Attributes\DataProvider('dkkGroups')]
-	public function test_a_post_without_a_currency_on_a_customer_in_dkk_is_shown_as_it_is(bool $noCurrency): void
+	public function test_a_post_without_a_currency_on_a_customer_in_dkk_is_shown_as_it_is(bool $noCurrency, string $menu): void
 	{
 		$c = self::$fx->debtor();
 		if ($noCurrency) {
@@ -103,7 +126,7 @@ final class AccountChartBaseCurrencyTest extends CharacterizationTestCase
 		$this->post($c, 'Faktura A1', 1000, 'DKK', 100);
 		$this->post($c, 'Gebyr A2', 100, null, null);
 
-		$card = $this->accountChart($c['kontonr'], $c['kontonr']);
+		$card = $this->accountChart($c['kontonr'], $c['kontonr'], $menu);
 
 		$this->assertStringNotContainsString('db_select failed', $card['stderr'], 'no database error');
 		$this->assertSame(
@@ -112,6 +135,37 @@ final class AccountChartBaseCurrencyTest extends CharacterizationTestCase
 			'the fee is a DKK amount on a DKK customer: no conversion text'
 		);
 		$this->assertFalse($card['regulation'], 'a customer in DKK is offered no currency regulation');
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('menus')]
+	public function test_a_customer_in_dkk_with_a_small_fee_only_is_offered_no_regulation(string $menu): void
+	{
+		$c = self::$fx->debtor(['kontonr' => '93106']);
+		$this->post($c, 'Gebyr C1', 0.5, null, null);
+		$next = self::$fx->debtor(['kontonr' => '93107']);
+		$this->post($next, 'Faktura C2', 30, 'DKK', 100);
+
+		$card = $this->accountChart('93106', '93107', $menu);
+
+		$this->assertStringNotContainsString('db_select failed', $card['stderr'], 'no database error');
+		$this->assertStringNotContainsString('TypeError', $card['stderr'], 'the page does not stop');
+		$this->assertSame(['tekst' => 'Gebyr C1', 'debet' => '0,50', 'saldo' => '0,50'], $card['rows']['Gebyr C1'] ?? null, 'the fee with its balance');
+		$this->assertSame(['tekst' => 'Faktura C2', 'debet' => '30,00', 'saldo' => '30,00'], $card['rows']['Faktura C2'] ?? null, 'the next account is shown in full');
+		$this->assertSame([], $card['diffs'], 'a customer in DKK is offered no currency regulation');
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('menus')]
+	public function test_a_customer_in_eur_keeps_its_regulation_link(string $menu): void
+	{
+		$eur = self::$fx->debtor(['kontonr' => '93108']);
+		self::rows('UPDATE adresser SET gruppe = $1 WHERE id = $2', [$this->currencyDebtorGroup('EURD' . $menu, 745), $eur['id']]);
+		$this->post($eur, 'Faktura D1', 100, 'EURD' . $menu, 700);
+
+		$card = $this->accountChart('93108', '93108', $menu);
+
+		$this->assertStringNotContainsString('db_select failed', $card['stderr'], 'no database error');
+		$this->assertSame('100,00', $card['rows']['Faktura D1']['saldo'] ?? null, 'the EUR balance');
+		$this->assertSame(['45'], $card['diffs'], '100 EUR booked at 700 and worth 745 today: a regulation of 45 kr.');
 	}
 
 	public function test_a_customer_in_dkk_after_a_customer_in_eur_keeps_its_dkk_amounts(): void
