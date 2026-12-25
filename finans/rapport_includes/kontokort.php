@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- finans/rapport_includes/kontokort.php-----ver 5.1.0 ----2026-11-03-----
+// --- finans/rapport_includes/kontokort.php-----ver 5.1.1 ----2026-12-25-----
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -76,6 +76,8 @@
 // 20261103 LOE SST-936 Cast or escape the department, employee and project filters before they reach the query.
 //              The account range is cast here as well.
 //              The print link carries the employee list the form resolved, so the printout keeps the selected range.
+// 20261225 CL/MMR SST-1269 The opening balance (Primosaldo) of a period that starts later than the fiscal year reads the simulated postings only when Simulering is ticked, as the period's lines do.
+//                 Without it the balance and every running saldo held the simulated journals' amounts.
 
 function kontokort($regnaar, $maaned_fra, $maaned_til, $aar_fra, $aar_til,
                    $dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart,
@@ -641,7 +643,7 @@ print "<tbody>";
 					while ($row = db_fetch_array($query)) {
 						$kontosum = $kontosum + afrund($row['debet'], 2) - afrund($row['kredit'], 2);
 					}
-					if (!$ubogfort) {
+					if ($includeSimulated) { // only when Simulering is ticked, like the period's own lines
 						$query = db_select("select debet, kredit from simulering where kontonr=$kontonr[$x] and transdate>='$regnaarstart' and transdate<'$regnstart' $dim order by transdate,bilag,id", __FILE__ . " linje " . __LINE__);
 						while ($row = db_fetch_array($query)) {
 							$kontosum = $kontosum + afrund($row['debet'], 2) - afrund($row['kredit'], 2);
