@@ -42,6 +42,7 @@
 // 20261110 CDX/ASR Require module write access before this mutation endpoint runs.
 // 20261225 CL/MMR SST-1285 The next level's total is written on the new reminder; it went to the escalated one, and the new one had none.
 //                 The total starts from 0 for each reminder.
+//                 The previous reminder's fee is carried as a line only when it is booked (an unbooked one left an empty line), and its fee lines are summed into their own variable (Codex round 1).
 // --------------------- Bekrivelse ------------------------
 // Ved generering af en rykker oprettes en ordre med art = R1. Hver ordre der indgår i rykkeren oprettes som en ordrelinje
 // hvor feltet enhed indeholder id fra openpost tabellen og serienr indeholder forfaldsdatoen,.Beskrivelse indeholde beskrivelse.
@@ -347,23 +348,26 @@ for ($i=0; $i<=$konto_antal; $i++) {
 				$r2=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 				if ($r2['sum'])	{ # Henter gebyrinformation fra basisrykker.
 					$qtxt = "select sum(pris) as sum from ordrelinjer where ordre_id = '$rykker_id[$i]' and vare_id > 0";
-					if ($r3=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__)) && $r3['sum'] && $r3['sum'] != $r2['sum']) {
-						$tmp = $r3['sum'];
-						if ($r3['valutakurs'] && $r3['valutakurs'] != 100) $tmp*=$r3['valutakurs']/100; # 20210422
+					# The fee lines and the stored total are both in the reminder's currency.
+					$feeLines = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
+					if ($feeLines && $feeLines['sum'] && $feeLines['sum'] != $r2['sum']) {
+						$tmp = $feeLines['sum'];
 						$qtxt = "update ordrer set sum = '". afrund($tmp,2) ."' where id = '$rykker_id[$i]'";
 						db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 						$r2['sum'] = $tmp;
 					} 
-						if ($r2['valutakurs'] && $r2['valutakurs'] != 100) $r2['sum']*=$r2['valutakurs']/100; #20210422
+					if ($r2['valutakurs'] && $r2['valutakurs'] != 100) $r2['sum']*=$r2['valutakurs']/100; #20210422
 					$qtxt = "select * from openpost where refnr = '$rykker_id[$i]' and konto_id='$r2[konto_id]' and ";
 					$qtxt.= "amount = ". afrund($r2['sum'],2);
 #					$qtxt.= "amount > $r2[sum]-0.01 and amount < $r2[sum]+0.01";
 					$r4=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-					# Og indsætter disse i den nye rykker.
-					$pos++;
-					$qtxt = "insert into ordrelinjer (posnr,enhed, ordre_id, serienr, beskrivelse) values ";
-					$qtxt.= "('$pos','$r4[id]', '$ny_rykker_id[$i]','$r2[fakturadate]', '".db_escape_string($r4['beskrivelse'])."')";
-					db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+					# Og indsætter disse i den nye rykker: only when the previous fee is booked, an unbooked fee has no open post to refer to.
+					if ($r4) {
+						$pos++;
+						$qtxt = "insert into ordrelinjer (posnr,enhed, ordre_id, serienr, beskrivelse) values ";
+						$qtxt.= "('$pos','$r4[id]', '$ny_rykker_id[$i]','$r2[fakturadate]', '".db_escape_string($r4['beskrivelse'])."')";
+						db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+					}
 				}
 				$formular=$rykkernr+5; # fordi rykker 1 har formular nr. 6, rykekr 2 nr. 7 osv.
 				# Og tilføjer rykkergebyr
