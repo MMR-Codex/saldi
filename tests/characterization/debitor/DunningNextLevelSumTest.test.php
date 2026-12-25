@@ -12,6 +12,7 @@
 //
 // History:
 // 20261225 CL/MMR Created (SST-1285).
+// 20261225 CL/MMR SST-1285 R3 from an unbooked and from a booked R2: no empty line, the booked fee is carried (Codex round 1).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/AppTimezone.php';
@@ -151,5 +152,74 @@ final class DunningNextLevelSumTest extends CharacterizationTestCase
         $this->assertSame(['R1', 'R2'], array_keys($dunnings), 'the run raises the R2');
         $this->assertEqualsWithDelta(100.00, (float)$dunnings['R1']['sum'], 0.005, 'the R1 keeps its total');
         $this->assertEqualsWithDelta(175.00, (float)$dunnings['R2']['sum'], 0.005, 'the R2 total is the level-2 fee');
+    }
+
+    /** Book reminders the way Debitor -> Rapporter -> Åbne poster -> «Bogfør» does (includes/rapportfunc.php). */
+    private function book(int $reminderId): void
+    {
+        self::runChild('run_openpost_report.php', [CharacterizationEnv::sessionId(), json_encode(['get' => [], 'post' => [
+            'submit' => 'Bogfør', 'rapportart' => 'openpost', 'dato_fra' => '', 'dato_til' => '',
+            'rykkerantal' => '1', 'rykker_id' => ['1' => (string)$reminderId], 'rykkerbox' => ['1' => 'on'],
+        ]])]);
+    }
+
+    /** @return list<array<string,string>> the order lines of a reminder */
+    private static function linesOf(int $orderId): array
+    {
+        return self::rows("SELECT posnr, enhed, vare_id, pris, beskrivelse FROM ordrelinjer WHERE ordre_id = $1 ORDER BY id", [$orderId]);
+    }
+
+    /** R1 -> R2 -> R3 with Ny rykker and nothing booked: each level its own total, and R3 has no empty line. */
+    public function test_a_third_level_from_an_unbooked_second_level(): void
+    {
+        self::$fx->dunningConfig(self::FFDAGE1, self::FFDAGE2, self::FFDAGE3, 100.00);
+        [$debtor, $r1] = $this->debtorWithAgedLevelOne();
+        $fee2 = self::$fx->item(['salgspris' => 175.00, 'kostpris' => 0, 'beskrivelse' => 'chartest rykkergebyr 2']);
+        self::rows("UPDATE formularer SET xb = $1 WHERE beskrivelse = 'GEBYR' AND formular = 7", [$fee2['id']]);
+        $this->newReminder((string)$r1['id']);
+        $r2 = $this->dunningsFor($debtor)['R2'];
+        self::rows('UPDATE ordrer SET ordredate = $1 WHERE id = $2', [date('Y-m-d', strtotime('-' . (self::FFDAGE3 + 1) . ' days')), (int)$r2['id']]);
+
+        $this->newReminder((string)$r2['id']);
+
+        $d = $this->dunningsFor($debtor);
+        $this->assertSame(['R1', 'R2', 'R3'], array_keys($d));
+        $this->assertEqualsWithDelta(100.00, (float)$d['R1']['sum'], 0.005);
+        $this->assertEqualsWithDelta(175.00, (float)$d['R2']['sum'], 0.005);
+        $this->assertEqualsWithDelta(100.00, (float)$d['R3']['sum'], 0.005);
+        $lines = self::linesOf((int)$d['R3']['id']);
+        $this->assertCount(2, $lines, 'R3 has the invoice line and its fee line, no empty line: ' . json_encode($lines));
+        foreach ($lines as $line) {
+            $this->assertTrue(trim((string)$line['enhed']) !== '' || (int)$line['vare_id'] > 0, 'no line without an open post or an item');
+        }
+    }
+
+    /** R1 and R2 booked through the report: R3 carries both booked fees as open-post lines. */
+    public function test_a_third_level_from_a_booked_second_level_carries_its_fee(): void
+    {
+        self::$fx->dunningConfig(self::FFDAGE1, self::FFDAGE2, self::FFDAGE3, 100.00);
+        $fee1 = self::$fx->item(['salgspris' => 100.00, 'kostpris' => 0, 'stocked' => false, 'beskrivelse' => 'chartest rykkergebyr 1']);
+        $fee2 = self::$fx->item(['salgspris' => 175.00, 'kostpris' => 0, 'stocked' => false, 'beskrivelse' => 'chartest rykkergebyr 2']);
+        self::rows("UPDATE formularer SET xb = $1 WHERE beskrivelse = 'GEBYR' AND formular IN (6, 8)", [$fee1['id']]);
+        self::rows("UPDATE formularer SET xb = $1 WHERE beskrivelse = 'GEBYR' AND formular = 7", [$fee2['id']]);
+        [$debtor, $r1] = $this->debtorWithAgedLevelOne();
+        $this->book((int)$r1['id']);
+        $this->newReminder((string)$r1['id']);
+        $r2 = $this->dunningsFor($debtor)['R2'];
+        $this->book((int)$r2['id']);
+        $fee2Post = self::one('SELECT id FROM openpost WHERE refnr = $1', [(int)$r2['id']]);
+        $this->assertNotNull($fee2Post, 'precondition: the R2 fee is booked as an open post');
+        self::rows('UPDATE ordrer SET ordredate = $1 WHERE id = $2', [date('Y-m-d', strtotime('-' . (self::FFDAGE3 + 1) . ' days')), (int)$r2['id']]);
+
+        $this->newReminder((string)$r2['id']);
+
+        $d = $this->dunningsFor($debtor);
+        $this->assertSame(['R1', 'R2', 'R3'], array_keys($d));
+        $this->assertEqualsWithDelta(175.00, (float)$d['R2']['sum'], 0.005, 'the booked R2 keeps its total');
+        $this->assertEqualsWithDelta(100.00, (float)$d['R3']['sum'], 0.005);
+        $enheder = array_map(static fn(array $l): string => trim((string)$l['enhed']), self::linesOf((int)$d['R3']['id']));
+        $this->assertContains((string)$fee2Post['id'], $enheder, 'R3 refers to the booked R2 fee');
+        $fee1Post = self::one('SELECT id FROM openpost WHERE refnr = $1', [(int)$r1['id']]);
+        $this->assertContains((string)$fee1Post['id'], $enheder, 'R3 still refers to the booked R1 fee');
     }
 }
