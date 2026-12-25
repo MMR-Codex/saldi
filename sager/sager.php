@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/sager.php --- ver 5.1.1 --- 2026-12-20 ---
+// --- sager/sager.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -62,6 +62,8 @@
 // 20261214 CL/MMR SST-1077 Removed ret_kunde(), which included five debitor files that do not exist.
 //                 funktion=ret_kunde now redirects to the customer card in kunder.php.
 // 20261220 CL/MMR SST-1077 Merge of master (MB-158): the old address funktion=ret_kunde redirects before the list of allowed views, and ret_kunde is no longer in that list, as the page no longer declares it.
+// 20261225 CL/MMR SST-1316 vis_sag(): the customer's name, address, postcode, town and account number are copied to the case as the customer has them.
+//                 Before, the HTML-escaped text was stored («Hansen &amp; Søn», «Kim&#039;s Vej»), and every visit wrote it again.
 
 @session_start();	# Skal angives oeverst i filen??!!
 $s_id=session_id();
@@ -1256,6 +1258,7 @@ function vis_sag() {
 	}
 
 	$r=db_fetch_array(db_select("select * from sager where id='$id'",__FILE__ . " linje " . __LINE__));
+	$sagRaekke=$r; // the case as stored, compared with the customer below
 	$sagsnr=$r['sagsnr']*1;
 	$konto_id=$r['konto_id'];
 	$kontonr=$r['kontonr'];
@@ -1289,6 +1292,7 @@ function vis_sag() {
 	
 	// query til kunde-info i hoved
 	$r=db_fetch_array(db_select("select * from adresser where id='$konto_id'",__FILE__ . " linje " . __LINE__));
+	$kundeRaekke=$r; // the customer as stored, copied to the case below
 	$k_firmanavn=htmlspecialchars($r['firmanavn']);
 	$k_addr1=htmlspecialchars($r['addr1']);
 	$k_addr2=htmlspecialchars($r['addr2']);
@@ -1301,8 +1305,21 @@ function vis_sag() {
 	(!$kunde_email)?$kunde_email='<i>'.findtekst('2857|Ingen e-mailadresse', $sprog_id).'</i>':$kunde_email;
 	
 	// Her opdater jeg kunde-oplysninger hvis der er ændringer #20160926
-	if ($firmanavn != $k_firmanavn || $addr1 != $k_addr1 || $addr2 != $k_addr2 || $postnr != $k_postnr || $bynavn != $k_bynavn || $kontonr != $k_kontonr) {
-		db_modify("update sager set firmanavn='$k_firmanavn',addr1='$k_addr1',addr2='$k_addr2',postnr='$k_postnr',bynavn='$k_bynavn',kontonr='$k_kontonr' where id='$id'",__FILE__ . " linje " . __LINE__);
+	// The customer's own text is compared and copied; $k_* above are HTML-escaped for the page and must not be stored (SST-1316)
+	$kundeFelter = array('firmanavn', 'addr1', 'addr2', 'postnr', 'bynavn', 'kontonr');
+	$kundeAendret = false;
+	foreach ($kundeFelter as $felt) {
+		// compared as before (!=), so a number stored as text compares by value
+		if ((string)ifset($kundeRaekke, $felt, '') != (string)ifset($sagRaekke, $felt, '')) {
+			$kundeAendret = true;
+		}
+	}
+	if ($kundeAendret) {
+		$kundeSaet = array();
+		foreach ($kundeFelter as $felt) {
+			$kundeSaet[] = "$felt='" . db_escape_string((string)ifset($kundeRaekke, $felt, '')) . "'";
+		}
+		db_modify("update sager set " . implode(',', $kundeSaet) . " where id='" . (int)$id . "'",__FILE__ . " linje " . __LINE__);
 		$firmanavn = $k_firmanavn;
 	}
 	

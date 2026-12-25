@@ -8,7 +8,7 @@
 // argv: 1 = query string, e.g. "funktion=kontrolskema&sag_id=12&sag_fase=1&tjek_id=3"
 //       2 = session id (must match the seeded online row)
 //       3 = form-urlencoded body to POST; '' or none makes the request a GET
-//       4 = the page, from the repository root (default sager/kontrol_sager.php)
+//       4 = the page, from the repository root: sager/kontrol_sager.php (default) or sager/sager.php
 //
 // Prints one JSON line on stdout:
 //   status   - the HTTP status the page set
@@ -17,6 +17,7 @@
 //
 // History:
 // 20261218 CL/MMR SST-1179 Created for KontrolskemaWithoutTasksTest, after run_debitor_order_page.php.
+// 20261225 CL/MMR SST-1316 Also runs sager/sager.php, for CaseCustomerDetailsSyncTest.
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_sager_page.php <query string> <session_id> [body] [page]\n");
@@ -26,7 +27,7 @@ $chartestQuery = $argv[1];
 $chartestSessionId = $argv[2];
 $chartestBody = $argv[3] ?? '';
 $chartestPage = $argv[4] ?? 'sager/kontrol_sager.php';
-if (!in_array($chartestPage, ['sager/kontrol_sager.php'], true)) {
+if (!in_array($chartestPage, ['sager/kontrol_sager.php', 'sager/sager.php'], true)) {
     fwrite(STDERR, "unknown page $chartestPage\n");
     exit(2);
 }
