@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// -----------debitor/rykker.php---------lap 4.0.7-------2023-02-28--------
+// -----------debitor/rykker.php---------ver 5.1.1-------2026-12-25--------
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -20,7 +20,7 @@
 // but WITHOUT ANY KIND OF CLAIM OR WARRANTY. See
 // GNU General Public License for more details.
 //
-// Copyright (c) 2003 - 2023 saldi.dk aps
+// Copyright (c) 2003 - 2026 Danosoft ApS
 // ----------------------------------------------------------------------
 // 20140628 - Diverse rettelser da rykkergebyr altid vistes i DKK Søg 20140628
 // 20140707 - Opdatering virkede kun når der blev ændret valuta 20140707
@@ -29,6 +29,8 @@
 // 20210701 - LOE - Translated some of these texts from Danish to English and Norsk
 // 20211110 MSC - Implementing new design
 // 20230228 PHR Implementing formular language $formularsprog, $newFormLanguage & FormLangId
+// 20261225 CL/MMR SST-1277 Changing a reminder's currency moved to reminderChangeCurrency() (reminderIncludes/changeCurrency.php), which no longer breaks on the new currency's rate.
+//                 The change keeps the reminder's inkasso mark.
 
 @session_start();
 $s_id=session_id();
@@ -42,6 +44,7 @@ global $menu;
 include("../includes/connect.php");
 include("../includes/online.php");
 include("../includes/std_func.php");
+require_once __DIR__ . '/reminderIncludes/changeCurrency.php';
 
 $inkasso=if_isset($_POST['inkasso']);
 $mail_fakt=if_isset($_POST['mail_fakt']);
@@ -73,35 +76,11 @@ if ($submit || $inkasso) {
 		print "<BODY onLoad=\"javascript:alert('e-mail ikke gyldig')\">";
 	}
 	if ($ny_valuta != $valuta) { #21040628 ->
-	if ($valuta=='DKK') $valutakurs=100;
-			$r=db_fetch_array(db_select("select valutakurs,fakturadate from ordrer where id = '$rykker_id'",__FILE__ . " linje " . __LINE__));
-			$valutakurs=$r['valutakurs'];
-			if ($valuta=='DKK') $valutakurs=100;
-		if (!$valutakurs) {
-			$qtxt = "select kurs from grupper, valuta where grupper.art='VK' and grupper.box1='$valuta' ";
-			$qtxt.= "and valuta.gruppe = ".nr_cast("grupper.kodenr")." and valuta.valdate <= '$r[fakturadate]' order by valuta.valdate desc";
-			if ($r2=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
-				$valutakurs=$r2['kurs'];
-			} else {
-				print "<BODY onLoad=\"javascript:alert('Ups - ingen valutakurs i $valuta d. $r[fakturadate]')\">";	
-				exit;
-			}
+		$alerttekst = reminderChangeCurrency((int)$rykker_id, (string)$valuta, (string)$ny_valuta);
+		if ($alerttekst) {
+			print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
+			exit;
 		}
-		if ($ny_valuta=='DKK') $ny_valutakurs=100; 
-		else {
-			$qtxt = "select kurs from grupper, valuta where grupper.art='VK' and grupper.box1='$ny_valuta' and ";
-			$qtxt.= "valuta.gruppe = ".nr_cast("grupper.kodenr")." and valuta.valdate <= '$r[fakturadate]' order by valuta.valdate desc<br>";
-			if ($r2=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
-				$ny_valutakurs=$r2['kurs'];
-			} else {
-				print "<BODY onLoad=\"javascript:alert('Ups - ingen valutakurs i $valuta d. $r[fakturadate]')\">";	
-				exit;
-			}
-		}
-		$qtxt = "update ordrelinjer set pris =pris*$valutakurs/$ny_valutakurs where varenr != '' and varenr is not NULL and ordre_id='$rykker_id'";
-		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-		$qtxt = "update ordrer set valuta ='$ny_valuta',valutakurs ='$ny_valutakurs',felt_5='$felt_5'  where id='$rykker_id'";
-		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 	}
 	#20140707
 	$qtxt = "update ordrer set email ='$email',mail_fakt='$mail_fakt',kontakt='$kontakt',sprog = '$newFormLanguage' ";
