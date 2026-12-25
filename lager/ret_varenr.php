@@ -162,95 +162,95 @@ print "</td></tr>\n";
 print "</tbody></table";
 
 function flet($id,$varenr,$flet_id,$flet_vnr,$stregkode){
-// $id: ID for den vare som skal indgå i anden vare
-// $varenr: Varenr for den vare som skal indgå i anden vare
-// $flet_id: ID for den vare som denne vare skal indgå i.
-// $flet_vnr: Varenr for den vare som denne vare skal indgå i.
-// $stregkode: Stregkode for den variant som denne vare skal indgå i.
+	// $id: ID for den vare som skal indgå i anden vare
+	// $varenr: Varenr for den vare som skal indgå i anden vare
+	// $flet_id: ID for den vare som denne vare skal indgå i.
+	// $flet_vnr: Varenr for den vare som denne vare skal indgå i.
+	// $stregkode: Stregkode for den variant som denne vare skal indgå i.
 
-$fletbeholdning=0;
-# the ids are numbers; the target item number is stored text and may hold an apostrophe, so it is escaped where it goes into SQL
-$id = (int)$id;
-$flet_id = (int)$flet_id;
-$flet_vnr_sql = db_escape_string((string)$flet_vnr);
+	$fletbeholdning=0;
+	# the ids are numbers; the target item number is stored text and may hold an apostrophe, so it is escaped where it goes into SQL
+	$id = (int)$id;
+	$flet_id = (int)$flet_id;
+	$flet_vnr_sql = db_escape_string((string)$flet_vnr);
 
 	$qtxt="update varer set beholdning = 0 where beholdning is NULL";
-echo "$qtxt<br>";
+	echo "$qtxt<br>";
 	db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-echo "($id,$varenr,$flet_id,$flet_vnr,$stregkode)<br>";
-if ($stregkode) {
+	echo "($id,$varenr,$flet_id,$flet_vnr,$stregkode)<br>";
+	if ($stregkode) {
 		$qtxt="select id,vare_id from variant_varer where variant_stregkode='$stregkode'";
-echo "$qtxt<br>";
+		echo "$qtxt<br>";
 		$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 		$flet_variant_id=$r['id'];
 		$flet_vare_id=$r['vare_id'];
 		$qtxt="select id,shop_id,shop_variant from shop_varer where saldi_variant='$flet_variant_id'";
-echo "$qtxt<br>";
+		echo "$qtxt<br>";
 		$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 		$shop_id=$r['shop_id'];
 		transaktion('begin');
 		print tekstboks("Varenummer: $varenr sammenlægges med $stregkode");
 		$qtxt="select beholdning from varer where id = '$id'";
-echo "$qtxt<br>";
+		echo "$qtxt<br>";
 		$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-	if ($r['beholdning']) {
-		$fletbeholdning=$r['beholdning'];
-echo "$fletbeholdning=".$r['beholdning']."<br>";
-		$qtxt="update variant_varer set variant_beholdning=variant_beholdning+$fletbeholdning where id = '$flet_variant_id'";
-echo "$qtxt<br>";
+		if ($r['beholdning']) {
+			$fletbeholdning=$r['beholdning'];
+			echo "$fletbeholdning=".$r['beholdning']."<br>";
+			$qtxt="update variant_varer set variant_beholdning=variant_beholdning+$fletbeholdning where id = '$flet_variant_id'";
+			echo "$qtxt<br>";
+			db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+			$qtxt="update varer set beholdning=beholdning+$fletbeholdning where id = '$flet_vare_id'";
+			echo "$qtxt<br>";
+			db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+		}
+		$qtxt="update batch_salg set vare_id = '$flet_vare_id',variant_id = '$flet_variant_id' where vare_id = '$id'";
+		echo "$qtxt<br>";
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-		$qtxt="update varer set beholdning=beholdning+$fletbeholdning where id = '$flet_vare_id'";
-echo "$qtxt<br>";
+		$qtxt="update batch_kob set vare_id = '$flet_vare_id',variant_id = '$flet_variant_id' where vare_id = '$id'";
+		echo "$qtxt<br>";
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-	}
-	$qtxt="update batch_salg set vare_id = '$flet_vare_id',variant_id = '$flet_variant_id' where vare_id = '$id'";
-echo "$qtxt<br>";
-	db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-	$qtxt="update batch_kob set vare_id = '$flet_vare_id',variant_id = '$flet_variant_id' where vare_id = '$id'";
-echo "$qtxt<br>";
-	db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-	$qtxt="update ordrelinjer set vare_id = '$flet_vare_id', varenr = '$flet_vnr_sql' where vare_id = '$id' and variant_id='0'";
-echo "$qtxt<br>";
-	db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-	$qtxt="update vare_lev set vare_id = '$flet_vare_id' where vare_id = '$id'";
-echo "$qtxt<br>";
-	db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-	$qtxt="select id from lagerstatus where vare_id = '$flet_vare_id'  and variant_id = '0'";
-echo "$qtxt<br>";
-	$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-	if ($r['id']) $qtxt="update lagerstatus set beholdning=beholdning+$fletbeholdning where id = '$r[id]'";
-	else $qtxt="insert into lagerstatus (vare_id,variant_id,lager,beholdning) values ('$flet_vare_id','0','1','$fletbeholdning')";
-echo "$qtxt<br>";
-	db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-	$qtxt="select id from lagerstatus where vare_id = '$flet_vare_id'  and variant_id = '$flet_variant_id'";
-echo "$qtxt<br>";
-	$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-	if ($r['id']) $qtxt="update lagerstatus set beholdning=beholdning+$fletbeholdning where id = '$r[id]'";
-	else $qtxt="insert into lagerstatus (vare_id,variant_id,lager,beholdning) values ('$flet_vare_id','$flet_variant_id','1','$fletbeholdning')";
-echo "$qtxt<br>";
-	db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-	$qtxt="delete from lagerstatus where vare_id = '$id'";
-	db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-	// Tjekker om der findes en shop relation for den vare som varen skal indgå i.  	
-	$qtxt="select id from shop_varer where saldi_id = '$flet_vare_id' and saldi_variant = '$flet_variant_id'";
-echo "$qtxt<br>";
-	$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-// Findes der ikke en shop relation ændres en eventuel relationen dit 'den nye' vare 
-	if (!$r['id']) {
-		$qtxt="update shop_varer set saldi_id = '$flet_vare_id', saldi_variant = '$flet_variant_id' where saldi_id = '$id'";
-echo "$qtxt<br>";
+		$qtxt="update ordrelinjer set vare_id = '$flet_vare_id', varenr = '$flet_vnr_sql' where vare_id = '$id' and variant_id='0'";
+		echo "$qtxt<br>";
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-	}
-	$qtxt="delete from varer where id = '$id'";
-	db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-	$url="varekort.php?id=$flet_vare_id";
-echo $url;
-#xit;
-	transaktion('commit');
-#	print "<meta http-equiv=\"refresh\" content=\"0;URL=$url\">";
-	exit;	
-		
-} elseif ($r=db_fetch_array(db_select("select id,shop_id from shop_varer where saldi_id = '$id'",__FILE__ . " linje " . __LINE__))){
+		$qtxt="update vare_lev set vare_id = '$flet_vare_id' where vare_id = '$id'";
+		echo "$qtxt<br>";
+		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+		$qtxt="select id from lagerstatus where vare_id = '$flet_vare_id'  and variant_id = '0'";
+		echo "$qtxt<br>";
+		$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
+		if ($r['id']) $qtxt="update lagerstatus set beholdning=beholdning+$fletbeholdning where id = '$r[id]'";
+		else $qtxt="insert into lagerstatus (vare_id,variant_id,lager,beholdning) values ('$flet_vare_id','0','1','$fletbeholdning')";
+		echo "$qtxt<br>";
+		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+		$qtxt="select id from lagerstatus where vare_id = '$flet_vare_id'  and variant_id = '$flet_variant_id'";
+		echo "$qtxt<br>";
+		$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
+		if ($r['id']) $qtxt="update lagerstatus set beholdning=beholdning+$fletbeholdning where id = '$r[id]'";
+		else $qtxt="insert into lagerstatus (vare_id,variant_id,lager,beholdning) values ('$flet_vare_id','$flet_variant_id','1','$fletbeholdning')";
+		echo "$qtxt<br>";
+		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+		$qtxt="delete from lagerstatus where vare_id = '$id'";
+		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+		// Tjekker om der findes en shop relation for den vare som varen skal indgå i.
+		$qtxt="select id from shop_varer where saldi_id = '$flet_vare_id' and saldi_variant = '$flet_variant_id'";
+		echo "$qtxt<br>";
+		$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
+		// Findes der ikke en shop relation ændres en eventuel relationen dit 'den nye' vare
+		if (!$r['id']) {
+			$qtxt="update shop_varer set saldi_id = '$flet_vare_id', saldi_variant = '$flet_variant_id' where saldi_id = '$id'";
+			echo "$qtxt<br>";
+			db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+		}
+		$qtxt="delete from varer where id = '$id'";
+		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+		$url="varekort.php?id=$flet_vare_id";
+		echo $url;
+		#xit;
+		transaktion('commit');
+		#	print "<meta http-equiv=\"refresh\" content=\"0;URL=$url\">";
+		exit;
+
+	} elseif ($r=db_fetch_array(db_select("select id,shop_id from shop_varer where saldi_id = '$id'",__FILE__ . " linje " . __LINE__))){
 		$shop_id=$r['shop_id'];
 		$r=db_fetch_array(db_select("select samlevare from varer where id = '$flet_id'",__FILE__ . " linje " . __LINE__));
 		$fletsamlevare=$r['samlevare'];
@@ -258,12 +258,12 @@ echo $url;
 			if ($shop_id!=$r['shop_id']) {
 				print tekstboks("Varenummer: $varenr har en shop_relation til shop vare med id: $shop_id og $fletvnr relaterer til shop vare $r[shop_id]<br> Sammenlægning kan ikke gennemføres");
 				print "<meta http-equiv=\"refresh\" content=\"2;URL=varekort.php?id=$id\">";
-				exit;	
+				exit;
 			}
 		}
 	}
 	transaktion('begin');
-#	print tekstboks("Varenummer: $varenr sammenlægges med $fletvnr");
+	#	print tekstboks("Varenummer: $varenr sammenlægges med $fletvnr");
 	$r=db_fetch_array(db_select("select beholdning from varer where id = '$id'",__FILE__ . " linje " . __LINE__));
 	if ($r['beholdning']) {
 		$fletbeholdning=$r['beholdning'];
@@ -276,7 +276,7 @@ echo $url;
 				$x++;
 			}
 			for ($x=0;$x<count($vare_id);$x++){
-			$r=db_fetch_array(db_select("select gruppe,beholdning from varer where id='$vare_id[$x]'",__FILE__ . " linje " . __LINE__));
+				$r=db_fetch_array(db_select("select gruppe,beholdning from varer where id='$vare_id[$x]'",__FILE__ . " linje " . __LINE__));
 				$r2=db_fetch_array(db_select("select box8 from grupper where art='VG' and kodenr='$r[gruppe]'",__FILE__ . " linje " . __LINE__));
 				if ($r2['box8']=='on') {
 					$ny_beholdning=$r['beholdning']+($antal[$x]*$fletbeholdning);
