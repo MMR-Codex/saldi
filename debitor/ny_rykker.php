@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ny_rykker.php --- ver 5.1.1 --- 2026.11.13 ---
+// --- debitor/ny_rykker.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -40,6 +40,8 @@
 // 20261105 CL/LH Ny rykker refuses R2 until R1 has stood ffdage2 days and R3 until R2 has stood ffdage3 days, as the run for all debtors does.
 //                An alert names the refused løbenr.
 // 20261110 CDX/ASR Require module write access before this mutation endpoint runs.
+// 20261225 CL/MMR SST-1285 The next level's total is written on the new reminder; it went to the escalated one, and the new one had none.
+//                 The total starts from 0 for each reminder.
 // --------------------- Bekrivelse ------------------------
 // Ved generering af en rykker oprettes en ordre med art = R1. Hver ordre der indgår i rykkeren oprettes som en ordrelinje
 // hvor feltet enhed indeholder id fra openpost tabellen og serienr indeholder forfaldsdatoen,.Beskrivelse indeholde beskrivelse.
@@ -308,6 +310,7 @@ for ($i=0; $i<=$konto_antal; $i++) {
 				$valutakurs=100;
 			}
 			if ($rykkernr<=3) {
+				$sum=0; # the new level's fee and interest, per reminder
 				$art="R".$rykkernr;
 				$qtxt = "select * from adresser where id ='$r[konto_id]'";
 				$r1=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
@@ -393,7 +396,7 @@ for ($i=0; $i<=$konto_antal; $i++) {
 					$qtxt.= "('$ny_rykker_id[$i]', '".db_escape_string($r2['varenr'])."', '$r2[id]', ";
 					$qtxt.= "'".db_escape_string($r2['beskrivelse'])."', '1', '$gebyr' , '$rykkerdate')";
 					db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-					$qtxt = "update ordrer set sum='$sum' where id=$rykker_id[$i]";
+					$qtxt = "update ordrer set sum='$sum' where id='" . (int)$ny_rykker_id[$i] . "'"; # the new reminder, not the escalated one
 					db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 				}
 			} else {
