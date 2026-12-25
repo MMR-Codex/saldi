@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordreliste.php --- ver 5.1.1 --- 2026-11-23 ---
+// --- rental/rental.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -47,6 +47,9 @@
 // 20261116 CL/ASR The clean-up of expired holds keeps a hold whose order is invoiced (status 3 or more, or an invoice number) and ends its expiry (expiry_time NULL), instead of deleting the booking of an invoice.
 //                 Whether the order is invoiced is asked in SQL that PostgreSQL, MySQL and MariaDB run alike; the expiry is compared with TO_TIMESTAMP() as before.
 // 20261123 CL/ASR Integration: remoteBookingLink() builds the link on the scheme, host and port the page was opened on (20261105), with the account in ?db= (SST-992).
+// 20261225 CL/MMR SST-1261 CreateOrder takes the order's VAT rate from the booked item (item group, sales account, VAT code) instead of a fixed 25 %.
+//                 The header's VAT is that rate of the item line's net amount, and sum and VAT are rounded to whole øre, so a VAT-free item no longer gets 25 % VAT on the order.
+//                 It no longer writes every request to rental/order.txt.
     @session_start();
     $s_id=session_id();
     $header = "nix";
@@ -1921,8 +1924,8 @@
 
     function CreateOrder($data){
         global $momssats; // opret_ordrelinje() gives the item line no higher rate than the order's, which it reads from here
-        $momssats = 25;
-        file_put_contents("order.txt", "data: " . print_r($data, true) . "\n", FILE_APPEND);
+        global $regnaar; // the session's fiscal year (includes/online.php), where the item's VAT rate is looked up
+        $momssats = 0;
         $query = db_select("SELECT * FROM rentalitems WHERE id = $data[item_id]", __FILE__ . " linje " . __LINE__);
         $res = db_fetch_array($query);
         $query = db_select("SELECT invoice_date FROM rentalsettings", __FILE__ . " linje " . __LINE__);
@@ -1934,6 +1937,17 @@
         $product["description"] = $res["beskrivelse"];
         $product["product_number"] = $res["varenr"];
         $product["disc_type"] = $res["m_type"];
+        // The order's VAT rate is the booked item's, found as opret_ordrelinje() finds the line's: the item group's sales
+        // account (box4) and that account's VAT code; a VAT-free group (box7) or an account without a code gives 0
+        $itemGroup = db_fetch_array(db_select("SELECT box4, box7 FROM grupper WHERE art = 'VG' AND kodenr = '" . (int)$res["gruppe"] . "' AND fiscal_year = " . (int)$regnaar, __FILE__ . " linje " . __LINE__));
+        if ($itemGroup && $itemGroup["box7"] != "on" && $itemGroup["box4"]) {
+            $salesAccount = db_fetch_array(db_select("SELECT moms FROM kontoplan WHERE kontonr = '" . (int)$itemGroup["box4"] . "' AND regnskabsaar = " . (int)$regnaar, __FILE__ . " linje " . __LINE__));
+            $vatCode = $salesAccount ? (int)substr(trim((string)$salesAccount["moms"]), 1) : 0;
+            if ($vatCode) {
+                $vatRate = db_fetch_array(db_select("SELECT box2 FROM grupper WHERE art = 'SM' AND kodenr = '$vatCode' AND fiscal_year = " . (int)$regnaar, __FILE__ . " linje " . __LINE__));
+                $momssats = $vatRate ? (float)$vatRate["box2"] : 0;
+            }
+        }
         $weeks = floor($data["days"]/7);
         if(strtolower($res["enhed"]) == "dag"){
             $paidWeeks = $data["days"];
@@ -2015,8 +2029,10 @@
                 $rabatart = "";
             }
         }
-        $sum = ($product["price"] - $discountAmount);
-        $moms = ($product["price"] - $discountAmount) * 0.25;
+        // the item line's net amount, its VAT at the order's rate and the sum in whole øre, as debitor/ordre.php stores them
+        $net = afrund($product["price"] - $discountAmount, 3);
+        $moms = afrund($net / 100 * $momssats, 2);
+        $sum = afrund($net, 2);
 
         $basePrice = $res["salgspris"];
         
