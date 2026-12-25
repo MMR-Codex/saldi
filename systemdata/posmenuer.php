@@ -60,6 +60,8 @@
 // 20261225 CL/MMR SST-1296 Saving an item button writes the Pris field and Til-/fravalg back to the item only when the button already held that item and the clerk changed them; a new button no longer sets the price to 0.
 //                 The button's item is looked up once per save (findOpenItemByNumber(), escaped, letter case ignored) for the item's fields and the button; an item number no open item has writes, swaps and copies no button, with a message; the save branch casts row, column and function and escapes the colours; the item list fills Pris with VAT like the field.
 // 20261225 CL/MMR SST-1301 A currency button with a foreign currency is saved with the currency's code as its text; reading the code stopped the page with a fatal error.
+// 20261225 CL/MMR SST-1304 An item button's Pris field, its save and the item list use the item's own VAT rate (vatPercent(), as the item card), not always 25 %.
+//                 A VAT-free item showed 25 % too much, and a price typed for it was saved 20 % too low.
 /**
  * Injected by ../includes/online.php, included below:
  * @var int $sprog_id
@@ -77,6 +79,7 @@ include("../includes/online.php");
 include("../includes/std_func.php");
 include("../includes/posmenufunc_includes/buttonFunc.php");
 include("../includes/topline_settings.php");
+include_once(__DIR__ . "/../lager/productCardIncludes/itemVat.php");
 
 $title = findtekst(1940, $sprog_id);
 $returside = nav_back_url(if_isset($_GET, NULL, 'returside'));
@@ -103,11 +106,25 @@ function findOpenItemByNumber(string $varenr) {
 }
 
 /**
+ * The factor an item's price without VAT is multiplied by to show it with VAT in the Pris field: 1 plus the VAT rate of
+ * the item's group in the fiscal year in use (vatPercent(), as the item card), so 1 for a VAT-free item.
+ */
+function itemButtonVatFactor($group): float {
+	static $factors = array();
+	$group = (int) $group;
+	if (!isset($factors[$group])) {
+		$factors[$group] = 1 + (float) vatPercent($group) / 100;
+	}
+	return $factors[$group];
+}
+
+/**
  * Writes an item button's Pris field and Til-/fravalg choice back to its item.
  *
  * Both are drawn only for a button that already holds an item, filled from that item (where $d == 1 below). They are
  * written back only when the button still holds the same item and the clerk changed them, so a new item button, or a
- * button given another item, keeps the item's own price and follow-up. The Pris field shows the price with 25 % VAT.
+ * button given another item, keeps the item's own price and follow-up. The Pris field shows the price with the item's own
+ * VAT (itemButtonVatFactor()), and a typed price is saved without it.
  *
  * @param array  $r          the open item the form's item number names (findOpenItemByNumber())
  * @param string $localPrice the Pris field, as typed (Danish decimals)
@@ -121,8 +138,9 @@ function saveItemButtonItemFields(int $menuId, int $row, int $col, array $r, str
 	}
 	$itemSet = array();
 	$price = usdecimal($localPrice, 2);
-	if (abs($price - round($r['salgspris'] * 1.25, 2)) >= 0.005) {
-		$itemSet[] = "salgspris = " . (float) $price . "*0.8";
+	$vatFactor = itemButtonVatFactor($r['gruppe']);
+	if (abs($price - round($r['salgspris'] * $vatFactor, 2)) >= 0.005) {
+		$itemSet[] = "salgspris = " . (float) $price . "/" . (float) $vatFactor;
 	}
 	if ($folgevarer && $folgevarer != "-" && (int) $folgevarer != (int) $r['folgevare']) {
 		$itemSet[] = "folgevare = " . (int) $folgevarer;
@@ -532,7 +550,7 @@ if (($menu_id) && $ret_col && $ret_row) {
 	if ($d == 1 && $c) {
 		$r = db_fetch_array(db_select("select * from varer where id='$c' and lukket !='on'", __FILE__ . " linje " . __LINE__));
 		$c = $r['varenr'];
-		$price = $r['salgspris'] * 1.25;
+		$price = $r['salgspris'] * itemButtonVatFactor($r['gruppe']);
 		$localPrice = dkdecimal($price, 2);
 		$folgevarer = $r['folgevare'];
 		#		$grp   = $r['gruppe'];
@@ -1059,7 +1077,7 @@ print "<input type='text' id='search-vare' placeholder='Søg efter en vare' onke
 print "<table id='vare-table' class='search-table'>";
 print "<tr><th>ID</th><th>" . findtekst('914|Beskrivelse', $sprog_id) . "</th></tr>
        <tbody>";
-$q = db_select("select varenr, beskrivelse, salgspris from varer where NOT beskrivelse = '' order by beskrivelse", __FILE__ . " linje " . __LINE__);
+$q = db_select("select varenr, beskrivelse, salgspris, gruppe from varer where NOT beskrivelse = '' order by beskrivelse", __FILE__ . " linje " . __LINE__);
 while ($r = db_fetch_array($q)) {
 	print "
     <tr 
@@ -1067,7 +1085,7 @@ while ($r = db_fetch_array($q)) {
       onclick='
         document.getElementsByName(\"butvnr\")[0].value=\"$r[varenr]\"; 
         document.getElementsByName(\"buttxt\")[0].value=\"$r[beskrivelse]\"; 
-        if (document.getElementsByName(\"localPrice\")[0]) document.getElementsByName(\"localPrice\")[0].value=\"" . dkDecimal($r["salgspris"] * 1.25) . "\";
+        if (document.getElementsByName(\"localPrice\")[0]) document.getElementsByName(\"localPrice\")[0].value=\"" . dkDecimal($r["salgspris"] * itemButtonVatFactor($r["gruppe"])) . "\";
         close_menu_popup(); 
       '
     >
