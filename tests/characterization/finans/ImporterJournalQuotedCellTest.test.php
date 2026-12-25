@@ -13,6 +13,7 @@
 // History:
 // 20261225 CL/MMR SST-1310 Created.
 // 20261225 CL/MMR SST-1310 Codex round 1: spaces after a closing quote, doubled quotes, a padded line among plain ones.
+// 20261225 CL/MMR SST-1310 Codex round 2: text in quotes keeps its quotes, a single quote, an empty quoted cell, spaces before an opening quote, an unclosed quote.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -82,6 +83,18 @@ final class ImporterJournalQuotedCellTest extends CharacterizationTestCase
 				["F-8,\"A \"\"B\"\",1030\",1010,1020,125,02-03-$y", 'Komma', ['F-8', 'A "B",1030', '1010', '1020', '125.000', "$y-03-02"]],
 			'doubled quote inside a quoted cell' =>
 				["F-9;\"5\"\" rør\";1010;1020;20;02-03-$y", 'Semikolon', ['F-9', '5" rør', '1010', '1020', '20.000', "$y-03-02"]],
+			'a quoted first cell that is text in quotes keeps its quotes' =>
+				["\"\"\"F,123\"\"\",Tekst,1010,1020,125,02-03-$y", 'Komma', ['"F,123"', 'Tekst', '1010', '1020', '125.000', "$y-03-02"]],
+			'a quoted cell after a quoted cell that is text in quotes keeps its quotes' =>
+				["\"F\",\"\"\"Husleje, marts\"\"\",1010,1020,125,02-03-$y", 'Komma', ['F', '"Husleje, marts"', '1010', '1020', '125.000', "$y-03-02"]],
+			'text in quotes after a plain cell keeps its quotes' =>
+				["F-10;\"\"\"Tekst\"\"\";1010;1020;20;02-03-$y", 'Semikolon', ['F-10', '"Tekst"', '1010', '1020', '20.000', "$y-03-02"]],
+			'a single quote as the text' =>
+				["F-11,\"\"\"\",1010,1020,10,02-03-$y", 'Komma', ['F-11', '"', '1010', '1020', '10.000', "$y-03-02"]],
+			'spaces between the separator and the opening quote' =>
+				["F-13, \"x, y\",1010,1020,10,02-03-$y", 'Komma', ['F-13', 'x, y', '1010', '1020', '10.000', "$y-03-02"]],
+			'a quote after a separator that is never closed is read as before' =>
+				["F-14,\"Husleje,1010,1020,125,02-03-$y", 'Komma', ['F-14', 'Husleje', '1010', '1020', '125.000', "$y-03-02"]],
 		];
 	}
 
@@ -102,5 +115,23 @@ final class ImporterJournalQuotedCellTest extends CharacterizationTestCase
 			['F-7', 'Tekst', '1010', '1020', '125.000', "$y-03-02"],
 			['G', 'Sidst', '1010', '1020', '50.000', "$y-03-02"],
 		], array_map('array_values', $result['lines']), 'Flyt stores all three lines, each value in its own column');
+	}
+
+	public function testAnEmptyQuotedCellIsEmpty(): void
+	{
+		$y = (int)date('Y');
+		$result = self::import("F-12,\"\",1010,1020,10,02-03-$y\n", 'Komma');
+		self::assertSame([['F-12', '', '1010', '1020', '10.000', "$y-03-02"]], array_map('array_values', $result['lines']));
+	}
+
+	public function testAnUnclosedQuoteDoesNotTakeTheLinesAfterIt(): void
+	{
+		$y = (int)date('Y');
+		$result = self::import("H,Test,1010,1020,100,02-03-$y\nF-14,\"Husleje,1010,1020,125,02-03-$y\nG,Sidst,1010,1020,50,02-03-$y\n", 'Komma');
+		self::assertSame([
+			['H', 'Test', '1010', '1020', '100.000', "$y-03-02"],
+			['F-14', 'Husleje', '1010', '1020', '125.000', "$y-03-02"],
+			['G', 'Sidst', '1010', '1020', '50.000', "$y-03-02"],
+		], array_map('array_values', $result['lines']), 'Flyt stores all three lines, as before');
 	}
 }
