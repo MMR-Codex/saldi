@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/rapportfunc.php --- ver 5.1.0 --- 2026-10-30 ---
+// --- includes/rapportfunc.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -23,7 +23,7 @@
 //
 // Copyright (c) 2003-2026 Danosoft ApS
 // ----------------------------------------------------------------------
-
+//
 // 20121106 Kontrol for aktivt regnskabsaar v. bogføring af rykker.Søg 20121106  
 // 20130210 Div. fejl i forb. med udling af ørediff + break ændret til break 1
 // 20130505	Div tilretninger i forb. med omskrivning af udlign_openpost.php 
@@ -101,6 +101,8 @@
 // 20261027 CL/LH PR #450: openpost() escapes the rykker overview's firm-name search and the box7 view flags
 //                at the query; debitor/rapport.php now hands it the openpost GET filters unescaped.
 // 20261030 CDX/NTR Remove the duplicated reminder block from the automatic merge and escape the report flags once.
+// 20261225 CL/MMR SST-1318 kontokort() keeps the currency group of an account in a foreign currency, so a post in DKK is converted with its rate.
+//                 The group was set back to 0 after it was found, and a DKK payment showed as the same amount in the account's currency.
 
 
 include_once(__DIR__ . '/reportFunc/showOpenPosts.php');
@@ -1312,9 +1314,10 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 
 		$r2 = db_fetch_array(db_select("select box3 from grupper where art='$art' and kodenr='$r[gruppe]'", __FILE__ . " linje " . __LINE__));
 		$valuta = trim($r2['box3'] ?? '');
-		if (!$valuta)
+		$valutakode = 0;
+		if (!$valuta) {
 			$valuta = 'DKK';
-		elseif ($menu == 'S') {
+		} elseif ($menu == 'S') {
 			$valutakode = kk_lookup_vkgroup($valuta);
 		} else {
 			$r2 = db_fetch_array(db_select("select kodenr from grupper where box1 = '$valuta' and art='VK'", __FILE__ . " linje " . __LINE__));
@@ -1343,7 +1346,6 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 		$baggrund = $bgcolor;
 		$dkksum = 0;
 		$dkktmp = '';
-		$valutakode = 0;
 		$firstdate = date("Y-m-d");
 		$lastdate = '1970-01-01';
 
