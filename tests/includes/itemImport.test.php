@@ -42,21 +42,50 @@ final class itemImport extends TestCase
 		$this->assertNull(itemImportInvalidNumberField($map, ['A']), 'missing cells are the missing-column check');
 	}
 
-	/** SST-1274: forhold, indhold, campaign_cost, tier_price and the colli columns are read strictly, an empty cell as 0. */
-	public function testReadsTheOtherNumberColumnsStrictly(): void
+	/**
+	 * SST-1274: forhold, indhold, campaign_cost, tier_price and the colli columns keep plain numbers and read only
+	 * unambiguous spreadsheet formats, as text.
+	 *
+	 * @return array<string, array{string, ?string}>
+	 */
+	public static function otherNumberCells(): array
 	{
-		$this->assertSame(0.0, itemImportDecimalCell(''), 'an empty cell is 0');
-		$this->assertSame(0.0, itemImportDecimalCell('  '));
-		$this->assertSame(89.95, itemImportDecimalCell('89,95'));
-		$this->assertSame(1234.5, itemImportDecimalCell('1.234,50'));
-		$this->assertSame(89.95, itemImportDecimalCell('89.95'));
-		$this->assertSame(12.0, itemImportDecimalCell('12'));
-		$this->assertSame(1234.5, itemImportDecimalCell('1,234.50'), 'English thousands, as the campaign price column reads them');
-		$this->assertNull(itemImportDecimalCell('12,3,4'), 'two commas are refused (usdecimal() made 0 of it)');
-		$this->assertNull(itemImportDecimalCell('1.2.3'), 'points in the wrong places are refused (usdecimal() made 123 of it)');
-		$this->assertNull(itemImportDecimalCell('fem'));
-		$this->assertNull(itemImportDecimalCell('-5'));
+		return [
+			'empty'                      => ['', '0'],
+			'spaces only'                => ['  ', '0'],
+			'whole number'               => ['12', '12'],
+			'plain dot decimal'          => ['65.75', '65.75'],
+			'dot and three decimals'     => ['65.750', '65.750'],
+			'one dot three decimals'     => ['1.250', '1.250'],
+			'decimal comma'              => ['89,95', '89.95'],
+			'danish thousands decimal'   => ['1.234,50', '1234.50'],
+			'danish two groups'          => ['1.234.567', '1234567'],
+			'space thousands'            => ['1 234,50', '1234.50'],
+			'no-break space thousands'   => ["1\xC2\xA0234,50", '1234.50'],
+			'english thousands decimal'  => ['1,234.50', '1234.50'],
+			'english two groups'         => ['1,234,567', '1234567'],
+			'negative'                   => ['-5', '-5'],
+			'largest whole number'       => ['999999999999', '999999999999'],
+			'one billion'                => ['1000000000', '1000000000'],
+			'two commas'                 => ['12,3,4', null],
+			'points in wrong places'     => ['1.2.3', null],
+			'spaces not in groups'       => ['1 2 3', null],
+			'space group of two'         => ['12 34', null],
+			'text'                       => ['fem', null],
+			'mixed reversed'             => ['1.234.5,6', null],
+			'thirteen digits'            => ['1000000000000', null],
+			'rounds to thirteen digits'  => ['999999999999.9999', null],
+		];
+	}
 
+	#[DataProvider('otherNumberCells')]
+	public function testReadsTheOtherNumberColumnsStrictly(string $cell, ?string $expected): void
+	{
+		$this->assertSame($expected, itemImportDecimalCell($cell));
+	}
+
+	public function testNamesARefusedCellInTheOtherNumberColumns(): void
+	{
 		$map = ['varenr', 'tier_price', 'colli'];
 		$this->assertNull(itemImportInvalidNumberField($map, ['A', '89,95', '']), 'a decimal comma and an empty cell are numbers');
 		$this->assertSame('tier_price', itemImportInvalidNumberField($map, ['A', '12,3,4', '5']));

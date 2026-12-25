@@ -10,15 +10,17 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  * into the SQL as typed, so a Danish decimal comma (89,95) or an empty cell stopped the whole import with an SQL error
  * (invalid input syntax for type numeric), and no line of the file was imported.
  *
- * Pins: those cells are read as the import reads the campaign price column (campaignImportAmount(): a decimal comma
- * with thousands points, a dot decimal or English thousands; an empty cell as 0) for new and existing items; a text
- * cell or a malformed number (12,3,4 or 1.2.3) skips and lists only its own line, keeps an existing value, and the
- * preview (Vis) shows it red. The page runs as a child process (support/run_importer_varer_page.php) with the form its
+ * Pins: those cells keep a plain number (also 65.750, a dot and three decimals) and read only unambiguous spreadsheet
+ * formats (a decimal comma, thousands points with a decimal comma, thousands spaces in whole groups, English
+ * thousands; an empty cell as 0) for new and existing items, up to what numeric(15,3) holds; a text cell or a
+ * malformed number (12,3,4, 1.2.3, 1 2 3) skips and lists only its own line, keeps an existing value, and the preview
+ * (Vis) shows it red. The page runs as a child process (support/run_importer_varer_page.php) with the form its
  * Importer or Vis button posts, against the class's own tenant.
  *
  * History:
  * 20261225 CL/MMR SST-1274 Created.
  *                 Codex round 1: 12,3,4 and 1.2.3 are refused instead of read as 0 and 123.
+ *                 Codex round 2: 65.750 stays 65.750, 1 2 3 is refused, and 1000000000 is still stored.
  */
 final class ImporterVarerNumberColumnsTest extends CharacterizationTestCase
 {
@@ -156,10 +158,34 @@ final class ImporterVarerNumberColumnsTest extends CharacterizationTestCase
 
 		$this->assertSame(65.75, self::numbers('NUM10')['tier_price'] ?? null, 'the existing price is kept (it became 0)');
 		$this->assertNull(self::numbers('NUM11'), 'the line with 1.2.3 is skipped (it became 123)');
-		$this->assertSame(1234.5, self::numbers('NUM12')['tier_price'] ?? null, 'English thousands are read as the campaign price column reads them');
+		$this->assertSame(1234.5, self::numbers('NUM12')['tier_price'] ?? null, 'English thousands with a decimal point are read');
 		$this->assertSame(7.5, self::numbers('NUM13')['tier_price'] ?? null, 'the valid line after them is imported');
 		$this->assertMatchesRegularExpression('/1 \| NUM10 \| tier_price \| 12,3,4 \|/', $page, 'the refused lines are listed with their column and cell');
 		$this->assertMatchesRegularExpression('/2 \| NUM11 \| tier_price \| 1\.2\.3 \|/', $page);
 		$this->assertSame('2 varer importeret, 0 varer opdateret', $this->summary);
+	}
+
+	public function test_plain_numbers_keep_their_value_and_ambiguous_spacing_is_refused(): void
+	{
+		$this->import(['NUM20;Eksisterende vare;10,00'], ['varenr', 'beskrivelse', 'tier_price']);
+		$page = $this->import(
+			['NUM20;Eksisterende vare;65.750;12.000;1.250;0.125', 'NUM21;Tre decimaler;65.75;12;1.25;0.125', 'NUM22;Mellemrum;1 2 3;1;1;1',
+				'NUM23;Mellemrum to;12 34;1;1;1', 'NUM24;En milliard;1000000000;1;1;1', 'NUM25;Lige under;999999999.99;1;1;1',
+				'NUM26;For stort;1000000000000;1;1;1'],
+			['varenr', 'beskrivelse', 'tier_price', 'colli', 'forhold', 'indhold']
+		);
+
+		$four = static fn(?array $n): ?array => $n === null ? null : [$n['tier_price'], $n['colli'], $n['forhold'], $n['indhold']];
+		$this->assertSame([65.75, 12.0, 1.25, 0.125], $four(self::numbers('NUM20')), 'a dot and three decimals is a decimal, also on an update (it became 65750, 12000, 1250)');
+		$this->assertSame([65.75, 12.0, 1.25, 0.125], $four(self::numbers('NUM21')));
+		$this->assertNull(self::numbers('NUM22'), '1 2 3 is not a number with thousands spaces (it became 123)');
+		$this->assertNull(self::numbers('NUM23'), '12 34 is not a number with thousands spaces (it became 1234)');
+		$this->assertSame(1000000000.0, self::numbers('NUM24')['tier_price'] ?? null, 'one billion fits numeric(15,3) and is stored');
+		$this->assertSame(999999999.99, self::numbers('NUM25')['tier_price'] ?? null);
+		$this->assertNull(self::numbers('NUM26'), 'thirteen digits do not fit numeric(15,3): the line is skipped, not an SQL error');
+		$this->assertMatchesRegularExpression('/3 \| NUM22 \| tier_price \| 1 2 3 \|/', $page, 'the refused lines are listed');
+		$this->assertMatchesRegularExpression('/4 \| NUM23 \| tier_price \| 12 34 \|/', $page);
+		$this->assertMatchesRegularExpression('/7 \| NUM26 \| tier_price \| 1000000000000 \|/', $page);
+		$this->assertSame('3 varer importeret, 1 varer opdateret', $this->summary);
 	}
 }
