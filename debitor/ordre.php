@@ -317,9 +317,11 @@
 // 20261218 CL/MMR Merged master into MB-178.
 // 20261223 CL/MMR SST-1063 Review: the alert for a line that could not be added converts its text from ISO-8859-15 only when it is not valid UTF-8.
 //                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
-// 20261225 CL/MMR SST-1254 Changing the department (maxDepVatRate_<afd>) when the department's VAT code has no VAT account: the order keeps its department, rate and lines, and the user is told why.
+// 20261225 CL/MMR SST-1254 Changing the department (maxDepVatRate_<afd>) when the department's VAT code has no valid VAT account or rate: the order keeps its department, rate, lines and warehouse, and the user is told why.
 //                 Before, the update wrote vat_account = '' into the order lines (an SQL error, "Uforudset hændelse" and an error mail) after the order header already had the department's rate.
-//                 The message has the form SST-1250 gives in opret_ordrelinje(): "Manglende konto for salgsmoms: momskode S.. for afdeling .. (afdelingen er ikke skiftet)". The department in the two queries is cast to int.
+//                 The decision and the updates are orderDepartmentVat() and applyOrderDepartmentVat() in orderIncludes/orderDepartmentVat.php, run before the "Ref ændret" alert, which then only names a department that is used.
+//                 The message has the form SST-1250 gives in opret_ordrelinje(): "Manglende konto for salgsmoms: momskode S.. for afdeling .. (afdelingen er ikke skiftet)" ("Manglende sats ..." for a rate that is not a number).
+//                 The employee's name and department in the edited block's queries are escaped.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -1821,43 +1823,44 @@ if ($b_submit) {
 	$ordresum  = if_isset($_POST, NULL, 'ordresum');
 	$lager     = if_isset($_POST, NULL, 'lager');
 
-	if ($ref && $oldRef && $ref != $oldRef) {
-		$qtxt = "select afd from ansatte where navn = '$ref'";
+	$refChanged = ($ref && $oldRef && $ref != $oldRef);
+	$postedAfdLager = $afd_lager;
+	if ($refChanged) {
+		$qtxt = "select afd from ansatte where navn = '" . db_escape_string($ref) . "'";
 		$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 		$afd = if_isset($r['afd']);
 		if (get_settings_value("ourRefStockSwitch", "ordre", "off") === "on" && $afd) {
-			$r_afd = db_fetch_array(db_select("select box1 from grupper where kodenr='$afd' and art='AFD'", __FILE__ . " linje " . __LINE__));
+			$r_afd = db_fetch_array(db_select("select box1 from grupper where kodenr='" . db_escape_string((string) $afd) . "' and art='AFD'", __FILE__ . " linje " . __LINE__));
 			if ($r_afd && $r_afd['box1']) {
 				$afd_lager = $r_afd['box1'];
 			} else {
-				$r_afd = db_fetch_array(db_select("select kodenr from grupper where box1='$afd' and art='LG'", __FILE__ . " linje " . __LINE__));
+				$r_afd = db_fetch_array(db_select("select kodenr from grupper where box1='" . db_escape_string((string) $afd) . "' and art='LG'", __FILE__ . " linje " . __LINE__));
 				if ($r_afd && $r_afd['kodenr']) $afd_lager = $r_afd['kodenr'];
 			}
 		}
+	}
+	# SST-1254 The department's VAT (maxDepVatRate_<afd>) is decided before anything is written or announced: a department VAT code
+	# without a valid VAT account or rate keeps the order's department (and the warehouse it had), and the user is told why.
+	$departmentVat = NULL;
+	if ($extAfd && $afd && $extAfd != $afd) {
+		include_once(__DIR__ . '/orderIncludes/orderDepartmentVat.php');
+		$departmentVat = orderDepartmentVat((int) $afd, (int) $regnaar);
+		if ($departmentVat['refusal']) {
+			$afd = $extAfd;
+			$afd_lager = $postedAfdLager;
+		}
+	}
+	if ($refChanged) {
 		$alerttxt = "Ref ændret til $ref";
-		if ($afd) $alerttxt.= " & afd til $afd";
+		if ($afd && !($departmentVat && $departmentVat['refusal'])) $alerttxt.= " & afd til $afd";
 		alert ("$alerttxt");
 	}
-
-	if ($extAfd && $afd && $extAfd != $afd) {
-		$qtxt = "select var_value from settings where var_name = 'maxDepVatRate_" . (int) $afd . "'";
-		if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-			$qtxt = "select box1,box2 from grupper where fiscal_year = '$regnaar' and kodenr = '" . (int) $afd . "' and art = 'SM'";
-			$depVat = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-			if ($depVat && !$depVat['box1']) {
-				# SST-1254 the department's VAT code has no VAT account: the update below wrote vat_account = '' (an SQL error); the order keeps its department
-				alert("Manglende konto for salgsmoms: momskode S" . (int) $afd . " for afdeling " . (int) $afd . " (afdelingen er ikke skiftet)");
-				$afd = $extAfd;
-			} else {
-				db_modify("update ordrelinjer set vare_id = '0' where vare_id is NULL and ordre_id = '$id'", __FILE__ . " linje " . __LINE__);
-				if ($r = $depVat) {
-					$momssats = $r['box2'];
-					$qtxt = "update ordrer set momssats='$momssats' where id='$id'";
-					db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-					$qtxt = "update ordrelinjer set momssats='$momssats', vat_account = '$r[box1]' where vare_id != '0' and ordre_id = '$id'";
-					db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-				}
-			}
+	if ($departmentVat && $departmentVat['refusal']) {
+		alert($departmentVat['refusal']);
+	} elseif ($departmentVat && $departmentVat['setting']) {
+		applyOrderDepartmentVat((int) $id, $departmentVat);
+		if ($departmentVat['vatCode']) {
+			$momssats = $departmentVat['rate']; # saved with the order header further down, as before
 		}
 	}
 	if (!isset($momsfri[0])) $momsfri[0] = '';
