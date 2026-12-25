@@ -21,6 +21,7 @@
 // 20261225 CL/MMR SST-1291 Codex round 1: a typed line with the text of the line above and no accounts is kept.
 // 20261225 CL/MMR SST-1291 Codex round 2: a typed line after a copied one is kept, also when its text is the copy's escaped form.
 // 20261225 CL/MMR SST-1291 Codex round 3: a line with only Afdeling and Projekt after a copy is kept; a reopened journal saved again keeps its lines.
+// 20261225 CL/MMR SST-1291 Codex round 4: a saved line whose text is changed to the line above's keeps an invalid or small amount, a due date and payment id, Fakturanr. 0.
 
 require_once __DIR__ . '/../support/CharacterizationEnv.php';
 
@@ -95,12 +96,12 @@ final class KassekladdeDittoApostropheTest extends TestCase
 				"k_ty$n" => $line['k_ty'] ?? (array_key_exists('accounts', $line) && !$line['accounts'] ? '' : 'F'),
 				"kred$n" => array_key_exists('accounts', $line) && !$line['accounts'] ? '' : (string)self::$accounts[1],
 				"fakt$n" => $line['fakt'] ?? '',
-				"belo$n" => $line['belob'],
+				"belo$n" => $line['belob'] ?? '',
 			];
 			if (isset($line['id'])) {
 				$post['id'][$n] = $line['id'];
 			}
-			foreach (['afd' => 'afd_', 'proj' => 'proj'] as $key => $field) {
+			foreach (['afd' => 'afd_', 'proj' => 'proj', 'forf' => 'forf', 'b_id' => 'b_id'] as $key => $field) {
 				if (isset($line[$key])) {
 					$post["$field$n"] = $line[$key];
 				}
@@ -342,5 +343,44 @@ final class KassekladdeDittoApostropheTest extends TestCase
 		$rows = CharacterizationEnv::rows(self::$tenant, 'SELECT id, beskrivelse, faktura, amount, afd, projekt FROM kassekladde WHERE kladde_id = $1 ORDER BY id', [$kladdeId]);
 		$this->assertSame($ids, array_column($rows, 'id'), 'the three lines are kept');
 		$this->assertSame(["''Coffee", 'REF', '13.000', '7', '9'], [$rows[2]['beskrivelse'], $rows[2]['faktura'], $rows[2]['amount'], (string)$rows[2]['afd'], (string)$rows[2]['projekt']]);
+	}
+
+	/** @return array<string, array{array<string, string>, array<string, string>, string}> line 2's first save, its second save (Beskrivelse becomes O'Brien), the expected stored amount */
+	public static function ownDataLines(): array
+	{
+		$blank = ['accounts' => false];
+		$typedF = ['accounts' => false, 'd_ty' => 'F', 'k_ty' => 'F'];
+		return [
+			'an amount that is not valid yet' => [$blank + ['belob' => '17,00'], $typedF + ['belob' => 'abc'], '17.000'],
+			'a small amount' => [$blank + ['belob' => '0,004'], $blank + ['belob' => '0,004'], '0.004'],
+			'a due date and payment id' => [$blank + ['belob' => '', 'forf' => '26-06-2026', 'b_id' => 'REF99'], $blank + ['belob' => '', 'forf' => '26-06-2026', 'b_id' => 'REF99'], ''],
+			'Fakturanr. 0' => [$blank + ['belob' => '', 'fakt' => '0'], $blank + ['belob' => '', 'fakt' => '0'], ''],
+		];
+	}
+
+	#[DataProvider('ownDataLines')]
+	public function test_a_saved_line_with_data_of_its_own_is_kept_when_its_text_becomes_the_line_above(array $first, array $second, string $amount): void
+	{
+		$y = self::$year;
+		$bilag = (string)++self::$voucher;
+		$kladdeId = $this->journal();
+		$line1 = ['bilag' => $bilag, 'dato' => "13-06-$y", 'besk' => "O'Brien", 'fakt' => 'A', 'belob' => '50,00'];
+		$line2 = ['bilag' => $bilag, 'dato' => "13-06-$y", 'besk' => 'Other'];
+		$this->save($kladdeId, [$line1, $line2 + $first]);
+		$ids = array_column(CharacterizationEnv::rows(self::$tenant, 'SELECT id FROM kassekladde WHERE kladde_id = $1 ORDER BY id', [$kladdeId]), 'id');
+		$this->assertCount(2, $ids, 'both lines are saved');
+
+		$this->save($kladdeId, [$line1 + ['id' => $ids[0]], ['besk' => "O'Brien", 'id' => $ids[1]] + $line2 + $second]);
+		$rows = CharacterizationEnv::rows(self::$tenant, 'SELECT id, faktura, amount, forfaldsdate, betal_id FROM kassekladde WHERE kladde_id = $1 ORDER BY id', [$kladdeId]);
+		$this->assertSame($ids, array_column($rows, 'id'), 'line 2 is kept');
+		if ($amount !== '') {
+			$this->assertSame($amount, $rows[1]['amount']);
+		}
+		if (isset($second['b_id'])) {
+			$this->assertSame(['2026-06-26', 'REF99'], [$rows[1]['forfaldsdate'], $rows[1]['betal_id']]);
+		}
+		if (isset($second['fakt'])) {
+			$this->assertSame('0', $rows[1]['faktura']);
+		}
 	}
 }
