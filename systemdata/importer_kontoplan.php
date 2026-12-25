@@ -213,7 +213,7 @@ function tjek_kolonner($feltnavn, $feltantal) {
 
 /**
  * Checks one line of the file. $kontonumre collects the account numbers met so far (a number may come once) and
- * $sideskift whether a Sideskift account (type X) was met (a chart of accounts has one, as Kontokort allows).
+ * $sideskift whether a valid Sideskift line (type X) was met (a chart of accounts has one, as Kontokort allows).
  *
  * @return array{felt: array<int, mixed>, fejl: int}
  */
@@ -240,9 +240,6 @@ function tjek_linje($linje, $file_charset, $splitTegn, $feltnavn, $feltantal, &$
 			else $kontonumre[] = $felt[$y];
 		} elseif ($navn == 'Kontotype' && !in_array($felt[$y], $kontotyper)) {
 			$fejl = 1;
-		} elseif ($navn == 'Kontotype' && $felt[$y] == 'X') {
-			if ($sideskift) $fejl = 1; // a second Sideskift account
-			$sideskift = true;
 		} elseif ($navn == 'Moms' && $felt[$y] && !preg_match('/^[SKEY][0-9]+$/', $felt[$y])) {
 			$fejl = 1;
 		} elseif ($navn == 'Fra_kto') {
@@ -255,6 +252,11 @@ function tjek_linje($linje, $file_charset, $splitTegn, $feltnavn, $feltantal, &$
 			elseif (preg_match('/^-?(\d+|\d{1,3}(\.\d{3})+)(,\d+)?$/', $felt[$y])) $felt[$y] = usdecimal($felt[$y]);
 			else $fejl = 1;
 		}
+	}
+	// SST-1292 one Sideskift account: the first X line that passes every check; a later valid one is an error
+	if (!$fejl && $kontotype == 'X') {
+		if ($sideskift) $fejl = 1;
+		else $sideskift = true;
 	}
 	return array('felt' => $felt, 'fejl' => $fejl);
 }
