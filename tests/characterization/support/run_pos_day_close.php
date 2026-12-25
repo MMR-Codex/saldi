@@ -49,6 +49,7 @@
 // 20261119 CL/ASR carry's description says it takes the carry's lock only in the carry, the fallback a caller without the lock before its transaction gets, since finans/bogfor.php now takes it before its transaction (p1-yearend-F4).
 // 20261204 CL/LH Merge of master into #1199: carry calls the merged updateFollowingOpeningBalances() and reports its stop through openingCarryStopReason().
 //                genberegn holds inside recalculateLedgerYear() (includes/ledgerYearRecalculation.php), which genberegn() calls since SST-1005.
+// 20261225 CL/MMR SST-1299 count also gives the card totals the count shows, by card name (cards).
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_pos_day_close.php <tenant_db> <post|count|close> [args]\n");
@@ -144,6 +145,14 @@ if ($mode === 'post') {
     sort($ids);
     $out += array('byttepenge' => round((float)$sale[0], 2), 'tilgang' => round((float)$sale[1], 2), 'diff' => round((float)$sale[2], 2),
         'kontosum' => round((float)$sale[7], 2), 'ids' => $ids);
+    // The card totals the count shows, by card name, without the cards that took nothing.
+    $out['cards'] = array();
+    foreach (explode(chr(9), (string)$sale[5]) as $i => $cardName) {
+        $cardSum = round((float)(explode(chr(9), (string)$sale[6])[$i] ?? 0), 2);
+        if ($cardName !== '' && $cardSum != 0) {
+            $out['cards'][$cardName] = $cardSum;
+        }
+    }
 } elseif ($mode === 'close') {
     $_GET = array();
     $_POST = array('kassediff' => $argv[5]) + (isset($argv[6]) ? (array)json_decode($argv[6], true) : array());
