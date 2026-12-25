@@ -1,6 +1,6 @@
 <?php
 //
-// ------------lager/varespor.php---------------------ver 5.1.1--2026.11.13--
+// ------------lager/varespor.php---------------------ver 5.1.1--2026.12.25--
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -29,6 +29,7 @@
 //                lagerreguleringer og genopret tom firmanavn-celle ved slettet ordre (#495).
 // 20261104 CL/ASR Moved to Varerapport (owner, 4 Nov 2026): the page needs right 15 and the key lager.rapporter (read) instead of right 12 (Debitorrapport); it only reads data.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261225 CL/MMR SST-1286 Bestilt and Ordrebeholdning: each line's price is multiplied by its own quantity, not by the running quantity of the order (2 at 10,00 + 3 at 20,00 showed 120,00 instead of 80,00).
 function varesporBatchRows($table, $vareId, $excludeZero = false) {
 	if ($table !== 'batch_kob' && $table !== 'batch_salg') {
 		return array();
@@ -208,7 +209,7 @@ while ($r = db_fetch_array($q)) {
 		while ($r1 = db_fetch_array($q1)) {
 			$antal=$antal+$r1['antal'];
 			$pris=$r1['pris'];
-			$kobspris=$kobspris+$pris*$antal;
+			$kobspris=$kobspris+$pris*$r1['antal'];
 		}
 	} 
 	if ($antal) {
@@ -306,7 +307,7 @@ while ($r = db_fetch_array($q)) {
 		while ($r1 = db_fetch_array($q1)) {
 			$antal=$antal+$r1['antal'];
 			$pris=$r1['pris'];
-			$salgspris=$salgspris+$pris*$antal;
+			$salgspris=$salgspris+$pris*$r1['antal'];
 		}
 	}
 	if ($antal) {
