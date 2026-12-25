@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- finans/rapport_includes/momsangivelse.php --ver 5.1.1 ----2026-11-13----
+// --- finans/rapport_includes/momsangivelse.php --ver 5.1.1 ----2026-12-25----
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -37,6 +37,8 @@
 // 20261113 CL/ASR The 'Momsindberetning' section (automatic VAT filing to SKAT) is shown only when the company's settings row vat/skat_submission_preview is 'on'.
 //                 It is built on a canned SKAT response (another company, deadlines in 2018) and its buttons do nothing, so users no longer see it; the code stays until SKAT supports the filing.
 //                 The heredoc's end marker sits at the block's indentation again, so the XML starts with its declaration and the preview parses without warnings.
+// 20261225 CL/MMR SST-1282 The last day of the period is found in the year the period ends in, not in the fiscal year's last year.
+//                 February of a fiscal year from February to January no longer ends on 29 February in a year without it (a failed query) or on 28 February in a leap year.
 
 include_once(__DIR__ . "/../../includes/vatReportRange.php");
 
@@ -128,20 +130,6 @@ function momsangivelse($regnaar, $maaned_fra, $maaned_til, $aar_fra, $aar_til, $
 
 	#	if ($slutmaaned<10){$slutmaaned="0".$slutmaaned;}
 
-	while (!checkdate($startmaaned, $startdato, $startaar)) {
-		$startdato = $startdato - 1;
-		if ($startdato < 28)
-			break 1;
-	}
-
-	while (!checkdate($slutmaaned, $slutdato, $slutaar)) {
-		$slutdato = $slutdato - 1;
-		if ($slutdato < 28)
-			break 1;
-	}
-	if (strlen($startdato) < 2)
-		$startdato = "0" . $startdato;
-
 	// The years come from the report form, and they are built straight into a date literal below; a
 	// value that is not a year would turn that literal into a failed query. Fall back to the fiscal
 	// year read from grupper art='RA' instead, the way the months and the day already come from there.
@@ -150,6 +138,25 @@ function momsangivelse($regnaar, $maaned_fra, $maaned_til, $aar_fra, $aar_til, $
 	}
 	if (!preg_match('/^\d{4}$/', (string)$aar_til)) {
 		$aar_til = $slutaar;
+	}
+
+	// The days are checked in the years the period starts and ends in, the years the dates below are built with:
+	// February of a fiscal year from February to January lies in the year before the fiscal year's last year.
+	while (!checkdate($startmaaned, $startdato, $aar_fra)) {
+		$startdato = $startdato - 1;
+		if ($startdato < 28) {
+			break 1;
+		}
+	}
+
+	while (!checkdate($slutmaaned, $slutdato, $aar_til)) {
+		$slutdato = $slutdato - 1;
+		if ($slutdato < 28) {
+			break 1;
+		}
+	}
+	if (strlen($startdato) < 2) {
+		$startdato = "0" . $startdato;
 	}
 
 	$regnstart = $aar_fra . "-" . $startmaaned . "-" . $startdato;
