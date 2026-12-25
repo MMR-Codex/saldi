@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- finans/bogfor_includes/postingRules.php --- ver 5.1.1 --- 2026-11-17 ---
+// --- finans/bogfor_includes/postingRules.php --- ver 5.1.1 --- 2026-12-25 ---
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -32,6 +32,8 @@
 // 20261117 CL/ASR journalLineInBaseCurrency(): a line written by Tilbagefør (kassekladde.ompost_id) converts at the rate the line it reverses was posted at, so the reversal cancels it after the rate table has been corrected.
 //                 Every other line converts at the rate table's rate for its date, as before; postingLineAmounts() uses it.
 //                 reversedLineRate() takes the reversed line's own rate: the one rate on its voucher's ledger rows, else the rate recordPostedLineRate() put on the line when bogfor() posted it.
+// 20261225 CL/MMR SST-1338 unpostedJournalEntries() compares the employee filter with the journal's text column as text; «Kontokort med u-bogført» with a Medarbejder chosen stopped with a database error (text = integer).
+//                 Only the fragment's leading department and employee parts are adapted, so a project text that looks like either is left as it is (the department rewrite also scanned the project text).
 
 /**
  * Posting rules shared by the cash-journal posting and the kontokort report.
@@ -478,8 +480,23 @@ function postingLineEntries($line) {
  * }
  */
 function unpostedJournalEntries($fromDate, $toDate, $dim) {
-	// bogfor() posts an empty department as 0, so an "afd = 0" filter must also match lines without one.
-	$dim = str_replace("and afd = ", "and coalesce(afd,0) = ", $dim);
+	// dimensionSqlFragment() writes the department part, then the employee part, then the project part, whose quoted
+	// text is left as it is. Only the first two are adapted to the journal:
+	// - bogfor() posts an empty department as 0, so an "afd = 0" filter must also match lines without one;
+	// - the journal keeps the employee as text (kassekladde.ansat), the postings as a number, so the employee numbers
+	//   are compared as text, or PostgreSQL refuses «text = integer».
+	$head = '/^(?<afd>and afd = (?<afdNr>\\d+) |and 1 = 0 )?(?<ansat>and ansat = (?<ansatNr>\\d+) |and ansat in \\((?<ansatList>[\\d,]+)\\) )?/';
+	if (preg_match($head, $dim, $m)) {
+		$prefix = '';
+		if (ifset($m, 'afd', '') !== '') {
+			$prefix .= (ifset($m, 'afdNr', '') !== '') ? "and coalesce(afd,0) = " . $m['afdNr'] . " " : $m['afd'];
+		}
+		if (ifset($m, 'ansat', '') !== '') {
+			$prefix .= (ifset($m, 'ansatNr', '') !== '') ? "and ansat = '" . $m['ansatNr'] . "' "
+				: "and ansat in ('" . implode("','", explode(',', $m['ansatList'])) . "') ";
+		}
+		$dim = $prefix . substr($dim, strlen($m[0]));
+	}
 
 	$qtxt = "select * from kassekladde where kladde_id in ";
 	$qtxt.= "(select id from kladdeliste where bogfort is null or bogfort != 'V') ";
