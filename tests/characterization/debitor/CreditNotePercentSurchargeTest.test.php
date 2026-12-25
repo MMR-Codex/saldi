@@ -20,6 +20,7 @@
 // 20261225 CL/MMR SST-1336 Created.
 //                 Codex round 1: changed surcharge item, removed item, changed percentage, a part credit, and the credit note page's warnings.
 //                 Codex round 2: the invoice's goods item becomes the surcharge item.
+//                 Codex round 3: the surcharge line is recognised to within 0,01, at two amounts and both directions.
 
 declare(strict_types=1);
 
@@ -254,6 +255,45 @@ final class CreditNotePercentSurchargeTest extends CharacterizationTestCase
             ['procenttillag' => '2.000', 'sum' => '-1020.000', 'moms' => '-255.000', 'surcharge' => ['sum' => '-20.00'], 'open item' => '-1275.00'],
             self::invoiced($noteId, $surcharge['varenr']),
             'one unit is credited with its 2 % surcharge'
+        );
+    }
+
+    /** @return array<string, array{0: float, 1: float, 2: bool}> the item price, the change of the invoice's surcharge price, and whether it is still taken as the surcharge line */
+    public static function surchargeAmounts(): array
+    {
+        $cases = [];
+        foreach ([1000.0, 500.0] as $price) {
+            foreach ([[0.009, true], [0.010, true], [0.011, false]] as [$delta, $taken]) {
+                foreach ([1, -1] as $sign) {
+                    $cases[sprintf('%s, %+.3f', number_format($price, 0, ',', '.'), $sign * $delta)] = [$price, $sign * $delta, $taken];
+                }
+            }
+        }
+        return $cases;
+    }
+
+    /**
+     * The invoice's surcharge line is recognised to within 0,01 of 2 % of the goods, the same at every amount: a credit note
+     * gets the percentage (and leaves the line out) when the line's amount is within 0,010 of it, and copies the line with no
+     * percentage when it is 0,011 off.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('surchargeAmounts')]
+    public function testTheSurchargeLineIsRecognisedToWithinOneOere(float $price, float $delta, bool $taken): void
+    {
+        $surcharge = $this->surchargeSetting();
+        [$orderId] = $this->invoicedOrder(1, $price);
+        $fee = self::one('SELECT id, pris FROM ordrelinjer WHERE ordre_id = $1 AND varenr = $2', [$orderId, $surcharge['varenr']]);
+        $this->assertNotNull($fee, 'precondition: the invoice has its surcharge line');
+        self::rows('UPDATE ordrelinjer SET pris = $1 WHERE id = $2', [number_format((float)$fee['pris'] + $delta, 3, '.', ''), $fee['id']]);
+
+        [$noteId] = $this->pressKrediter($orderId);
+
+        $note = self::one('SELECT procenttillag FROM ordrer WHERE id = $1', [$noteId]);
+        $copied = self::one('SELECT count(*) AS n FROM ordrelinjer WHERE ordre_id = $1 AND varenr = $2', [$noteId, $surcharge['varenr']]);
+        $this->assertSame(
+            ['percentage' => $taken ? 2.0 : 0.0, 'surcharge line copied' => $taken ? 0 : 1],
+            ['percentage' => (float)$note['procenttillag'], 'surcharge line copied' => (int)$copied['n']],
+            'the surcharge line is ' . ($taken ? '' : 'not ') . 'taken as the invoice\'s surcharge line'
         );
     }
 }

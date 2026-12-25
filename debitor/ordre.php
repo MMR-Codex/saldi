@@ -257,6 +257,7 @@
 //                 Codex round 1: only when the line copy skips the invoice's surcharge line (credit_note_invoice_header() in orderIncludes/creditNoteHeader.php).
 //                 The surcharge line the page shows passes var2str() its own values, not the last order line's.
 //                 Codex round 2: the line copy of a credit note leaves out only the invoice's own surcharge line (credit_note_surcharge_line()), and the preview escapes the item number.
+//                 Codex round 3: the credit and copy block reads the order, credited order, line and variant ids as numbers.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -3192,8 +3193,10 @@ if ((strstr($b_submit, 'Kopi')) || (strstr($b_submit, 'Kred'))) {
 	// SST-1336 the invoice's own surcharge line, which a credit note leaves out (its percentage adds it again), as its header decided
 	$kredSurchargeLineId = 0;
 	if ($id && strstr($b_submit, 'Kred') && $kred_ord_id) {
+		$id = (int)$id;
+		$kred_ord_id = (int)$kred_ord_id;
 		db_modify("update ordrer set kred_ord_id='$kred_ord_id' where id='$id'", __FILE__ . " linje " . __LINE__);
-		$kredSurchargeLineId = credit_note_invoice_header((int)$kred_ord_id, (string)$procentvare)['surchargeLineId'];
+		$kredSurchargeLineId = credit_note_invoice_header($kred_ord_id, (string)$procentvare)['surchargeLineId'];
 	}
 	for ($x = 1; $x <= $linjeantal; $x++) {
 		if (!$vare_id[$x] && $antal[$x] && $varenr[$x]) {
@@ -3202,10 +3205,11 @@ if ((strstr($b_submit, 'Kopi')) || (strstr($b_submit, 'Kred'))) {
 			if ($row = db_fetch_array($query)) $vare_id[$x] = $row['id'];
 		}
 		if ($vare_id[$x]) {
+			$linje_id[$x] = (int)$linje_id[$x]; // SST-1336 a number in the lookups below and in the credit note's surcharge-line check
 			$variantId = 0;
 			$vareNr = ''; #20211129  ->
 			$qtxt = "select variant_id from ordrelinjer where id = '$linje_id[$x]'";
-			if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) $variantId = $r['variant_id'];
+			if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) $variantId = (int)$r['variant_id'];
 			if ($variantId) {
 				$qtxt = "select variant_stregkode from variant_varer where id = '$variantId'";
 				if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) $vareNr = $r['variant_stregkode'];
@@ -3216,7 +3220,7 @@ if ((strstr($b_submit, 'Kopi')) || (strstr($b_submit, 'Kred'))) {
 			if ($varemomssats[$x] > $momssats) $varemomssats[$x] = $momssats;
 			if ($momsfri[$x] || $omvbet[$x]) $varemomssats[$x] = 0;
 			if ($sourceStatus >= 3 && $incl_moms) $pris[$x] += $pris[$x] * $varemomssats[$x] / 100;
-			$isSurchargeLine = strstr($b_submit, 'Kred') ? ($kredSurchargeLineId && (int)$linje_id[$x] === $kredSurchargeLineId) : ($procenttillag && $procentvare && $varenr[$x] == $procentvare);
+			$isSurchargeLine = strstr($b_submit, 'Kred') ? ($kredSurchargeLineId && $linje_id[$x] === $kredSurchargeLineId) : ($procenttillag && $procentvare && $varenr[$x] == $procentvare);
 			if ($isSurchargeLine) {
 				$tmp = NULL; # der skal bare stå et eller andet :-)
 			} elseif ((!$kdo[$x] || strstr($b_submit, 'Kred')) && (!$folgevare[$x] || $folgevare[$x] >= 0)) {

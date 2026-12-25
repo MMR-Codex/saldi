@@ -24,13 +24,14 @@
 // ----------------------------------------------------------------------
 // 20261225 CL/MMR SST-1336 Created. credit_note_invoice_header(): what a credit note made with Kreditér takes over from the invoice's header.
 //                 Codex round 2: credit_note_surcharge_line() identifies the invoice's own surcharge line, which the line copy leaves out.
+//                 Codex round 3: the amount is compared in thousandths, so the 0,01 margin is the same at every amount.
 
 /**
  * The invoice's surcharge line, the one bogfor() in includes/ordrefunc.php wrote when the invoice was invoiced, or 0.
  *
  * bogfor() adds the percentage surcharge as the order's last line (posnr after all others), on the surcharge item, with
  * kdo set (not copied by Kopiér/Genfakturer), quantity 1 (or -1) and the surcharge as price: the percentage of the sum
- * of the order's item lines (quantity x price, less the discount in %, times the line's procent). A line is taken as
+ * of the order's item lines (quantity x price, less the discount in %, times the line's procent), to within 0,01. A line is taken as
  * that surcharge line only when all of this holds for the current surcharge item, so a goods line on an item number
  * that is the surcharge item today, or a surcharge line on an item that no longer is, is not mistaken for it.
  *
@@ -64,9 +65,10 @@ function credit_note_surcharge_line(int $invoiceId, string $surchargeItem, float
 	if (!$last || $last['varenr'] !== $surchargeItem || !$last['kdo'] || abs((float)$last['antal']) != 1) {
 		return 0;
 	}
-	$expected = $sum / 100 * $percent;
-	$amount = (float)$last['antal'] * (float)$last['pris'];
-	if (abs($amount - $expected) > 0.01) {
+	// compared in thousandths, the columns' precision, so the 0,01 margin holds the same at every amount
+	$expected = (int)round($sum / 100 * $percent * 1000);
+	$amount = (int)round((float)$last['antal'] * (float)$last['pris'] * 1000);
+	if (abs($amount - $expected) > 10) {
 		return 0;
 	}
 	return (int)$last['id'];
