@@ -7,6 +7,7 @@
 // History:
 // 20261225 CL/MMR SST-1280 Created: the account and its opening balance are kept, so the year's primo still adds up to 0.
 //                 A primo committed by another connection while Slet waits for the row keeps the account too (Codex round 1).
+//                 The wait is observed from the test's autocommit connection (fresh activity on every poll), and the child's output is reported on failure (Codex round 2).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -64,29 +65,55 @@ final class AccountDeletePrimoPageTest extends CharacterizationTestCase
 		self::post('systemdata/kontokort.php', 'id=' . $acc[0]['id'], []);
 		// connection A: the fiscal year card saves +500/-500 in one transaction and holds the rows
 		$a = CharacterizationEnv::connect(CharacterizationEnv::testDb());
+		$aPid = (int)pg_fetch_assoc(pg_query($a, 'SELECT pg_backend_pid() AS pid'))['pid'];
 		pg_query($a, 'BEGIN');
 		pg_query_params($a, 'UPDATE kontoplan SET primo = 500 WHERE id = $1', [$acc[0]['id']]);
 		pg_query_params($a, 'UPDATE kontoplan SET primo = -500 WHERE id = $1', [$acc[1]['id']]);
-		// request B: Slet, which reads primo 0 and then waits for the row in its delete
-		$body = http_build_query(['id' => $acc[0]['id'], 'kontonr' => $acc[0]['kontonr'], 'slet' => 'Slet']);
-		$cmd = [PHP_BINARY, __DIR__ . '/../support/run_account_delete_page.php', 'systemdata/kontokort.php', 'id=' . $acc[0]['id'], $body, CharacterizationEnv::sessionId()];
-		$proc = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
-		self::assertIsResource($proc);
-		fclose($pipes[0]);
+		$aOpen = true;
+		$errFile = tmpfile();
+		$proc = null;
+		$stdout = '';
 		$waiting = '';
-		for ($i = 0; $i < 1800 && $waiting === ''; $i++) {
-			usleep(100000);
-			$r = pg_fetch_assoc(pg_query($a, "SELECT string_agg(query, ' | ') AS q FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()"));
-			$waiting = (string)($r['q'] ?? '');
+		try {
+			// request B: Slet, which reads primo 0 and then waits for the row in its delete
+			$body = http_build_query(['id' => $acc[0]['id'], 'kontonr' => $acc[0]['kontonr'], 'slet' => 'Slet']);
+			$cmd = [PHP_BINARY, __DIR__ . '/../support/run_account_delete_page.php', 'systemdata/kontokort.php', 'id=' . $acc[0]['id'], $body, CharacterizationEnv::sessionId()];
+			$proc = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => $errFile], $pipes);
+			self::assertIsResource($proc);
+			fclose($pipes[0]);
+			// observe from the test's own autocommit connection: each query sees fresh activity, unlike a query inside A's transaction
+			for ($i = 0; $i < 1800 && $waiting === ''; $i++) {
+				usleep(100000);
+				$r = CharacterizationEnv::one(self::$tenant, "SELECT string_agg(query, ' | ') AS q FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND $1 = ANY (pg_blocking_pids(pid)) AND query ILIKE '%kontoplan%'", [$aPid]);
+				$waiting = (string)($r['q'] ?? '');
+				if ($waiting === '' && !proc_get_status($proc)['running']) {
+					break; // the child ended without waiting for A
+				}
+			}
+			pg_query($a, 'COMMIT');
+			$aOpen = false;
+			$stdout = (string)stream_get_contents($pipes[1]);
+			fclose($pipes[1]);
+			$exit = proc_close($proc);
+			$proc = null;
+		} finally {
+			if ($aOpen) {
+				pg_query($a, 'ROLLBACK');
+			}
+			pg_close($a);
+			if (is_resource($proc)) {
+				proc_terminate($proc);
+				proc_close($proc);
+			}
+			rewind($errFile);
+			$stderr = (string)stream_get_contents($errFile);
+			fclose($errFile);
 		}
-		pg_query($a, 'COMMIT');
-		pg_close($a);
-		stream_get_contents($pipes[1]);
-		fclose($pipes[1]);
-		self::assertSame(0, proc_close($proc));
-		self::assertStringContainsStringIgnoringCase('kontoplan', $waiting, 'Slet waited for the account row held by the fiscal year card');
+		$diag = "child stdout: $stdout\nchild stderr: " . substr($stderr, -2000);
+		self::assertSame(0, $exit, $diag);
+		self::assertNotSame('', $waiting, "Slet never waited for the account row held by the fiscal year card\n$diag");
 		$row = self::one('SELECT primo FROM kontoplan WHERE id = $1', [$acc[0]['id']]);
-		self::assertNotNull($row, 'the account is kept');
+		self::assertNotNull($row, "the account is kept\n$diag");
 		self::assertEqualsWithDelta(500.0, (float)$row['primo'], 0.001);
 		self::assertEqualsWithDelta(0.0, self::primoSum(), 0.001, 'primo still adds up to 0');
 		CharacterizationEnv::rows(self::$tenant, 'UPDATE kontoplan SET primo = 0 WHERE id IN ($1, $2)', [$acc[0]['id'], $acc[1]['id']]);
