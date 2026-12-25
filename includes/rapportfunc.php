@@ -110,6 +110,9 @@
 //                 The regulation link for a settled account tests the account's balance as a number, not its formatted text.
 //                 Every rate lookup in kontokort() takes only a rate above 0; a third-currency post without a usable rate stays in its currency, says so, and the account gets no regulation link.
 //                 A third-currency post stored at rate 100 (the posting's fallback) has its own rate looked up, as one stored at 0.
+// 20261225 CL/MMR SST-1330 kontokort() with pages (menu S) counts only the posts in the period as rows.
+//                 The posts before the from-date were counted too, which gave too many rows and pages, an empty page and posts shown twice.
+//                 The count's dates are escaped, and its if/elseif/else has braces.
 
 
 include_once(__DIR__ . '/reportFunc/showOpenPosts.php');
@@ -1221,10 +1224,17 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 			// IN(...) list size instead of building one potentially huge query string.
 			foreach (array_chunk($kkIds, 1000) as $kkIdChunk) {
 				$kkChunkList = implode(",", $kkIdChunk);
-				if ($todate)
-					$kkCntQ = "select konto_id, count(*) as c from openpost where konto_id in ($kkChunkList) and transdate<='$todate' group by konto_id";
-				else
+				// The posts before the from-date are no rows of their own (they make up the opening balance above the
+				// period's first post), so they are not counted: the same date filter as the account check above.
+				$kkFromSql = db_escape_string((string)$fromdate);
+				$kkToSql = db_escape_string((string)$todate);
+				if ($fromdate && $todate) {
+					$kkCntQ = "select konto_id, count(*) as c from openpost where konto_id in ($kkChunkList) and transdate>='$kkFromSql' and transdate<='$kkToSql' group by konto_id";
+				} elseif ($todate) {
+					$kkCntQ = "select konto_id, count(*) as c from openpost where konto_id in ($kkChunkList) and transdate<='$kkToSql' group by konto_id";
+				} else {
 					$kkCntQ = "select konto_id, count(*) as c from openpost where konto_id in ($kkChunkList) group by konto_id";
+				}
 				$kkCntQRes = db_select($kkCntQ, __FILE__ . " linje " . __LINE__);
 				while ($kkCntRow = db_fetch_array($kkCntQRes)) {
 					$kkAcctCounts[$kkCntRow['konto_id']] = (int) $kkCntRow['c'];
