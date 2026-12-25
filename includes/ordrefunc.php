@@ -220,7 +220,7 @@
 //                 linjeopdat() passes the text on and levering() returns it; the caller rolls back. The order page is unchanged.
 // 20261225 CL/MMR SST-1257 linjeopdat(): an item group that does not exist in the fiscal year or has no sales account, when the line has no account of its own, is returned as text to an API caller, as the batch stops are (SST-1248), instead of an alert and a redirect printed into its answer, after which the line's update failed in SQL.
 //                 A missing purchase account alone stays a warning, now without the alert in an API caller's answer; bogfor() stops a stock item that needs it (SST-1008).
-//                 The order page is unchanged. The order line id in the position lookup is cast.
+//                 The order page is unchanged. The order line id in the position lookup is cast, and the item group's fields start empty, so a missing group has no undefined variables.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 require_once __DIR__ . '/sharedFile.php';
@@ -621,6 +621,7 @@ function linjeopdat($id, $gruppe, $linje_id, $beholdning, $vare_id, $antal, $pri
 	$deliveredRecords = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 	$deliveredBefore = (float)($deliveredRecords['antal'] ?? 0);
 
+	$box1 = $box2 = $box3 = $box4 = $box8 = $box9 = ''; # SST-1257 a missing item group has none of them; an API caller with a line account goes on
 	$query = db_select("select * from grupper where art='VG' and kodenr='$gruppe' and fiscal_year = '$regnaar'", __FILE__ . " linje " . __LINE__); #VG = Varegruppe
 	if ($row = db_fetch_array($query)) {
 		$box1 = trim($row['box1']);
