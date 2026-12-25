@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.20 ---
+// --- debitor/pos_ordre.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -167,6 +167,8 @@
 //                 Without an order or table (the timeout switch) the till chooses the order as before, and a wrong password opens the dialog again.
 // 20261220 CL/MMR SST-1128 Review (Saul 19/12): the side and bottom menu come along from the switch links (includes/posmenufunc.php); an order moved to another table while the dialog was open comes back on that table (posUserSwitchOrder()).
 //                 After the right password a finished sale (a receipt on screen) is not reopened; the till starts the next sale.
+// 20261225 CL/MMR SST-1332 SQL functions are written without a space before the parenthesis (sum(, count(): MySQL and MariaDB read «sum (» as an unknown function and stopped the query.
+//                 The values on those query lines are cast (ids) or escaped (gift card numbers).
 @session_start();
 $s_id = session_id();
 ob_start();
@@ -1806,7 +1808,7 @@ if ($id && $betaling) {
 		if ($tracelog)
 			fwrite($tracelog, __FILE__ . " " . __LINE__ . " Calls betaling($id,$momssats,$betaling,$betaling2,$modtaget,$modtaget2, $kasse)\n");
 		$sum = betaling($id, $momssats, $betaling, $betaling2, $modtaget, $modtaget2, $kasse);
-		$qtxt = "select sum (amount*valutakurs/100) as paid from pos_betalinger where ordre_id='$id'";
+		$qtxt = "select sum(amount*valutakurs/100) as paid from pos_betalinger where ordre_id='" . (int)$id . "'";
 		$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
 		$leftToPay = $sum - $r['paid'];
 		if (afrund($leftToPay, 2) == 0)

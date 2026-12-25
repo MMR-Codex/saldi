@@ -4,7 +4,7 @@
 //                        \__ \/ _ \| |_| | | |
 //                        |___/_/ \_|___|__/|_|
 //
-// ------------- debitor/gavekortfunk.php -------- lap 3.7.2 -- 2018.12.10 --
+// ------------- debitor/gavekortfunk.php -------- ver 5.1.1 -- 2026.12.25 --
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -23,10 +23,12 @@
 // En dansk oversaettelse af licensen kan laeses her:
 // http://www.saldi.dk/dok/GNU_GPL_v2.html
 //
-// Copyright (c) 2004-2018 saldi.dk aps
+// Copyright (c) 2004-2026 Danosoft ApS
 // --------------------------------------------------------------------------
 //
 // 2018-12-10 CA  De første gavekortfunktioner til håndtering i PoS 
+// 20261225 CL/MMR SST-1332 SQL functions are written without a space before the parenthesis (sum(, count(): MySQL and MariaDB read «sum (» as an unknown function and stopped the query.
+//                 The values on those query lines are cast (ids) or escaped (gift card numbers).
 
 function gavekortsalg() {       # 20181030
         $gavekortbeloeb=0;
@@ -37,8 +39,8 @@ function gavekortsalg() {       # 20181030
         $gavekortnr=$r[antal];
         do {
                 $gavekortnr++;
-                $qtxt="select count (*) as antal from gavekort where gavekortnr = '$gavekortnr'";
-                $qtxt="select count (*) as antal from varer where gruppe = '$gavekortnr'";
+                $qtxt="select count(*) as antal from gavekort where gavekortnr = '" . db_escape_string($gavekortnr) . "'";
+                $qtxt="select count(*) as antal from varer where gruppe = '" . db_escape_string($gavekortnr) . "'";
                 $r=db_fetch_array($q=db_select($qtxt,__FILE__ . " linje " . __LINE__));
         } while ( $r[antal] );
 
@@ -90,7 +92,7 @@ function nytgavekortnummer($gavekortnummer) {
 
 function findesgavekortnummer($l_gavekortnummer) { # 20181213
         $findes=FALSE;
-        $l_qtxt="select count (*) as antal from gavekort where gavekortnr = '$l_gavekortnummer'";
+        $l_qtxt="select count(*) as antal from gavekort where gavekortnr = '" . db_escape_string($l_gavekortnummer) . "'";
         $l_r=db_fetch_array($l_q=db_select($l_qtxt,__FILE__ . " linje " . __LINE__));
         return $l_r[antal];
 } # endfunc gavekortnummerfindes i nytgavekortnummer

@@ -4,7 +4,7 @@
 //                        \__ \/ _ \| |_| | | |
 //                        |___/_/ \_|___|__/|_|
 //
-// ------------- debitor/gavekortfunk.php -------- lap 3.7.2 -- 2018.12.10 --
+// ------------- debitor/gavekortfunk.php -------- ver 5.1.1 -- 2026.12.25 --
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -23,11 +23,13 @@
 // En dansk oversaettelse af licensen kan laeses her:
 // http://www.saldi.dk/dok/GNU_GPL_v2.html
 //
-// Copyright (c) 2004-2018 saldi.dk aps
+// Copyright (c) 2004-2026 Danosoft ApS
 // --------------------------------------------------------------------------
 //
 // 2018-12-10 CA  De første gavekortfunktioner til håndtering i PoS
 // 2019-17-10 LN  Posen må ikke loades mere end to gange efter køb
+// 20261225 CL/MMR SST-1332 SQL functions are written without a space before the parenthesis (sum(, count(): MySQL and MariaDB read «sum (» as an unknown function and stopped the query.
+//                 The values on those query lines are cast (ids) or escaped (gift card numbers).
 
 use \Datetime;
 
@@ -135,7 +137,7 @@ function handleGiftcard($orderId) {
 		$price = str_replace('q','',$_POST['price']);
 		$sum = $_POST['sum'];
 		if (!$price) $price=$sum;
-		$qtxt="select sum (amount) as amount, sum (vat) as vat from voucheruse where voucher_id='$gkId'";
+		$qtxt="select sum(amount) as amount, sum(vat) as vat from voucheruse where voucher_id='" . (int)$gkId . "'";
 		$r = db_fetch_array(db_select($qtxt, __FILE__ . "linje" . __LINE__));
 		$amount = $r['amount'];
 		$vat    = $r['vat'];
@@ -231,7 +233,7 @@ function voucherstatus($id,$konto_id) {
 			$qtxt="select beskrivelse from varer where id = '$itemId'";
 			$r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 			$gkName = $r['beskrivelse'];
-			$qtxt="select sum (amount+vat) as amount from voucheruse where voucher_id = '$gkId'";
+			$qtxt="select sum(amount+vat) as amount from voucheruse where voucher_id = '" . (int)$gkId . "'";
 			$gkUses = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 			$amount = $gkUses[0];
 			$amount = number_format($amount, 2, ',', '.');
@@ -310,7 +312,7 @@ function vouchersale() {       # 20181030
             #	echo "Beløb: " . $amount . ", gavekort id: " . $cardId . ", vare id: " . $productId;
             #		createVoucher($cardId, $amount);
 		#} else {
-            $qtxt = "select count (*) as numbers from voucher";
+            $qtxt = "select count(*) as numbers from voucher";
             $rows = db_fetch_array(db_select($qtxt,__FILE__ . "linje" . __LINE__))['numbers'] + 1;
 
             print "<table><tbody>\n";
@@ -524,7 +526,7 @@ function nytgavekortnummer($gavekortnummer) {
 function findesgavekortnummer($l_gavekortnummer) { # 20181213
 				echo "findesgavekortnummer:";
         $findes=FALSE;
-        $l_qtxt="select count (*) as antal from gavekort where gavekortnr = '$l_gavekortnummer'";
+        $l_qtxt="select count(*) as antal from gavekort where gavekortnr = '" . db_escape_string($l_gavekortnummer) . "'";
         $l_r=db_fetch_array($l_q=db_select($l_qtxt,__FILE__ . " linje " . __LINE__));
         return $l_r[antal];
 } # endfunc gavekortnummerfindes i nytgavekortnummer
