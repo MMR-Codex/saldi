@@ -44,9 +44,10 @@
 // 20260916 SS Declared $permission_key (roles & permissions, phase 3)
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261225 CL/MMR SST-1281 Flyt: the column kredit(konto) sets the credit side's type, not the debit side's, and the types start empty on every line.
-// 20261225 CL/MMR SST-1293 A line that starts with an empty cell keeps it: Vis no longer moves the line a column left, and Vis and Flyt keep a tab that starts a line, so the line is shown and imported.
 //                 A filled debitor or kreditor wins over the account column on the same line whatever the column order, and an empty account column changes nothing.
 //                 Flyt escapes or casts every value it builds into its SQL, and every multi-line body in flyt_data() has braces (Codex round 1).
+// 20261225 CL/MMR SST-1293 A line that starts with an empty cell keeps it: Vis no longer moves the line a column left, and Vis and Flyt keep a tab that starts a line, so the line is shown and imported.
+//                 Spaces before the first cell still go, a quoted cell right after the empty one is read in quotes, Vis saves the column choice escaped, braces in the edited blocks (Codex round 1).
 @session_start();
 $s_id = session_id();
 $css = "../css/standard.css";
@@ -387,14 +388,17 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 		$feltantal = 0;
 		#	for ($y=1; $y<20; $y++) {
 		while ($linje = fgets($fp)) {
-			// SST-1293 only the line ending goes: trim() also took a tab that starts the line, which is an empty first cell
-			$linje = rtrim($linje, "\r\n");
-			if (trim($linje) !== '') {
-				if (!$y && ord(substr($linje, 0, 1)) == 239 && ord(substr($linje, 1, 1)) == 187 && ord(substr($linje, 2, 1)) == 191)
+			// SST-1293 trim() also took a tab that starts the line, which is an empty first cell in a tab file:
+			// the line end and trailing blanks go as before, at the start only spaces (and tabs unless they separate)
+			$linje = ltrim(rtrim($linje), $splittegn === chr(9) ? " \0\x0B" : " \t\0\x0B");
+			if ($linje !== '') {
+				if (!$y && ord(substr($linje, 0, 1)) == 239 && ord(substr($linje, 1, 1)) == 187 && ord(substr($linje, 2, 1)) == 191) {
 					$linje = substr($linje, 3);
+				}
 				$y++;
-				if ($charset == 'UTF-8' && $fileCharSet != 'UTF-8')
+				if ($charset == 'UTF-8' && $fileCharSet != 'UTF-8') {
 					$linje = mb_convert_encoding($linje, 'UTF-8', 'ISO-8859-1');
+				}
 				$anftegn = 0;
 				$felt = array();
 				$z = 0;
@@ -404,13 +408,15 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 						$anftegn = 1;
 						$felt[$z] = '';
 					} elseif ($x == 0 && substr($linje, $x, 1) == $splittegn) { #20130415
-						// SST-1293 the line starts with an empty cell: that is field 1, and this separator starts field 2,
-						// as a separator further on does. Before, the next cell became field 1 and the line moved a column left.
-						$felt[1] = '';
-						$z = 2;
+						// SST-1293 the line starts with an empty cell: that is field 1. Before, the next cell became field 1 and
+						// the line moved a column left. A quote next opens field 2 in the branch below (quoted, like a cell
+						// further on); else this separator starts field 2.
+						$z = 1;
 						$felt[$z] = '';
-						if (substr($linje, $x + 1, 1) == '"')
-							$x++;
+						if (substr($linje, $x + 1, 1) != '"') {
+							$z = 2;
+							$felt[$z] = '';
+						}
 					} elseif ($x == 0) {
 						$z++;
 						$felt[$z] = substr($linje, $x, 1);
@@ -420,30 +426,36 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 						$felt[$z] = '';
 					} elseif (substr($linje, $x, 1) == '"' && (substr($linje, $x + 1, 1) == $splittegn || $x == strlen($linje) - 1)) {
 						$anftegn = 0;
-						if (substr($linje, $x + 2, 1) == '"')
+						if (substr($linje, $x + 2, 1) == '"') {
 							$x++;
+						}
 						#					if ($x==strlen($linje)) $z--;
 					} elseif (!$anftegn && substr($linje, $x, 1) == $splittegn) {
 						$z++;
 						$felt[$z] = '';
-						if (substr($linje, $x + 1, 1) == '"')
+						if (substr($linje, $x + 1, 1) == '"') {
 							$x++;
+						}
 					} else {
 						$felt[$z] = $felt[$z] . substr($linje, $x, 1);
 					}
 				}
-				if ($z > $feltantal)
+				if ($z > $feltantal) {
 					$feltantal = $z - 1;
+				}
 				for ($x = 1; $x <= $z; $x++) {
-					if (!isset($felt[$x]))
+					if (!isset($felt[$x])) {
 						$felt[$x] = NULL;
-					if (!isset($ny_linje[$y]))
+					}
+					if (!isset($ny_linje[$y])) {
 						$ny_linje[$y] = NULL;
+					}
 					$ny_linje[$y] = $ny_linje[$y] . $felt[$x] . chr(9);
 				}
 				$x++;
-				if (!isset($felt[$x]))
+				if (!isset($felt[$x])) {
 					$felt[$x] = NULL;
+				}
 				$ny_linje[$y] = $ny_linje[$y] . $felt[$x] . "\n";
 			}
 		}
@@ -531,61 +543,76 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 		while ($linje = fgets($fp)) {
 			#	while (!feof($fp)) {
 			$skriv_linje = 0;
-			$linje = rtrim($linje, "\r\n"); // SST-1293 keep a tab that starts the line: an empty first cell
-			if (trim($linje) !== '') {
+			// SST-1293 keep a tab that starts the line (an empty first cell); spaces and the line end go as before
+			$linje = ltrim(rtrim($linje), " \0\x0B");
+			if ($linje !== '') {
 				$x++;
 				$skriv_linje = 1;
 				$felt = array();
 				$felt = explode($splitter, $linje);
 				for ($y = 0; $y <= $feltantal; $y++) {
+					$navn = (string)ifset($feltnavn, $y, ''); // a column without a choice
 					$felt[$y] = trim(if_isset($felt[$y]));
-					if ((substr($felt[$y], 0, 1) == '"') && (substr($felt[$y], -1) == '"'))
+					if ((substr($felt[$y], 0, 1) == '"') && (substr($felt[$y], -1) == '"')) {
 						$felt[$y] = substr($felt[$y], 1, strlen($felt[$y]) - 2);
-					if ($feltnavn[$y] == 'dato')
+					}
+					if ($navn == 'dato') {
 						$felt[$y] = str_replace(".", "-", $felt[$y]);
-					if ($feltnavn[$y] == 'belob') {
+					}
+					if ($navn == 'belob') {
 						if (nummertjek($felt[$y]) == 'US') {
-							if ($felt[$y] == 0)
+							if ($felt[$y] == 0) {
 								$skriv_linje = 0;
-							else
+							} else {
 								$felt[$y] = dkdecimal($felt[$y]);
+							}
 						} elseif (nummertjek($felt[$y]) == 'DK') {
-							if (usdecimal($felt[$y]) == 0)
+							if (usdecimal($felt[$y]) == 0) {
 								$skriv_linje = 0;
-						} else
+							}
+						} else {
 							$skriv_linje = 0;
+						}
 					}
 				}
 			}
 			if ($skriv_linje == 1) {
 				print "<tr>";
-				if (!in_array('bilag', $feltnavn))
+				if (!in_array('bilag', $feltnavn)) {
 					print "<td>$bilag</td>";
+				}
 				for ($y = 0; $y <= $feltantal; $y++) {
-					if ($feltnavn[$y] == 'dato')
+					$navn = (string)ifset($feltnavn, $y, '');
+					if ($navn == 'dato') {
 						$felt[$y] = datotjek($datoformat, $felt[$y]);
-					if ($feltnavn[$y] == 'bilag' || $feltnavn[$y] == 'afd' || strstr($feltnavn[$y], 'beløb')) {
+					}
+					if ($navn == 'bilag' || $navn == 'afd' || strstr($navn, 'beløb')) {
 						print "<td align=right>$felt[$y]&nbsp;</td>";
-					} elseif ($feltnavn[$y])
+					} elseif ($navn) {
 						print "<td>$felt[$y]&nbsp;</td>";
-					else
+					} else {
 						print "<td align=center><span style=\"color: rgb(153, 153, 153);\">$felt[$y]&nbsp;</span></td>";
+					}
 				}
 				print "</tr>";
-				if (!in_array('bilag', $feltnavn))
+				if (!in_array('bilag', $feltnavn)) {
 					$bilag++;
+				}
 			} else {
 				print "<tr>";
-				if (!in_array('bilag', $feltnavn))
+				if (!in_array('bilag', $feltnavn)) {
 					print "<td><span style=\"color: rgb(153, 153, 153);\">-</span></td>";
+				}
 				for ($y = 0; $y <= $feltantal; $y++) {
+					$navn = (string)ifset($feltnavn, $y, '');
 					#				if ($feltnavn[$y]=='dato') $felt[$y]=datotjek($datoformat,$felt[$y]);
-					if ($feltnavn[$y] == 'bilag' || strstr($feltnavn[$y], 'beløb')) {
+					if ($navn == 'bilag' || strstr($navn, 'beløb')) {
 						print "<td align=right><span style=\"color: rgb(153, 153, 153);\">$felt[$y]&nbsp;</span></td>";
-					} elseif ($feltnavn[$y])
+					} elseif ($navn) {
 						print "<td><span style=\"color: rgb(153, 153, 153);\">$felt[$y]&nbsp;</span></td>";
-					else
+					} else {
 						print "<td align='center'><span style=\"color: rgb(153, 153, 153);\">$felt[$y]&nbsp;</span></td>";
+					}
 				}
 				print "</tr>";
 			}
@@ -594,10 +621,14 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 	fclose($fp);
 	print "</tbody></table>";
 	print "</td></tr>";
-	$box2 = $feltnavn[0];
-	for ($y = 1; $y <= $feltantal; $y++)
-		$box2 .= "," . $feltnavn[$y];
-	db_modify("update grupper set box1='$feltantal',box2='$box2',box3='$datoformat' where ART='KASKL' and kode='2' and kodenr='$bruger_id'", __FILE__ . " linje " . __LINE__);
+	$box2 = (string)ifset($feltnavn, 0, '');
+	for ($y = 1; $y <= $feltantal; $y++) {
+		$box2 .= "," . ifset($feltnavn, $y, '');
+	}
+	// SST-1293 the column choice and date format as Flyt saves them: escaped, the numbers cast
+	$qtxt = "update grupper set box1='" . (int)$feltantal . "',box2='" . db_escape_string($box2) . "',box3='" . db_escape_string($datoformat) . "' ";
+	$qtxt .= "where ART='KASKL' and kode='2' and kodenr='" . (int)$bruger_id . "'";
+	db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 } # function vis_data slut;
 
 function flyt_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag, $datoformat) {
@@ -620,8 +651,9 @@ function flyt_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bila
 		$x = 0;
 		while (!feof($fp)) {
 			$skriv_linje = 0;
-			$linje = rtrim((string)fgets($fp), "\r\n"); // SST-1293 keep a tab that starts the line: an empty first cell
-			if (trim($linje) !== '') {
+			// SST-1293 keep a tab that starts the line (an empty first cell); spaces and the line end go as before
+			$linje = ltrim(rtrim((string)fgets($fp)), " \0\x0B");
+			if ($linje !== '') {
 				$x++;
 				$skriv_linje = 1;
 				$felt = array();
