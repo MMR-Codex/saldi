@@ -11,8 +11,9 @@
 //
 // Requires the docker-compose stack - skips cleanly otherwise.
 //
-// The button's item is found once, escaped (an item number with an apostrophe), and only an open item is changed;
-// the item list (Vælg) fills Pris with VAT like the field itself.
+// The button's item is looked up once per save, escaped (an item number with an apostrophe), for both the item's fields
+// and the button; an item number no open item has (mistyped, or the item is closed) leaves the button and the items as
+// they are, with a message. The item list (Vælg) fills Pris with VAT like the field itself.
 //
 // History:
 // 20261225 CL/MMR Created.
@@ -147,9 +148,11 @@ final class PosMenuItemButtonPriceTest extends CharacterizationTestCase
         $item = self::$fx->item(['salgspris' => 100.00]);
         $this->saveButton(4, 2, ['buttxt' => 'Kage', 'butfunc' => '1', 'butvnr' => $item['varenr']]);
         self::rows("UPDATE varer SET salgspris = 100, folgevare = -7, lukket = 'on' WHERE id = $1", [$item['id']]);
-        $this->saveButton(4, 2, ['butvnr' => $item['varenr'], 'localPrice' => '0,00', 'folgevarer' => '-']);
+        $res = $this->saveButton(4, 2, ['butvnr' => $item['varenr'], 'localPrice' => '0,00', 'folgevarer' => '-']);
         $row = self::one('SELECT salgspris, folgevare FROM varer WHERE id = $1', [$item['id']]);
         $this->assertSame(['salgspris' => 100.0, 'folgevare' => '-7'], ['salgspris' => (float) $row['salgspris'], 'folgevare' => (string) $row['folgevare']]);
+        $this->assertSame(['vare_id' => (string) $item['id'], 'funktion' => '1'], $this->button(4, 2), 'the button keeps its item');
+        $this->assertContains("Varenummer {$item['varenr']} findes ikke eller er udgået. Knappen er ikke ændret.", $res['alerts']);
     }
 
     public function testTheItemListFillsPrisWithVatAndWorksOnANewButton(): void
@@ -158,5 +161,23 @@ final class PosMenuItemButtonPriceTest extends CharacterizationTestCase
         $html = $this->page('menu_id=' . self::MENU . '&ret_col=1&ret_row=3', '')['html'];
         $this->assertSame(1, preg_match('/<tr[^>]*onclick=\'([^\']*' . preg_quote($item['varenr'], '/') . '[^\']*)\'/s', $html, $m), 'the list has the item');
         $this->assertStringContainsString('if (document.getElementsByName("localPrice")[0]) document.getElementsByName("localPrice")[0].value="125,00"', $m[1], 'Pris is filled with VAT, and only when the field is there (a new button has none)');
+    }
+
+    public function testAMistypedItemNumberLeavesTheButtonAndTheItems(): void
+    {
+        $item = self::$fx->item(['varenr' => 'AbC' . uniqid(), 'salgspris' => 100.00]);
+        $other = self::$fx->item(['varenr' => "O'Neil " . uniqid(), 'salgspris' => 40.00]);
+        $this->saveButton(1, 4, ['buttxt' => 'Kage', 'butfunc' => '1', 'butvnr' => $item['varenr']]);
+        self::rows('UPDATE varer SET salgspris = 100, folgevare = -7 WHERE id = $1', [$item['id']]);
+        $before = self::one('SELECT id, beskrivelse, funktion, vare_id FROM pos_buttons WHERE menu_id = $1 AND col = 1 AND row = 4', [self::MENU]);
+        $typo = substr($other['varenr'], 0, -1); // "O'Nei...": no item has it
+        $res = $this->saveButton(1, 4, ['butvnr' => $typo]);
+        $this->assertSame($before, self::one('SELECT id, beskrivelse, funktion, vare_id FROM pos_buttons WHERE menu_id = $1 AND col = 1 AND row = 4', [self::MENU]), 'the button is unchanged');
+        $this->assertContains("Varenummer $typo findes ikke eller er udgået. Knappen er ikke ændret.", $res['alerts'], 'the message names the number as typed');
+        $this->assertSame(100.00, $this->price($item['id']));
+        $this->assertSame('-7', (string) self::one('SELECT folgevare FROM varer WHERE id = $1', [$item['id']])['folgevare']);
+        $this->assertSame(40.00, $this->price($other['id']));
+        $this->assertSame([], array_values(array_filter($res['warnings'], static fn(string $w): bool => str_contains($w, 'posmenuer.php') && str_contains($w, 'offset on false'))), 'no read of a missing item');
+        $this->assertStringNotContainsString('Uforudset h', $res['html'], 'no database error box');
     }
 }

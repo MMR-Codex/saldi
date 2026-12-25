@@ -58,7 +58,7 @@
 // 20261004 SS Shown inside the settings frame (top.php) with the Kasse tab list and breadcrumb, instead of its own Close header.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261225 CL/MMR SST-1296 Saving an item button writes the Pris field and Til-/fravalg back to the item only when the button already held that item and the clerk changed them; a new button no longer sets the price to 0.
-//                 The button's item is found once (findOpenItemByNumber(), escaped, letter case ignored); the item list fills Pris with VAT like the field.
+//                 The button's item is looked up once per save (findOpenItemByNumber(), escaped, letter case ignored) for the item's fields and the button; an item number no open item has leaves the button as it is, with a message; the item list fills Pris with VAT like the field.
 @session_start();
 $s_id = session_id();
 $title = "POS menuer";
@@ -95,14 +95,11 @@ function findOpenItemByNumber(string $varenr) {
  * written back only when the button still holds the same item and the clerk changed them, so a new item button, or a
  * button given another item, keeps the item's own price and follow-up. The Pris field shows the price with 25 % VAT.
  *
- * @param string $butvnr     the item number in the form
+ * @param array  $r          the open item the form's item number names (findOpenItemByNumber())
  * @param string $localPrice the Pris field, as typed (Danish decimals)
  * @param string $folgevarer the Til-/fravalg choice: "-<menu number>" or "-" for none
  */
-function saveItemButtonItemFields(int $menuId, int $row, int $col, string $butvnr, string $localPrice, string $folgevarer): void {
-	if (!$r = findOpenItemByNumber($butvnr)) {
-		return;
-	}
+function saveItemButtonItemFields(int $menuId, int $row, int $col, array $r, string $localPrice, string $folgevarer): void {
 	$qtxt = "select id from pos_buttons where menu_id = '$menuId' and row = '$row' and col = '$col' ";
 	$qtxt .= "and funktion = '1' and vare_id = '" . (int) $r['id'] . "'";
 	if (!db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
@@ -158,6 +155,8 @@ $copyFromMenu = if_isset($_POST['copyFromMenu']);
 $copyFromCol = if_isset($_POST['copyFromCol']);
 $copyFromRow = if_isset($_POST['copyFromRow']);
 $folgevarer = if_isset($_POST['folgevarer']);
+// A Varenr button's item, looked up once for the item's fields and the button: false when no open item has the number.
+$buttonItem = ($butfunc == 1 && (string) $butvnr !== '') ? findOpenItemByNumber((string) $butvnr) : false;
 
 setcookie("pos_menu_location", "$_GET[menu_id]-$_GET[ret_row]-$_GET[ret_col]", time() + (86400 * 30), "/");
 
@@ -201,8 +200,8 @@ if (isset($_GET['menu_id'])) {
 	}
 }
 
-if ($butfunc == 1 && $butvnr && $localPriceOnForm) {
-	saveItemButtonItemFields((int) $menu_id, (int) $ret_row, (int) $ret_col, (string) $butvnr, (string) $localPrice, (string) $folgevarer);
+if ($buttonItem && $localPriceOnForm) {
+	saveItemButtonItemFields((int) $menu_id, (int) $ret_row, (int) $ret_col, $buttonItem, (string) $localPrice, (string) $folgevarer);
 }
 
 $beskrivelse = db_escape_string($beskrivelse);
@@ -300,11 +299,16 @@ if ($menuvalg == 'ny') {
 	} elseif ($menu_id && $ret_col && $ret_row && $butfunc) { #20150107
 		$buttxt = db_escape_string($buttxt);
 		$buttxt = str_replace("<br>", "\n", $buttxt);
+		$itemNotFound = false;
 		if ($butfunc == 1) {
-			$r = findOpenItemByNumber((string) $butvnr);
-			if (!$buttxt)
-				$buttxt = db_escape_string($r['beskrivelse']);
-			$butvnr = (int) $r['id'];
+			if ((string) $butvnr !== '' && !$buttonItem) {
+				// A mistyped or discontinued item number: the button keeps what it has.
+				$itemNotFound = true;
+				print "<script type='text/javascript'>alert(" . jsString(array(sprintf(findtekst('pos.menu.item_not_found|Varenummer %s findes ikke eller er udgået. Knappen er ikke ændret.', $sprog_id), $butvnr))) . ");</script>\n";
+			} elseif (!$buttxt && $buttonItem) {
+				$buttxt = db_escape_string($buttonItem['beskrivelse']);
+			}
+			$butvnr = $buttonItem ? (int) $buttonItem['id'] : 0;
 		} elseif ($butfunc == 3) {
 			$r = db_fetch_array(db_select("select id from adresser where kontonr='$butvnr' and lukket !='on'", __FILE__ . " linje " . __LINE__));
 			$butvnr = (int) $r['id'];
@@ -317,19 +321,25 @@ if ($menuvalg == 'ny') {
 				$r = db_fetch_array($qtxt, __FILE__ . " linje " . __LINE__);
 				$buttxt = $r['box1'];
 			}
-		} else
+		} else {
 			$butvnr = (int) $butvnr;
+		}
 		$qtxt = "select id from pos_buttons where menu_id='$menu_id' and row='$ret_row' and col='$ret_col'";
-		if (strlen($butcolor) > 6)
+		if (strlen($butcolor) > 6) {
 			$butcolor = substr($butcolor, -6); #20160218
-		if (strlen($butexttcolor) > 6)
+		}
+		if (strlen($butexttcolor) > 6) {
 			$butexttcolor = substr($butexttcolor, -6); #20160218
-		if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+		}
+		if ($itemNotFound) {
+			// nothing saved on the button
+		} elseif ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 			$but_id = $r['id'];
-			if ($buttxt == '-' && $butfunc != '5')
+			if ($buttxt == '-' && $butfunc != '5') {
 				$qtxt = "delete from pos_buttons where id='$but_id'"; # 20160307
-			else
+			} else {
 				$qtxt = "update pos_buttons set beskrivelse='$buttxt',color='$butcolor',fontcolor='$butexttcolor',funktion='$butfunc',vare_id='$butvnr' where id='$r[id]'";
+			}
 			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 		} elseif ($buttxt || $butcolor || $butfunc || $butvnr) {
 			$qtxt = "insert into pos_buttons (menu_id,row,col,beskrivelse,color,fontcolor,funktion,vare_id,colspan,rowspan) values ('$menu_id','$ret_row','$ret_col','$buttxt','$butcolor','$butexttcolor','$butfunc','$butvnr','1','1')";
