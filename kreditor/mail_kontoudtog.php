@@ -51,6 +51,7 @@
 // 20261223 CL/SS SST-1225 That cleanup compares the stored address exactly (a MySQL collation ignores case) and keeps its bytes (CodeRabbit).
 // 20261225 CL/MMR SST-1278 The statement's currency comes from the supplier's creditor group (KG), not the customer group with the same number.
 //                 Opened without a from-date, a supplier without posts no longer stops the page, and does not reuse the previous supplier's dates; its period starts at the period's end, as on the customer page.
+//                 The creditor group is read in the active fiscal year (creditorGroupCurrency()), as kreditor/ordre.php does (Codex round 1).
 @session_start();
 $s_id=session_id();
 
@@ -144,7 +145,7 @@ $current_kilde = $_GET['kilde'] ?? ''; # For dropdown/select
 // $OpenPost = ($current_kilde === 'openpost') ? 'on' : '';
 
 if ($send_mails) {
-	$sent_emails = send_htmlmails($kontoantal, $konto_id, $email, $fra, $til);
+	$sent_emails = send_htmlmails($kontoantal, $konto_id, $email, $fra, $til, (int)$regnaar);
 	print "<div style='text-align:center; margin:20px; padding:15px; background-color:#d4edda; border:1px solid #c3e6cb; border-radius:5px; color:#155724; font-size:16px;'>";
 	print "<strong>" . findtekst('2700|Send mail(s)', $sprog_id) . "</strong><br>";
 	print findtekst('2703|Mail er sendt', $sprog_id);
@@ -269,10 +270,7 @@ for($x=1; $x<=$kontoantal; $x++) {
 	if (!$email[$x]) $email[$x] = getKontaktEmail($konto_id[$x], 'kontoudtog');
 	$accountId[$x]=$r['id'];
 	$accountEmail[$x]=(string)$r['email'];
-	// A supplier's group is a creditor group (KG), not a customer group (DG) with the same number.
-	$r2=db_fetch_array(db_select("select box3 from grupper where art='KG' and kodenr='" . (int)$r['gruppe'] . "'",__FILE__ . " linje " . __LINE__));
-	$kontovaluta[$x]=$r2['box3'];
-	if (!$kontovaluta[$x]) $kontovaluta[$x]='DKK';
+	$kontovaluta[$x]=creditorGroupCurrency((int)$r['gruppe'], (int)$regnaar);
 	print "<tr><td colspan=8><hr style=\"height: 10px; background-color: rgb(200, 200, 200);\"></td></tr>";
 	print "<tr><td colspan=\"5\">$r[firmanavn]</td><td colspan=\"2\" align=\"right\">Dato</td><td align=right> ".date('d-m-Y')."</td></tr>\n";
 	print "<tr><td colspan=\"5\">$r[addr1]</td><td colspan=\"2\" align=\"right\">".findtekst(804, $sprog_id).".</td><td align=right> $r[kontonr]</td></tr>\n";
@@ -539,7 +537,33 @@ $footer_til = date('Y-m-d', strtotime($footer_til));
 ###########
 
 
-function send_htmlmails($kontoantal, $konto_id, $email, $fra, $til) {
+/**
+ * The currency of a supplier's group: box3 of its creditor group (KG, not the customer group DG with the same
+ * number) in the active fiscal year, as kreditor/ordre.php reads it. DKK when the group has none.
+ *
+ * @param int $gruppe  adresser.gruppe of the supplier.
+ * @param int $regnaar The active fiscal year (grupper.fiscal_year).
+ * @return string The currency code.
+ */
+function creditorGroupCurrency(int $gruppe, int $regnaar): string {
+	$qtxt = "select box3 from grupper where art='KG' and kodenr='$gruppe' and fiscal_year = '$regnaar'";
+	$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+	$currency = $r ? trim((string)$r['box3']) : '';
+	return $currency !== '' ? $currency : 'DKK';
+}
+
+/**
+ * Mails each selected supplier its statement as an HTML attachment.
+ *
+ * @param int                $kontoantal The number of suppliers in the form.
+ * @param array<int, string> $konto_id   adresser.id per form row.
+ * @param array<int, string> $email      The recipient per form row.
+ * @param array<int, string> $fra        The period's start per form row (dd-mm-yyyy).
+ * @param array<int, string> $til        The period's end per form row (dd-mm-yyyy).
+ * @param int                $regnaar    The active fiscal year, for the supplier group's currency.
+ * @return array<int, string> The addresses a statement was sent to.
+ */
+function send_htmlmails($kontoantal, $konto_id, $email, $fra, $til, int $regnaar = 0) {
 	 
 	global $bgcolor,$bgcolor5,$brugernavn;
 	global $charset,$currentdate;
@@ -571,9 +595,7 @@ function send_htmlmails($kontoantal, $konto_id, $email, $fra, $til) {
 			$mailtext .= "<tr><td colspan=8><hr></td></tr>\n";
 			$mailtext .= "<tr><td colspan=\"8\" style=\"font-size:115%;font-weight:bold\">".findtekst(1803, $sprog_id)."</td></tr>\n";
 			$r = db_fetch_array(db_select("select * from adresser where id=$konto_id[$x]",__FILE__ . " linje " . __LINE__));
-			$r2 = db_fetch_array(db_select("select box3 from grupper where art='KG' and kodenr='" . (int)$r['gruppe'] . "'",__FILE__ . " linje " . __LINE__));
-			$kontovaluta[$x]=$r2['box3'];
-			if (!$kontovaluta[$x]) $kontovaluta[$x]='DKK';
+			$kontovaluta[$x]=creditorGroupCurrency((int)$r['gruppe'], (int)$regnaar);
 			$mailtext .= "<tr><td colspan=\"5\">$r[firmanavn]</td>";
 			$mailtext .= "<td colspan=\"2\" align=\"right\">".findtekst(804, $sprog_id).".</td><td align=right> $r[kontonr]</td></tr>\n";
 			$mailtext .= "<tr><td colspan=\"5\">$r[addr1]</td>";
