@@ -26,6 +26,8 @@
 //           the default.
 //       5 = optional: file the page's HTML is written to (an alert the page
 //           shows), also when a branch ends the request with exit().
+//       6 = optional journal note posted with Simulér/Bogfør (default 'chartest'), as
+//           live's runner takes it.
 //
 // Prints CHARTEST_PAGE_DONE on stdout if the include ran to completion.
 // (Some page branches exit() before that - the test asserts on DB state,
@@ -35,9 +37,10 @@
 // 20260723 CL/LH SD-601: created.
 // 20261117 CL/ASR Optional 4th argument: the session save path, for concurrent postings of one journal.
 // 20261119 CL/ASR Optional 5th argument: the page's HTML is written to that file, also when the page ends with exit(); an empty 4th argument is the default session save path. Modes preview-simuler and preview-bogfor open the preview without a POST.
+// 20261225 CL/MMR SST-1300 Optional 6th argument: the journal note the form posts (Bemærkning), as on live.
 
 if ($argc < 4) {
-    fwrite(STDERR, "usage: php run_bogfor_page.php <simuler|bogfor|preview-simuler|preview-bogfor> <kladde_id> <session_id> [<session_save_path> [<html file>]]\n");
+    fwrite(STDERR, "usage: php run_bogfor_page.php <simuler|bogfor|preview-simuler|preview-bogfor> <kladde_id> <session_id> [<session_save_path> [<html file> [<journal note>]]]\n");
     exit(2);
 }
 $mode = $argv[1];
@@ -63,7 +66,7 @@ $_GET['funktion'] = $funktion;
 if (!$preview) {
     $_POST['kladde_id'] = (string)$kladdeId;
     $_POST[$mode] = 'on';
-    $_POST['kladdenote'] = 'chartest';
+    $_POST['kladdenote'] = $argc > 6 ? $argv[6] : 'chartest';
 }
 
 ini_set('session.save_path', ($argv[4] ?? '') !== '' ? $argv[4] : sys_get_temp_dir());

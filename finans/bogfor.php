@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ---------------finans/bogfor.php---------- ver 5.1.1 --- 2026-12-10 ---
+// ---------------finans/bogfor.php---------- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -91,6 +91,7 @@
 //                The posting and simulation refusal alerts go through jsString(), so a text from a non-UTF8 database is not lost.
 // 20261208 CL/LH Bogfør prints a refusal through jsString() in a script block instead of addslashes() inside onLoad, so a Fakturanr such as &#39;);alert(1);// on a refused moved invoice is no longer run as script (review on PR #1199).
 // 20261210 CL/LH Simulér and Bogfør print a refusal through postingRefusalJs(): a UTF-8 message stays readable on a LATIN9 database and a LATIN9 one is not lost (Codex on the PR #1246 merge).
+// 20261225 CL/MMR SST-1300 Bogfør: the field Bemærkning holds the journal note escaped (htmlspecialchars), so a note with an apostrophe is no longer cut at it and saved cut by Bogfør.
 
 
 require_once dirname(__DIR__, 1) . '/includes/assist/RecordRules.php';
@@ -531,7 +532,7 @@ print "<form name=kassekladde action=bogfor.php?funktion=$funktion method=post>"
 if ($funktion=='bogfor') {
 	$query = db_select("select kladdenote from kladdeliste where id=$kladde_id",__FILE__ . " linje " . __LINE__);
 	$row = db_fetch_array($query);
-	print "<td align=center valign=\"top\" height=10px><center><b><font face=\"Helvetica, Arial, sans-serif\">Bem&aelig;rkning:&nbsp;</b><input type=text size=95 name=kladdenote value='$row[kladdenote]'></center></td>";
+	print "<td align=center valign=\"top\" height=10px><center><b><font face=\"Helvetica, Arial, sans-serif\">Bem&aelig;rkning:&nbsp;</b><input type=text size=95 name=kladdenote value=\"" . htmlspecialchars((string)$row['kladdenote'], ENT_QUOTES | ENT_SUBSTITUTE, $charset) . "\"></center></td>";
 	print "</tr><tr><td height=10px><hr></td></tr>";
 }
 $d_sum=0; $k_sum=0;
