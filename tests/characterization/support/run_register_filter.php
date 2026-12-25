@@ -6,10 +6,11 @@
 // table of register numbers (ordrer.felt_5 is text) in the caller-owned test tenant.
 //
 // argv: 1 = tenant database, 2 = what the clerk types in «Kasse», e.g. "1" or "1:3".
-// Prints one JSON line: the register numbers the filter keeps, sorted as numbers.
+// Prints one JSON line: the register numbers the filter keeps, sorted as numbers. PHP diagnostics go to stderr.
 //
 // History:
 // 20261225 CL/MMR SST-1305 Created.
+// 20261225 CL/MMR SST-1305 E_ALL after the bootstrap, diagnostics on stderr (review round 1).
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_register_filter.php <tenant_db> <filter>\n");
@@ -18,8 +19,10 @@ if ($argc < 3) {
 $tenantDb = $argv[1];
 $filter = $argv[2];
 require __DIR__ . '/bootstrap_ordrefunc.php';
-error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE & ~E_WARNING);
 ob_end_clean();
+error_reporting(E_ALL);
+ini_set('display_errors', 'stderr');
+ini_set('log_errors', '0');
 include_once dirname(__DIR__, 3) . '/includes/udvaelg.php';
 
 // The field type kassespor.php gives udvaelg() for «Kasse» (ordrer.felt_5).

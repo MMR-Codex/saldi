@@ -36,6 +36,7 @@
 // 20261206 GEM/LH Anchor std_func.php include on __DIR__.
 // 20261225 CL/MMR SST-1305 Field type HELTAL (udvaelg_heltal()) matches a whole number exactly and counts a range as numbers.
 //                 Kassespor's «Kasse» uses it: the text match from the start showed register 10-19 for 1, and 1:3 compared text.
+//                 Input that is not a whole number or range of whole numbers (1abc, 1.9, abc:3) matches nothing.
 //
 /*
  * The function 'udvaelg' generates a SQL WHERE condition based on the inputs.
@@ -58,22 +59,28 @@ if (!function_exists('udvaelg_heltal')) {
 	/**
 	 * The condition for field type HELTAL: a whole number matched exactly, or a range «from:to» counted as numbers,
 	 * written as a list of the numbers so it also works on a text column (ordrer.felt_5 holds the register number).
-	 * At most 1000 numbers from «from».
+	 * Each end must be a whole number of at most 9 digits; anything else (text, a fraction, a third end) matches nothing.
+	 * A reversed range is turned around, and at most 1000 numbers from the lower end are listed.
 	 *
 	 * @param string $tmp what the user typed, «,» and «;» already turned into «:»
 	 * @param string $key the column
-	 * @return string " and <key> in ('n', ...)"
+	 * @return string " and <key> in ('n', ...)", or " and 1 = 0" for input that is not a whole number or range
 	 */
 	function udvaelg_heltal($tmp, $key) {
-		$parts = explode(':', $tmp, 2);
-		$from = (int) trim($parts[0]);
-		$to = isset($parts[1]) ? (int) trim($parts[1]) : $from;
+		$parts = explode(':', $tmp);
+		$from = trim($parts[0]);
+		$to = trim((string) ifset($parts, 1, $from));
+		if (count($parts) > 2 || !preg_match('/^[0-9]{1,9}$/', $from) || !preg_match('/^[0-9]{1,9}$/', $to)) {
+			return " and 1 = 0";
+		}
+		$from = (int) $from;
+		$to = (int) $to;
 		if ($to < $from) {
 			list($from, $to) = array($to, $from);
 		}
-		$to = min($to, $from + 999);
+		$last = min($to, $from + 999);
 		$numbers = array();
-		for ($n = $from; $n <= $to; $n++) {
+		for ($n = $from; $n <= $last; $n++) {
 			$numbers[] = "'$n'";
 		}
 		return " and $key in (" . implode(',', $numbers) . ")";
