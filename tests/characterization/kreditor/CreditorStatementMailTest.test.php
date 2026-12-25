@@ -14,6 +14,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1278 Created.
+// 20261225 CL/MMR SST-1278 The creditor group's currency of the active fiscal year, when the next year has another (Codex round 1).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -92,5 +93,27 @@ final class CreditorStatementMailTest extends CharacterizationTestCase
 
         $this->assertStringContainsString('<td align=left> 10-03-' . (date('Y') - 1) . '&nbsp;</td>', $html, 'the first supplier\'s statement starts at its first open post');
         $this->assertStringContainsString('name="fra[2]" value="' . date('Y') . '-12-31"', $html, 'the second supplier has no posts of its own to start from');
+    }
+
+    /** A creditor group can have another currency in another fiscal year; the active year's counts (Codex round 1). */
+    public function test_the_currency_of_the_active_fiscal_year_is_used(): void
+    {
+        $creditor = self::creditorInCurrency('EUR');
+        $gruppe = (string)self::one('SELECT gruppe FROM adresser WHERE id = $1', [$creditor['id']])['gruppe'];
+        self::rows(
+            "INSERT INTO grupper (beskrivelse, kode, kodenr, art, box1, box2, box3, fiscal_year)
+             SELECT beskrivelse, kode, kodenr, art, box1, box2, 'USD', fiscal_year + 1 FROM grupper WHERE art = 'KG' AND kodenr = $1 AND fiscal_year = $2",
+            [$gruppe, self::$regnaar]
+        );
+        // Rewriting the active year's row puts it after next year's row in an unordered read.
+        self::rows("UPDATE grupper SET box3 = 'EUR' WHERE art = 'KG' AND kodenr = $1 AND fiscal_year = $2", [$gruppe, self::$regnaar]);
+        $first = self::one("SELECT box3 FROM grupper WHERE art = 'KG' AND kodenr = $1", [$gruppe]);
+        $this->assertSame('USD', $first['box3'], 'precondition: an unfiltered read finds next year\'s row first');
+        self::invoice($creditor, -500.00, date('Y') . '-01-15', '9302');
+
+        $html = self::open('kontoliste=' . $creditor['id'] . '&kontoantal=1&dato_fra=01-01-' . date('Y') . '&dato_til=31-12-' . date('Y'));
+
+        $this->assertStringContainsString('<td align=right>EUR</td>', $html, 'the active fiscal year\'s currency');
+        $this->assertStringNotContainsString('<td align=right>USD</td>', $html);
     }
 }
