@@ -1,5 +1,5 @@
 <?php
-// ---- includes/settings/rowHooks.php --- ver 5.1.1 --- 2026.12.04 ---
+// ---- includes/settings/rowHooks.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -38,6 +38,8 @@
 // 20261119 CL/ASR A new fiscal year no longer copies last year's warehouse rows (grupper art 'LG'), as the year card has not since SST-829, so a warehouse no longer gets a second row per year (p1-yearend-F2).
 //                 Its carry runs under the opening-balance carry's lock, taken before the transaction, so a carry in another session is waited for (p1-pos-close-R1).
 // 20261204 CL/LH Merge of master into #1199: Opret places the new year's opening with the signature of the merged includes/updateFollowingOpeningBalances.php.
+// 20261225 CL/MMR SST-1333 A new rate with posting regulates the open items in the currency by their amount times the rate change (1.000 EUR from 745 to 750 is 50 kr.); it took the amount as kroner and multiplied by both rates (7.365,77 kr.), and also moved items in kroner.
+//                 Each debtor and creditor group counts once, with the collective account of its row of the year in use, else of a row without a year; a group with a row in each fiscal year regulated its open items once per year.
 include_once(__DIR__ . '/virtualStorage.php');
 
 // ---------------------------------------------------------------- fiscal years (grupper art RA)
@@ -477,23 +479,43 @@ function settings_currency_rate_effect(int $gruppe, string $date, float $new, fl
 			$out['lines'][] = sprintf(st_txt(6598), $r['kontonr'], settings_money($diff), $diffAccount);
 		}
 	}
+	// The collective account of each debtor and creditor group: its row of the year in use, else a row without a year
+	// (older installs). Every fiscal year has its own group rows, so a group counted once per row regulated its open
+	// items once per year, and a row without a year must not add a second account to a group that has one this year.
+	$currencyAccounts = array();
 	foreach ($accounts as $a) {
-		$q = db_select("select art, kodenr from grupper where art in ('DG', 'KG') and box2 = '" . db_escape_string((string) $a['kontonr']) . "'", __FILE__ . " linje " . __LINE__);
-		while ($g = db_fetch_array($q)) {
-			// A debtor group's customers and a creditor group's suppliers (the old page looked at suppliers only).
-			$art = $g['art'] === 'DG' ? 'D' : 'K';
-			$q2 = db_select("select id, kontonr from adresser where art = '$art' and " . db_cast('gruppe', 'text') . " = '" . db_escape_string((string) $g['kodenr']) . "'", __FILE__ . " linje " . __LINE__);
-			while ($adr = db_fetch_array($q2)) {
-				$sum = 0.0;
-				$q3 = db_select("select amount, valutakurs from openpost where udlignet = '0' and konto_id = " . (int) $adr['id'], __FILE__ . " linje " . __LINE__);
-				while ($op = db_fetch_array($q3)) {
-					$rate = (float) $op['valutakurs'];
-					$sum += $rate > 0 ? (float) $op['amount'] * 100 / $rate : (float) $op['amount'];
+		$currencyAccounts[trim((string) $a['kontonr'])] = true;
+	}
+	$groupAccount = array();
+	$q = db_select("select art, kodenr, box2, fiscal_year from grupper where art in ('DG', 'KG') and (fiscal_year = " . (int) $regnaar . " or fiscal_year is null) order by id", __FILE__ . " linje " . __LINE__);
+	while ($g = db_fetch_array($q)) {
+		$key = $g['art'] . ':' . trim((string) $g['kodenr']);
+		$thisYear = $g['fiscal_year'] !== null && $g['fiscal_year'] !== '';
+		if (!isset($groupAccount[$key]) || ($thisYear && !$groupAccount[$key]['thisYear'])) {
+			$groupAccount[$key] = array('art' => $g['art'], 'kodenr' => trim((string) $g['kodenr']), 'box2' => trim((string) $g['box2']), 'thisYear' => $thisYear);
+		}
+	}
+	foreach ($groupAccount as $g) {
+		if (!isset($currencyAccounts[$g['box2']])) {
+			continue;
+		}
+		// A debtor group's customers and a creditor group's suppliers (the old page looked at suppliers only).
+		$art = $g['art'] === 'DG' ? 'D' : 'K';
+		$q2 = db_select("select id, kontonr from adresser where art = '$art' and " . db_cast('gruppe', 'text') . " = '" . db_escape_string($g['kodenr']) . "'", __FILE__ . " linje " . __LINE__);
+		while ($adr = db_fetch_array($q2)) {
+			// An open item's amount is in its own currency (amount * valutakurs / 100 is the value in kroner, as
+			// finans/bogfor.php reads it), so the open items in this currency move by their amount times the rate
+			// change. Items in kroner or another currency do not move with this rate.
+			$sum = 0.0;
+			$q3 = db_select("select amount, valuta from openpost where udlignet = '0' and konto_id = " . (int) $adr['id'], __FILE__ . " linje " . __LINE__);
+			while ($op = db_fetch_array($q3)) {
+				if (strtoupper(trim((string) $op['valuta'])) === strtoupper($code)) {
+					$sum += (float) $op['amount'];
 				}
-				$diff = round(($sum * $old / 100) * $new / 100 - $sum, 3);
-				if (abs($diff) >= 0.001) {
-					$out['openpost'][] = array('konto_id' => (int) $adr['id'], 'kontonr' => (string) $adr['kontonr'], 'diff' => $diff);
-				}
+			}
+			$diff = round($sum * ($new - $old) / 100, 3);
+			if (abs($diff) >= 0.001) {
+				$out['openpost'][] = array('konto_id' => (int) $adr['id'], 'kontonr' => (string) $adr['kontonr'], 'diff' => $diff);
 			}
 		}
 	}
