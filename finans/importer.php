@@ -51,6 +51,8 @@
 // 20261225 CL/MMR SST-1310 A cell in quotes after a cell without quotes keeps a separator in it, e.g. "Husleje, marts" or "1.250,50" in a comma file.
 //                 Vis split it, so the later cells moved one column right and the line was left out or imported with a wrong amount and date.
 // 20261225 CL/MMR SST-1310 Codex round 1: a closing quote may be followed by spaces before the separator, and a doubled quote in a quoted cell is one quote.
+// 20261225 CL/MMR SST-1310 Codex round 2: quoting is decoded once, when Vis reads the file, so Vis and Flyt keep a quote that is part of the text («"""F,123"""» is «"F,123"»).
+//                 Spaces may stand between a separator and the opening quote, and a quote after a separator that is never closed is read as before.
 @session_start();
 $s_id = session_id();
 $css = "../css/standard.css";
@@ -404,56 +406,76 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 				if ($charset == 'UTF-8' && $fileCharSet != 'UTF-8') {
 					$linje = mb_convert_encoding($linje, 'UTF-8', 'ISO-8859-1');
 				}
-				$anftegn = 0;
-				$felt = array();
-				$z = 0;
-				for ($x = 0; $x < strlen($linje); $x++) {
-					// Spaces between the closing quote of a quoted cell and the separator or the line end
-					$pad = ($anftegn && substr($linje, $x, 1) == '"') ? strspn($linje, ' ', $x + 1) : 0;
-					if ($x == 0 && substr($linje, $x, 1) == '"') {
-						$z++;
-						$anftegn = 1;
-						$felt[$z] = '';
-					} elseif ($x == 0 && substr($linje, $x, 1) == $splittegn) { #20130415
-						// SST-1293 the line starts with an empty cell: that is field 1. Before, the next cell became field 1 and
-						// the line moved a column left. A quote next opens field 2 in the branch below (quoted, like a cell
-						// further on); else this separator starts field 2.
-						$z = 1;
-						$felt[$z] = '';
-						if (substr($linje, $x + 1, 1) != '"') {
-							$z = 2;
-							$felt[$z] = '';
-						}
-					} elseif ($x == 0) {
-						$z++;
-						$felt[$z] = substr($linje, $x, 1);
-					} elseif (substr($linje, $x, 1) == '"' && substr($linje, $x - 1, 1) == $splittegn && !$anftegn) {
-						$z++;
-						$anftegn = 1;
-						$felt[$z] = '';
-					} elseif ($anftegn && substr($linje, $x, 1) == '"' && substr($linje, $x + 1, 1) == '"') {
-						// A doubled quote inside a quoted cell is one quote of the text, also right before a separator
-						$felt[$z] = $felt[$z] . '"';
-						$x++;
-					} elseif (substr($linje, $x, 1) == '"' && (substr($linje, $x + 1 + $pad, 1) == $splittegn || $x + $pad == strlen($linje) - 1)) {
-						$anftegn = 0;
-						$x += $pad; // the padding after the closing quote is not part of the cell
-						if (substr($linje, $x + 2, 1) == '"') {
-							$x++;
-						}
-						#					if ($x==strlen($linje)) $z--;
-					} elseif (!$anftegn && substr($linje, $x, 1) == $splittegn) {
-						$z++;
-						$felt[$z] = '';
-						if (substr($linje, $x + 1, 1) == '"') {
-							// The next cell is in quotes: a separator in it belongs to the cell until the closing quote
+				// SST-1310 Quoting is decoded here, once: Vis and Flyt read the cells as written. A quote that opens a cell
+				// after a separator (spaces between allowed) but is never closed does not take the rest of the line: the line
+				// is read again with that quote as before, a character skipped at the start of a plain cell.
+				$ikkeCiteret = array(); // positions of such unclosed quotes
+				do {
+					$anftegn = 0;
+					$aabnetVed = -1; // where the open quoted cell started, when a separator opened it
+					$felt = array();
+					$z = 0;
+					for ($x = 0; $x < strlen($linje); $x++) {
+						// Spaces between the closing quote of a quoted cell and the separator or the line end
+						$pad = ($anftegn && substr($linje, $x, 1) == '"') ? strspn($linje, ' ', $x + 1) : 0;
+						// Spaces between a separator and the quote that opens the next cell
+						$lead = (!$anftegn && substr($linje, $x, 1) == $splittegn) ? strspn($linje, ' ', $x + 1) : 0;
+						if ($x == 0 && substr($linje, $x, 1) == '"') {
+							$z++;
 							$anftegn = 1;
+							$aabnetVed = -1;
+							$felt[$z] = '';
+						} elseif ($x == 0 && substr($linje, $x, 1) == $splittegn) { #20130415
+							// SST-1293 the line starts with an empty cell: that is field 1, and this separator starts field 2.
+							// Before, the next cell became field 1 and the line moved a column left.
+							$z = 2;
+							$felt[1] = '';
+							$felt[$z] = '';
+							if (substr($linje, $x + 1 + $lead, 1) == '"' && !in_array($x + 1 + $lead, $ikkeCiteret)) {
+								// field 2 is in quotes
+								$anftegn = 1;
+								$aabnetVed = $x + 1 + $lead;
+								$x += 1 + $lead;
+							}
+						} elseif ($x == 0) {
+							$z++;
+							$felt[$z] = substr($linje, $x, 1);
+						} elseif (substr($linje, $x, 1) == '"' && substr($linje, $x - 1, 1) == $splittegn && !$anftegn) {
+							$z++;
+							$anftegn = 1;
+							$aabnetVed = -1;
+							$felt[$z] = '';
+						} elseif ($anftegn && substr($linje, $x, 1) == '"' && substr($linje, $x + 1, 1) == '"') {
+							// A doubled quote inside a quoted cell is one quote of the text, also right before a separator
+							$felt[$z] = $felt[$z] . '"';
 							$x++;
+						} elseif (substr($linje, $x, 1) == '"' && (substr($linje, $x + 1 + $pad, 1) == $splittegn || $x + $pad == strlen($linje) - 1)) {
+							$anftegn = 0;
+							$x += $pad; // the padding after the closing quote is not part of the cell
+							if (substr($linje, $x + 2, 1) == '"') {
+								$x++;
+							}
+							#					if ($x==strlen($linje)) $z--;
+						} elseif (!$anftegn && substr($linje, $x, 1) == $splittegn) {
+							$z++;
+							$felt[$z] = '';
+							if (substr($linje, $x + 1 + $lead, 1) == '"' && !in_array($x + 1 + $lead, $ikkeCiteret)) {
+								// The next cell is in quotes: a separator in it belongs to the cell until the closing quote
+								$anftegn = 1;
+								$aabnetVed = $x + 1 + $lead;
+								$x += 1 + $lead;
+							} elseif (!$lead && substr($linje, $x + 1, 1) == '"') {
+								$x++; // an unclosed quote right after the separator is skipped, as before
+							}
+						} else {
+							$felt[$z] = $felt[$z] . substr($linje, $x, 1);
 						}
-					} else {
-						$felt[$z] = $felt[$z] . substr($linje, $x, 1);
 					}
-				}
+					$igen = ($anftegn && $aabnetVed >= 0);
+					if ($igen) {
+						$ikkeCiteret[] = $aabnetVed;
+					}
+				} while ($igen);
 				if ($z > $feltantal) {
 					$feltantal = $z - 1;
 				}
@@ -577,10 +599,7 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 				$felt = explode($splitter, $linje);
 				for ($y = 0; $y <= $feltantal; $y++) {
 					$navn = (string)ifset($feltnavn, $y, ''); // a column without a choice
-					$felt[$y] = trim(if_isset($felt[$y]));
-					if ((substr($felt[$y], 0, 1) == '"') && (substr($felt[$y], -1) == '"')) {
-						$felt[$y] = substr($felt[$y], 1, strlen($felt[$y]) - 2);
-					}
+					$felt[$y] = trim(if_isset($felt[$y])); // SST-1310 already unquoted when the file was read: a quote left is text
 					if ($navn == 'dato') {
 						$felt[$y] = str_replace(".", "-", $felt[$y]);
 					}
@@ -684,10 +703,7 @@ function flyt_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bila
 				$felt = array();
 				$felt = explode($splitter, $linje);
 				for ($y = 0; $y < $feltantal; $y++) {
-					(isset($felt[$y])) ? $felt[$y] = trim($felt[$y]) : $felt[$y] = NULL;
-					if ((substr($felt[$y], 0, 1) == '"') && (substr($felt[$y], -1) == '"')) {
-						$felt[$y] = substr($felt[$y], 1, strlen($felt[$y]) - 2);
-					}
+					(isset($felt[$y])) ? $felt[$y] = trim($felt[$y]) : $felt[$y] = NULL; // SST-1310 already unquoted by Vis: a quote left is text
 					if ($feltnavn[$y] == 'dato') {
 						#						$felt[$y]=datotjek($datoformat,$felt[$y]); # Udkommenteret 20180611
 					}
