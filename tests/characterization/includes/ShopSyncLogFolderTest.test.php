@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 // tests/characterization/includes/ShopSyncLogFolderTest.test.php
@@ -9,10 +10,13 @@ use PHPUnit\Framework\TestCase;
 // SST-1263: sync_shop_price() and sync_shop_vare() in includes/std_func.php write their log to temp/<db>/rest_api.log.
 // When that folder was missing (temp/ itself missing, as in a new installation or a fresh checkout), fopen() returned
 // false and the first fwrite() ended the request with a TypeError: Gem on the item card calls sync_shop_price() for
-// every item, also in an account without a webshop. They now make temp/ and temp/<db> (shopSyncLogFolder(),
-// sharedDirectory()) and log to memory when the folder cannot be made.
+// an item without stock control, also in an account without a webshop. They now make temp/ and temp/<db>
+// (shopSyncLogFolder(), sharedDirectory()) and log to memory when temp/<db> is not a folder (a file in the way, or a
+// database name with a path in it).
 // The functions are lifted out of std_func.php by token and run in their own namespace with __DIR__ pointing into a
-// scratch installation, whose stubs answer an account without a webshop (no grupper row art API).
+// scratch installation, whose stubs answer an account without a webshop (no grupper row art API). Each case runs in
+// the system temp folder and inside the checkout, with and without a configured shared group
+// (SALDI_SHARED_FILE_GROUP), so both of sharedDirectory()'s branches are met where the folders allow it.
 //
 // History:
 // 20261225 CL/MMR SST-1263 Created.
@@ -22,8 +26,14 @@ final class ShopSyncLogFolderTest extends TestCase
     private const NS = 'ShopSyncLogFolderFixture';
     private const DB = 'shopsynclog_1';
 
-    /** @var string Scratch installation root: includes/ is where the lifted functions think they live. */
-    private static $root = '';
+    /** @var string The scratch installation's includes/ folder, which the lifted functions take for their __DIR__. */
+    public static $includesDir = '';
+
+    /** @var string Scratch installation root of the current case. */
+    private $root = '';
+
+    /** @var string|false SALDI_SHARED_FILE_GROUP before the case. */
+    private $group = false;
 
     /** @var list<string> Warnings raised by the last call. */
     private $warnings = array();
@@ -31,8 +41,6 @@ final class ShopSyncLogFolderTest extends TestCase
     public static function setUpBeforeClass(): void
     {
         require_once self::ROOT . '/includes/sharedFile.php'; // sharedDirectory()
-        self::$root = sys_get_temp_dir() . '/shop_sync_log_' . bin2hex(random_bytes(4));
-        mkdir(self::$root . '/includes', 0700, true);
         if (!function_exists(self::NS . '\sync_shop_price')) {
             $source = (string)file_get_contents(self::ROOT . '/includes/std_func.php');
             $code = '';
@@ -43,58 +51,123 @@ final class ShopSyncLogFolderTest extends TestCase
                 }
                 $code .= $function;
             }
-            $code = str_replace('__DIR__', var_export(self::$root . '/includes', true), $code);
+            $code = str_replace('__DIR__', '\\' . self::class . '::$includesDir', $code);
             eval('namespace ' . self::NS . ';' . self::STUBS . $code);
-        }
-    }
-
-    public static function tearDownAfterClass(): void
-    {
-        self::clean();
-        if (is_dir(self::$root . '/includes')) {
-            rmdir(self::$root . '/includes');
-        }
-        if (is_dir(self::$root)) {
-            rmdir(self::$root);
         }
     }
 
     protected function setUp(): void
     {
-        self::clean();
+        $this->group = getenv('SALDI_SHARED_FILE_GROUP');
         $GLOBALS['db'] = self::DB;
     }
 
-    /** The reported case: no temp/ at all. The folder is made and the sync answers as for any account without a webshop. */
-    public function testThePriceSyncMakesTheMissingFolderAndAnswers(): void
+    protected function tearDown(): void
     {
-        self::assertSame('no api', $this->call('sync_shop_price', 7));
-        self::assertDirectoryExists(self::$root . '/temp/' . self::DB);
-        self::assertStringContainsString('no api', (string)file_get_contents(self::$root . '/temp/' . self::DB . '/rest_api.log'));
+        putenv($this->group === false ? 'SALDI_SHARED_FILE_GROUP' : 'SALDI_SHARED_FILE_GROUP=' . $this->group);
+        if ($this->root !== '') {
+            self::remove($this->root);
+        }
     }
 
-    public function testTheStockSyncMakesTheMissingFolderAndAnswers(): void
+    /** @return array<string, array{string, bool}> where the scratch installation is, and whether a shared group is configured */
+    public static function places(): array
     {
-        self::assertSame('no api', $this->call('sync_shop_vare', 7, 0, 1));
-        self::assertStringContainsString('no api', (string)file_get_contents(self::$root . '/temp/' . self::DB . '/rest_api.log'));
+        return array(
+            'system temp'               => array('system', false),
+            'system temp, shared group' => array('system', true),
+            'checkout'                  => array('checkout', false),
+            'checkout, shared group'    => array('checkout', true),
+        );
     }
 
-    /** temp/ cannot be made (a file is in its place): both syncs log to memory and still answer. */
-    public function testAFolderThatCannotBeMadeIsLoggedToMemory(): void
+    /** The reported case: no temp/ at all. The folders are made and both syncs answer as for an account without a webshop. */
+    #[DataProvider('places')]
+    public function testTheSyncsMakeTheMissingFolderAndAnswer(string $place, bool $group): void
     {
-        file_put_contents(self::$root . '/temp', 'not a folder');
+        $this->install($place, $group);
+
         self::assertSame('no api', $this->call('sync_shop_price', 7));
+        self::assertSame(array(), $this->warnings, 'no warning');
+        self::assertDirectoryExists($this->root . '/temp/' . self::DB);
         self::assertSame('no api', $this->call('sync_shop_vare', 7, 0, 1));
-        self::assertFileDoesNotExist(self::$root . '/temp/' . self::DB . '/rest_api.log');
+        self::assertSame(array(), $this->warnings, 'no warning');
+        self::assertSame(2, substr_count((string)file_get_contents($this->root . '/temp/' . self::DB . '/rest_api.log'), 'no api'), 'both syncs logged to the file');
+    }
+
+    /** @return array<string, array{string, bool, string}> the places, each with a file where temp/ or temp/<db> should be */
+    public static function blockedPlaces(): array
+    {
+        $cases = array();
+        foreach (self::places() as $label => $place) {
+            foreach (array('temp', 'temp/' . self::DB) as $blocked) {
+                $cases["$label, file at $blocked"] = array($place[0], $place[1], $blocked);
+            }
+        }
+        return $cases;
+    }
+
+    /** A file in the way of a folder: it is left as it is, both syncs log to memory and answer, with no warning. */
+    #[DataProvider('blockedPlaces')]
+    public function testAFileInTheWayIsLeftAndTheLogGoesToMemory(string $place, bool $group, string $blocked): void
+    {
+        $this->install($place, $group);
+        if ($blocked !== 'temp') {
+            mkdir($this->root . '/temp', 0700);
+        }
+        file_put_contents($this->root . '/' . $blocked, 'not a folder');
+
+        foreach (array(array('sync_shop_price', 7), array('sync_shop_vare', 7, 0, 1)) as $call) {
+            self::assertSame('no api', $this->call(...$call), $call[0]);
+            self::assertSame(array(), $this->warnings, $call[0] . ': no warning');
+        }
+        self::assertSame('not a folder', file_get_contents($this->root . '/' . $blocked), 'the file in the way is unchanged');
     }
 
     /** An existing folder is used as before. */
-    public function testAnExistingFolderIsUsed(): void
+    #[DataProvider('places')]
+    public function testAnExistingFolderIsUsed(string $place, bool $group): void
     {
-        mkdir(self::$root . '/temp/' . self::DB, 0700, true);
+        $this->install($place, $group);
+        mkdir($this->root . '/temp/' . self::DB, 0700, true);
+
         self::assertSame('no api', $this->call('sync_shop_price', 7));
         self::assertSame(array(), $this->warnings);
-        self::assertStringContainsString('no api', (string)file_get_contents(self::$root . '/temp/' . self::DB . '/rest_api.log'));
+        self::assertStringContainsString('no api', (string)file_get_contents($this->root . '/temp/' . self::DB . '/rest_api.log'));
+    }
+
+    /** @return array<string, array{string}> database names that are not one folder name */
+    public static function namesThatAreNotFolders(): array
+    {
+        return array('empty' => array(''), 'dot' => array('.'), 'dot dot' => array('..'), 'path' => array('a/b'));
+    }
+
+    /** A database name with a path in it makes nothing on disk; the syncs log to memory. */
+    #[DataProvider('namesThatAreNotFolders')]
+    public function testANameThatIsNotAFolderWritesNothingToDisk(string $db): void
+    {
+        $this->install('system', false);
+        $GLOBALS['db'] = $db;
+
+        self::assertSame('no api', $this->call('sync_shop_price', 7));
+        self::assertSame('no api', $this->call('sync_shop_vare', 7, 0, 1));
+        self::assertSame(array(), $this->warnings);
+        self::assertFileDoesNotExist($this->root . '/temp', 'nothing is made');
+    }
+
+    /** A scratch installation (only includes/) in the system temp folder or inside the checkout, with or without a shared group. */
+    private function install(string $place, bool $group): void
+    {
+        $base = $place === 'system' ? sys_get_temp_dir() : dirname(__DIR__);
+        $this->root = $base . '/.shop_sync_log_' . bin2hex(random_bytes(4));
+        mkdir($this->root . '/includes', 0775, true);
+        self::$includesDir = $this->root . '/includes';
+        if ($group && function_exists('posix_getgrgid')) {
+            $name = posix_getgrgid(posix_getegid());
+            putenv('SALDI_SHARED_FILE_GROUP=' . ($name['name'] ?? ''));
+        } else {
+            putenv('SALDI_SHARED_FILE_GROUP');
+        }
     }
 
     /**
@@ -119,22 +192,18 @@ final class ShopSyncLogFolderTest extends TestCase
         }
     }
 
-    /** Removes what a test left in the scratch installation (temp/ as a folder or as a file). */
-    private static function clean(): void
+    /** Removes the scratch installation. */
+    private static function remove(string $path): void
     {
-        $temp = self::$root . '/temp';
-        if (is_file($temp)) {
-            unlink($temp);
-            return;
-        }
-        if (is_dir($temp . '/' . self::DB)) {
-            foreach (glob($temp . '/' . self::DB . '/*') ?: array() as $file) {
-                unlink($file);
+        if (is_dir($path) && !is_link($path)) {
+            foreach (scandir($path) ?: array() as $entry) {
+                if ($entry !== '.' && $entry !== '..') {
+                    self::remove($path . '/' . $entry);
+                }
             }
-            rmdir($temp . '/' . self::DB);
-        }
-        if (is_dir($temp)) {
-            rmdir($temp);
+            rmdir($path);
+        } elseif (file_exists($path) || is_link($path)) {
+            unlink($path);
         }
     }
 

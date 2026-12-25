@@ -150,7 +150,7 @@
 //                An item whose only row had warehouse 0 or NULL or variant NULL got a second row, and the readers counted both.
 //                As set_warehouse_stock() in lager/optalling.php, the stock is what those rows hold together, the first gets the new stock and the warehouse and variant set, and the others 0.
 // 20261218 CL/MMR SST-1183 Stop get_next_invoice_number() from printing debug output for revisor logins.
-// 20261225 CL/MMR SST-1263 sync_shop_price() and sync_shop_vare() make temp/<db> (and temp/) when it is missing (shopSyncLogFolder()), and log to memory when it cannot be made.
+// 20261225 CL/MMR SST-1263 sync_shop_price() and sync_shop_vare() make temp/<db> (and temp/) when it is missing (shopSyncLogFolder()), and log to memory when it is not a folder (a file in the way, a name with a path).
 //                 Before, fopen() returned false there and the first fwrite() ended the request with a TypeError, e.g. on Gem on the item card.
 include(__DIR__ . '/stdFunc/dkDecimal.php');
 include(__DIR__ . '/stdFunc/nrCast.php');
@@ -2121,10 +2121,10 @@ if (!function_exists('shopSyncLogFolder')) {
 	/**
 	 * Makes the account's temp folder (temp/<db>) that sync_shop_price() and sync_shop_vare() write their log in, and
 	 * temp/ itself, when they are missing (a new installation, a cleaned temp folder). sharedDirectory() makes them as
-	 * includes/db_query.php does for the account's other logs.
+	 * includes/db_query.php does for the account's other logs. Something else in the way (a file) is left alone.
 	 *
-	 * @param string $db The account database (the session's $db).
-	 * @return bool Whether temp/<db> exists now; when it does not, the caller logs to memory.
+	 * @param string $db The account database (the session's $db); a name with a path in it is refused.
+	 * @return bool Whether temp/<db> is a folder now; when it is not, the caller logs to memory.
 	 */
 	function shopSyncLogFolder($db) {
 		$db = (string)$db;
@@ -2136,13 +2136,15 @@ if (!function_exists('shopSyncLogFolder')) {
 			require_once __DIR__ . '/sharedFile.php';
 		}
 		// sharedDirectory() answers whether the shared permissions could be set too; only whether the folder is there matters here
-		if (!is_dir($temp)) {
-			sharedDirectory($temp);
+		foreach (array($temp, "$temp/$db") as $folder) {
+			if (!file_exists($folder) && !is_link($folder)) {
+				sharedDirectory($folder);
+			}
+			if (!is_dir($folder)) {
+				return false;
+			}
 		}
-		if (is_dir($temp) && !is_dir("$temp/$db")) {
-			sharedDirectory("$temp/$db");
-		}
-		return is_dir("$temp/$db");
+		return true;
 	}
 }
 
@@ -2153,8 +2155,7 @@ if(!function_exists("sync_shop_price")){
 	  $shop_id = $rand = ''; # never assigned in this function, kept empty as in the original url
 	  $failed = 0;
 	  $api_fil =$api_fil2=$api_fil3= NULL;
-	  shopSyncLogFolder($db);
-	  $log = fopen(__DIR__ . "/../temp/$db/rest_api.log", "a");
+	  $log = shopSyncLogFolder($db) ? fopen(__DIR__ . "/../temp/$db/rest_api.log", "a") : false;
 	  if (!$log) {
 		$log = fopen('php://memory', 'a'); // the price sync does not depend on its log
 	  }
@@ -2242,8 +2243,7 @@ if (!function_exists('sync_shop_vare')) {
 		$costPrice = 0;
 		$failed = 0;
 		$api_fil =$api_fil2=$api_fil3= NULL;
-		shopSyncLogFolder($db);
-		$log = fopen(__DIR__ . "/../temp/$db/rest_api.log", "a");
+		$log = shopSyncLogFolder($db) ? fopen(__DIR__ . "/../temp/$db/rest_api.log", "a") : false;
 		if (!$log) {
 			$log = fopen('php://memory', 'a'); // the stock sync does not depend on its log
 		}
