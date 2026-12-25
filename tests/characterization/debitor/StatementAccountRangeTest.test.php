@@ -12,11 +12,12 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  *
  * Pins: the statement of a range of numeric accounts holds the accounts whose number lies in the range as a number,
  * in the account card's order (by account number as text), and not an account whose number only sorts inside it as text;
- * a single account is printed as before.
+ * long account numbers (16 digits and longer than PHP_INT_MAX) are compared exactly; a single account is printed as before.
  * The print runs as a child process (support/run_kontoprint_range.php).
  *
  * History:
  * 20261225 CL/MMR SST-1329 Created.
+ * 20261225 CL/MMR SST-1329 Long account numbers at both bounds (Codex round 1).
  */
 final class StatementAccountRangeTest extends CharacterizationTestCase
 {
@@ -59,6 +60,30 @@ final class StatementAccountRangeTest extends CharacterizationTestCase
 		}
 
 		$this->assertSame(['12', '20', '5'], $this->printRange('5', '20', ['20', '5', '12', '100']), 'as text, 5, 12 and 20 do not lie between 5 and 20 (and nothing was printed); the order is the account card\'s (by account number as text)');
+	}
+
+	/** @return array<string, array{string, string, list<string>, list<string>}> from, to, the accounts made, the accounts expected */
+	public static function longNumbers(): array
+	{
+		return [
+			'upper bound, 16 digits' => ['9007199254740991', '9007199254740992', ['9007199254740991', '9007199254740992', '9007199254740993'], ['9007199254740991', '9007199254740992']],
+			'lower bound, 16 digits' => ['9007199254740992', '9007199254740993', ['9007199254740991', '9007199254740992', '9007199254740993'], ['9007199254740992', '9007199254740993']],
+			'longer than PHP_INT_MAX' => ['92233720368547758071', '92233720368547758072', ['92233720368547758070', '92233720368547758071', '92233720368547758072', '92233720368547758073'], ['92233720368547758071', '92233720368547758072']],
+		];
+	}
+
+	/**
+	 * @param list<string> $made
+	 * @param list<string> $expected
+	 */
+	#[\PHPUnit\Framework\Attributes\DataProvider('longNumbers')]
+	public function test_a_range_of_long_account_numbers_is_exact(string $from, string $to, array $made, array $expected): void
+	{
+		foreach ($made as $kontonr) {
+			$this->debtorWithPost($kontonr);
+		}
+
+		$this->assertSame($expected, $this->printRange($from, $to, $made), 'long account numbers are compared exactly, not rounded as floats');
 	}
 
 	public function test_a_single_account_is_printed_as_before(): void
