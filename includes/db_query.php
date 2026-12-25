@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/db_query.php ---ver 5.1.1 ----2026-12-10--------------
+// --- includes/db_query.php ---ver 5.1.1 ----2026-12-25--------------
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -110,6 +110,8 @@
 // 20261210 CDX/NTR Keep live database error handling and route query logs and markers through the scoped logger.
 // 20261210 CDX/NTR Create tenant runtime directories independently of the application log location check.
 // 20261210 CDX/NTR Use shared runtime directory creation as a fallback for external temp storage.
+// 20261225 CL/MMR SST-1307 tbl_exists(): on PostgreSQL a missing table returns 0 without reading a field of the empty result, as on master (SST-1058).
+//                 The new period check in kreditor/bogfor.php printed a warning on a database without moms_periode_luk.
 
 require_once __DIR__ . '/sharedFile.php';
 require_once __DIR__ . '/applicationLog.php';
@@ -916,7 +918,7 @@ if (!function_exists('tbl_exists')) {
 		} else {
 			$qtxt="SELECT tablename FROM pg_tables where tablename='$table'";
 			$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
-			($r['tablename'])?$tbl_exists=1:$tbl_exists=0;
+			($r && $r['tablename'])?$tbl_exists=1:$tbl_exists=0;
 		}
 		return($tbl_exists);
 	}
