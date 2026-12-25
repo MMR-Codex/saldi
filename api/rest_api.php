@@ -118,6 +118,7 @@
 //                It used to write two blank 0-kr lines and answer their id, so the order stayed a 0.00 kr offer the user took for junk (pos_52, 2026-12-09); a client may ignore the answer, hence the note.
 //                A line without an identity (description only) is a text line as before. The "eksisterer ikke" log line names what the shop sent.
 // 20261225 CL/MMR SST-1250 insert_shop_orderline(): when opret_ordrelinje() refuses the line for a VAT code without a VAT account, the answer is its reason (UTF-8), not the id of an earlier line of the same item on the order (which looked like the line was added).
+// 20261225 CL/MMR SST-1256 insert_shop_orderline(): when opret_ordrelinje() refuses the line for any other reason (it returns the reason as text, e.g. «Brug stregkode ved variant_varer», an item without an item group, a price above the limit), the answer is that reason (UTF-8, converted from the connection's encoding), not the id of an earlier line of the same item on the order (or null), which looked like the line was added.
 
 
 date_default_timezone_set('Europe/Copenhagen');
@@ -885,6 +886,13 @@ function insert_shop_orderline($brugernavn,$ordre_id,$shop_vare_id,$shop_varenr,
 		if ($GLOBALS['opretOrdrelinjeRefusal'] !== '') { // SST-1250 refused (a VAT code without a VAT account): answer the reason (UTF-8), not the id of an earlier line of the item
 			fwrite($log,__line__." No line: " . $GLOBALS['opretOrdrelinjeRefusal'] . "\n");
 			return $GLOBALS['opretOrdrelinjeRefusal'];
+		}
+		if (is_string($lineSum) && $lineSum !== '' && !is_numeric($lineSum)) { // SST-1256 refused for another reason (opret_ordrelinje() returns its reason as text, a line's amount when it adds one): answer the reason, not the id of an earlier line of the item
+			fwrite($log,__line__." No line: $lineSum\n");
+			global $connection, $db_encode, $db_type;
+			$utf8Connection = ($db_type == 'mysql' || $db_type == 'mysqli') ? ($db_encode == 'UTF8') : (pg_client_encoding($connection) == 'UTF8'); // as db_normalize_encoding() decides it
+			// The reason's literals are ASCII and its item number and texts (findtekst()) are in the connection's encoding, so it is converted from that, not guessed from the bytes
+			return $utf8Connection ? mb_scrub($lineSum, 'UTF-8') : mb_convert_encoding($lineSum, 'UTF-8', 'ISO-8859-15');
 		}
 		$qtxt = "select max(id) as id from ordrelinjer where ordre_id = '$ordre_id' and vare_id = '" . (int)$vare_id . "'";
 		fwrite($log,__line__." $qtxt\n");
