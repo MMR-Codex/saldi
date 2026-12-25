@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/productLookup.php --- ver 5.1.1 --- 2026-11-26 ---
+// --- debitor/productLookup.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -46,6 +46,7 @@
 // 20261126 CDX/NTR Render UTF-8 catalogue strings as entities on legacy pages and submit item numbers explicitly as UTF-8.
 // 20261126 CDX/NTR Keep creation responses free of classic-menu and stale-tenant output before status headers.
 // 20261126 CDX/NTR Decode browser search fields in their submitted charset and retain database-encoded order fallbacks.
+// 20261225 CL/MMR SST-1309 The seller («Vor ref») is escaped before the department lookups: an apostrophe failed both with an SQL error.
 @session_start();
 $s_id = session_id();
 $priceListPost = $_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['plVarenr']);
@@ -213,10 +214,11 @@ if ($id) {
 // Get department and warehouse info
 $afd = 0;
 if (!$afd && $ref) {
-    $qtxt = "select ansatte.afd from ansatte where navn='$ref'";
+    $qref = db_escape_string($ref); // «Vor ref» may hold an apostrophe, e.g. O'Hara
+    $qtxt = "select ansatte.afd from ansatte where navn='$qref'";
     ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) ? $afd = $r['afd'] : $afd = 0;
     if (!$afd) {
-        $qtxt = "select ansat_id from brugere where brugernavn='$ref'";
+        $qtxt = "select ansat_id from brugere where brugernavn='$qref'";
         ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) ? $ansat_id = $r['ansat_id'] : $ansat_id = 0;
         $qtxt = "select afd from ansatte where id='$ansat_id'";
         ($ansat_id && $r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) ? $afd = $r['afd'] : $afd = 0;
