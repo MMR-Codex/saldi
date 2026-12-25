@@ -9,7 +9,7 @@
 // Requires the docker-compose stack - skips cleanly otherwise.
 //
 // History:
-// 20261225 CL/MMR SST-1294 Created.
+// 20261225 CL/MMR SST-1294 Created; also from a page two folders down (Codex round 1).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -54,17 +54,42 @@ final class SqlGuardSessionEndTest extends CharacterizationTestCase
         return (int)$row['n'];
     }
 
-    public function test_a_refused_query_ends_the_session_and_goes_to_the_login_page(): void
+    /** @return array<string, array{0:string}> the page's folder below the installation */
+    public static function folders(): array
+    {
+        return [
+            'a page one folder down' => ['debitor'],
+            'a page two folders down' => ['debitor/pos_ordre_includes'],
+        ];
+    }
+
+    /** The path a relative URL in a page at $requestPath leads to. */
+    private static function resolve(string $requestPath, string $url): string
+    {
+        $parts = explode('/', trim(dirname($requestPath), '/'));
+        foreach (explode('/', $url) as $segment) {
+            if ($segment === '..') {
+                array_pop($parts);
+            } elseif ($segment !== '.' && $segment !== '') {
+                $parts[] = $segment;
+            }
+        }
+        return '/' . implode('/', $parts);
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('folders')]
+    public function test_a_refused_query_ends_the_session_and_goes_to_the_login_page(string $folder): void
     {
         self::seedSession();
         $this->assertSame(1, self::sessionRows(self::SESSION), 'precondition: the second login exists');
 
-        $result = self::runChild('run_sql_guard.php', [self::SESSION]);
+        $result = self::runChild('run_sql_guard.php', [self::SESSION, $folder]);
 
+        $this->assertSame(0, $result['exit'], 'the request ends without a fatal error: ' . $result['stderr'] . substr($result['stdout'], -400));
         $this->assertStringContainsString('SQL injection registreret', $result['stdout']);
         $this->assertStringNotContainsString('CHARTEST_GUARD_PASSED', $result['stdout'], 'the refused query does not continue');
-        $this->assertSame(0, $result['exit'], 'the request ends without a fatal error: ' . $result['stderr'] . substr($result['stdout'], -400));
-        $this->assertStringContainsString('URL=../index/index.php', $result['stdout'], 'the browser is sent to the login page');
+        $this->assertSame(1, preg_match('/http-equiv="refresh" content="0;URL=([^"]+)"/', $result['stdout'], $m), 'the browser is sent on');
+        $this->assertSame('/saldi/index/index.php', self::resolve("/saldi/$folder/page.php", $m[1]), 'the login page');
         $this->assertSame(0, self::sessionRows(self::SESSION), 'the session is ended');
         $this->assertSame(1, self::sessionRows(CharacterizationEnv::sessionId()), 'other sessions stay');
     }

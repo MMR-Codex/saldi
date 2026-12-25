@@ -107,7 +107,7 @@
 //                A caller that compares text with values read back can convert it once and escape it with false.
 // 20261215 CDX/NTR Clarify and clear the LIKE scanner's token context after quoted SQL operands.
 // 20261217 CL/MMR SST-1058 tbl_exists(): on PostgreSQL a missing table returns 0 without reading a field of the empty result (a refused POST printed a warning on an administration database without audit_log). Same line as SD-831 (PR #1139).
-// 20261225 CL/MMR SST-1294 injecttjek(): ends the session with db_modify() on the master database, as includes/online.php does; it called $db_modify(), a variable that does not exist, so the request stopped with a fatal error and the session stayed. connect.php is included by __DIR__.
+// 20261225 CL/MMR SST-1294 injecttjek(): ends the session with db_modify() on the master database, as includes/online.php does; it called $db_modify(), a variable that does not exist, so the request stopped with a fatal error and the session stayed. connect.php is included by __DIR__, and the login page is reached by get_relative() from a page at any folder depth.
 require_once __DIR__ . '/sharedFile.php';
 
 if (!function_exists('get_relative')) {
@@ -985,7 +985,7 @@ if (!function_exists('injecttjek')) {
 					$s_id=session_id();
 					include(__DIR__ . '/connect.php');
 					db_modify("delete from online where session_id = '" . db_escape_string($s_id) . "'", __FILE__ . " linje " . __LINE__, true); # the session row is in the master database; $db_modify() did not exist (fatal error)
-					print "<meta http-equiv=\"refresh\" content=\"0;URL=../index/index.php\">";
+					print "<meta http-equiv=\"refresh\" content=\"0;URL=" . get_relative() . "index/index.php\">"; # the login page from any folder depth, as the temp paths above
 					exit;
 				}
 			} 
