@@ -33,7 +33,7 @@ final class ProductCardNewVariantTest extends CharacterizationTestCase
 	public static function setUpBeforeClass(): void
 	{
 		parent::setUpBeforeClass();
-		self::$temp = RepoTempSnapshot::take(array(CharacterizationEnv::testDb()));
+		self::$temp = RepoTempSnapshot::take();
 		// As includes/opdat_4.0.php leaves it on an updated ledger: a variant of two types is stored as "id<TAB>id".
 		self::rows('ALTER TABLE variant_varer ALTER COLUMN variant_type TYPE VARCHAR(100)');
 	}

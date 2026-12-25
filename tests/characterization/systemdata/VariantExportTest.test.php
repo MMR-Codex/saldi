@@ -35,7 +35,7 @@ final class VariantExportTest extends CharacterizationTestCase
 	public static function setUpBeforeClass(): void
 	{
 		parent::setUpBeforeClass();
-		self::$temp = RepoTempSnapshot::take(array(CharacterizationEnv::testDb()));
+		self::$temp = RepoTempSnapshot::take();
 		$file = self::exportFile();
 		self::$previousExport = is_file($file) ? (string) file_get_contents($file) : null;
 
