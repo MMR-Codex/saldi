@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- debitor/ordre.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -317,6 +317,7 @@
 // 20261218 CL/MMR Merged master into MB-178.
 // 20261223 CL/MMR SST-1063 Review: the alert for a line that could not be added converts its text from ISO-8859-15 only when it is not valid UTF-8.
 //                 The UTF-8 literals from opret_ordrelinje() (e.g. «Der kan ikke tilføjes linjer i en bogført ordre») so keep their æøå on a LATIN9 ledger.
+// 20261225 CL/MMR SST-1337 Del ordre: the remainder line of a partly delivered line keeps its variant and warehouse, so a variant item's remainder can be delivered and invoiced.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -3865,7 +3866,7 @@ if ($b_submit == 'del_ordre') {
 			#        if ($r1=db_fetch_array(db_select("select gruppe from varer where id = '$vare_id[$x]'"))) {
 			#          if ($r2=db_fetch_array(db_select("select box7 from grupper where art = 'VG' and kodenr = '$r1[gruppe]'"))) {$momsfri[$x] = $r2['box7'];}
 			#        }
-			$r3 = db_fetch_array(db_select("select momsfri,leveret,samlevare,kostpris,rabatart,omvbet from ordrelinjer where id = '$linje_id[$x]'", __FILE__ . " linje " . __LINE__));
+			$r3 = db_fetch_array(db_select("select momsfri,leveret,samlevare,kostpris,rabatart,omvbet,variant_id,lager from ordrelinjer where id = '$linje_id[$x]'", __FILE__ . " linje " . __LINE__));
 			$ny_antal = $antal[$x] - $r3['leveret'];
 			$antal[$x] = $r3['leveret'];
 			// the unit price after discount and procent, as momsupdat() counts it
@@ -3882,12 +3883,13 @@ if ($b_submit == 'del_ordre') {
 				if ($antal[$x]) {
 					$qtxt = "insert into ordrelinjer ";
 					$qtxt .= "(ordre_id,posnr,varenr,vare_id,beskrivelse,enhed,antal,pris,kostpris,rabat,rabatart,procent,";
-					$qtxt .= "lev_varenr,serienr,kred_linje_id,momsfri,omvbet,samlevare,projekt) ";
+					$qtxt .= "lev_varenr,serienr,kred_linje_id,momsfri,omvbet,samlevare,projekt,variant_id,lager) ";
 					$qtxt .= "values ";
 					$qtxt .= "('$ny_id','$posnr_ny[$x]','$varenr[$x]','$vare_id[$x]','$beskrivelse[$x]','$enhed[$x]',";
 					$qtxt .= "$ny_antal,'$pris[$x]','$kostpris[$x]','$rabat[$x]','" . db_escape_string($r3['rabatart']) . "','$procent[$x]',";
 					$qtxt .= "'$lev_varenr[$x]','$serienr[$x]','$linje_id[$x]','$momsfri[$x]','" . db_escape_string($r3['omvbet']) . "',";
-					$qtxt .= "'$r3[samlevare]','$projekt[$x]')";
+					// SST-1337 the remainder keeps the line's variant and warehouse: without the variant it could not be delivered or invoiced, without the warehouse it drew on warehouse 1
+					$qtxt .= "'$r3[samlevare]','$projekt[$x]','" . (int)$r3['variant_id'] . "','" . (int)$r3['lager'] . "')";
 					db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 					$ny_linje = db_fetch_array(db_select("select id from ordrelinjer where ordre_id='$ny_id' order by id desc limit 1", __FILE__ . " linje " . __LINE__));
 					if ($ny_linje['id'] && $serienr[$x]) {
