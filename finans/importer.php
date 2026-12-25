@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- finans/importer.php --- ver 5.1.1 -- 2026.11.13 ---
+// --- finans/importer.php --- ver 5.1.1 -- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -43,6 +43,8 @@
 // 20260525 CL/PHR - Kolonnevalg gemmes nu også ved Flyt (ikke kun ved Vis)
 // 20260916 SS Declared $permission_key (roles & permissions, phase 3)
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261225 CL/MMR SST-1281 Flyt: the column kredit(konto) sets the credit side's type, not the debit side's, and the types start empty on every line.
+//                 A filled debitor or kreditor wins over the account column on the same line whatever the column order, and an empty account column changes nothing.
 @session_start();
 $s_id = session_id();
 $css = "../css/standard.css";
@@ -629,6 +631,7 @@ function flyt_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bila
 			}
 			if ($skriv_linje == 1) {
 				$amount = $debet = $kredit = $forfaldsdag = NULL;
+				$d_type = $k_type = NULL; // a line's types never carry over from the line before
 				for ($y = 0; $y <= $feltantal; $y++) {
 					$felt[$y] = if_isset($felt[$y],NULL);
 					if ($feltnavn[$y] == 'bilag')
@@ -659,11 +662,17 @@ function flyt_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bila
 					} elseif ($feltnavn[$y] == "beskrivelse")
 						$beskrivelse = $felt[$y];
 					elseif ($feltnavn[$y] == "debet(konto)") {
-						$d_type = "F";
-						$debet = $felt[$y];
+						// the account is the fallback for an empty debitor, so it never replaces a debitor read earlier on the line
+						if ((string)$felt[$y] !== '' && $d_type != "D") {
+							$d_type = "F";
+							$debet = $felt[$y];
+						}
 					} elseif ($feltnavn[$y] == "kredit(konto)") {
-						$d_type = "F";
-						$kredit = $felt[$y];
+						// the credit side's type; the fallback for an empty kreditor, so it never replaces a kreditor read earlier
+						if ((string)$felt[$y] !== '' && $k_type != "K") {
+							$k_type = "F";
+							$kredit = $felt[$y];
+						}
 					} elseif ($feltnavn[$y] == "debitor") {
 						if ($felt[$y]) {
 							$d_type = "D";
