@@ -354,7 +354,7 @@ if ($_POST && $_SERVER['REQUEST_METHOD'] == "POST") {
 	} elseif ($sektion == 'variant_valg_import_types') {
 		// Import variant types (main categories like Color, Size): systemdata/diverseIncludes/variantImport.php
 		include_once(__DIR__ . '/diverseIncludes/variantImport.php');
-		$counts = variant_import_types(isset($_FILES['variant_types_file']) ? $_FILES['variant_types_file'] : null, $db_encode);
+		$counts = variant_import_types(ifset($_FILES, 'variant_types_file'), $db_encode);
 		$_SESSION['settings_flash'] = array('ok', sprintf(findtekst('6843|Importeret: %s varianttyper. Sprunget over, da de findes allerede: %s.', $sprog_id), $counts['imported'], $counts['skipped']));
 		header("Location: settingsSection.php?s=items.variants");
 		exit;
@@ -362,7 +362,7 @@ if ($_POST && $_SERVER['REQUEST_METHOD'] == "POST") {
 	} elseif ($sektion == 'variant_valg_import_values') {
 		// Import variant values (values for existing types like Red, Blue for Color): systemdata/diverseIncludes/variantImport.php
 		include_once(__DIR__ . '/diverseIncludes/variantImport.php');
-		$counts = variant_import_values(isset($_FILES['variant_values_file']) ? $_FILES['variant_values_file'] : null, $db_encode);
+		$counts = variant_import_values(ifset($_FILES, 'variant_values_file'), $db_encode);
 		$_SESSION['settings_flash'] = array('ok', sprintf(findtekst('6844|Importeret: %s værdier. Sprunget over, da de findes allerede: %s. Variant ikke fundet: %s.', $sprog_id), $counts['imported'], $counts['skipped'], $counts['not_found']));
 		header("Location: settingsSection.php?s=items.variants#sub-values");
 		exit;
