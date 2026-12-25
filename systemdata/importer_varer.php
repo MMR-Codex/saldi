@@ -4,7 +4,7 @@
 //                     \__ \/ _ \| |_| |) | | _ | |) |  <
 //                     |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- systemdata/importer_varer.php --- ver 5.1.1 --- 2026-12-16 ---
+// --- systemdata/importer_varer.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -78,6 +78,7 @@
 // 20261204 CL/MMR SST-1087 Sets follow their parts after an import: kostpris is recalculated from the parts and vejl. pris gets the change (Havemøbelland, sets kept old cost prices).
 // 20261214 CL/SS MB-222 A new item is stored open as '0' (ItemClosed::OPEN), not '', the value the item card showed as Udgået.
 // 20261216 CL/MMR SST-1059 The preview escapes every cell from the file (htmlspecialchars with the page's charset, as the list of skipped lines does), so HTML in a supplier's file shows as text.
+// 20261225 CL/MMR SST-1272 An empty Leverandør cell gives the item no supplier: it took the supplier of the line before, or a number left from another cell (e.g. 12500 from a kostpris of 125,00) as supplier id.
 @session_start();
 $s_id=session_id();
 ini_set('max_execution_time', 120);
@@ -663,6 +664,7 @@ if ($fp) {
 		$skriv_linje=0;
 		$varenr=''; # 20261117 a line never inherits the item number, cells or new-item flag of the line before
 		$medtag_felt=$campaignCells=array();
+		$leverandor = 0; # 20261225 a line never inherits the supplier of the line before
 		$newItem = $isRow = false;
 		$badNumber = $badValue = NULL;
  		if (($linje=fgets($fp)) !== false) { # 20261117 a last line "0" without a newline is a line too
@@ -782,8 +784,7 @@ if ($fp) {
 					else $felt[$y]=1;
 				}
 				if ($feltnavn[$y]=='leverandor')	{
-					if ($felt[$y] && !$tmp=find_lev_id($felt[$y]));
-					$leverandor=$tmp;
+					$leverandor = ($felt[$y] !== '') ? find_lev_id($felt[$y]) : 0; # 20261225 an empty cell is no supplier, not the value of the cell or line before
 					$levfelt=$y;
 				}
 				if ($feltnavn[$y]=='notes') { #20171024
