@@ -12,7 +12,7 @@
 // All data is made up. Requires the docker-compose stack - skips cleanly otherwise.
 //
 // History:
-// 20261225 CL/MMR SST-1288 Created.
+// 20261225 CL/MMR SST-xxxx Created.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/AppTimezone.php';
@@ -69,7 +69,10 @@ final class DunningAutomaticBookingTest extends CharacterizationTestCase
         $this->assertNotNull($posted, "the fee is posted to the debtor ($seen)");
         $this->assertEqualsWithDelta(100.00, (float)$posted['amount'], 0.005);
         $this->assertGreaterThan(0, $ledger, "the fee is posted in the ledger ($seen)");
+        $this->assertSame('on', (string)$state['betalt'], 'the run marks the escalated R1 as done (betalt)');
         $this->assertNotNull(self::one("SELECT id FROM ordrer WHERE konto_id = $1 AND art = 'R2'", [$debtor['id']]), 'the R2 is raised');
+        $balance = self::one('SELECT COALESCE(sum(debet), 0) - COALESCE(sum(kredit), 0) AS diff FROM transaktioner WHERE ordre_id = $1', [(int)$r1['id']]);
+        $this->assertEqualsWithDelta(0.0, (float)$balance['diff'], 0.005, 'debit and credit balance for the reminder');
         $this->assertStringNotContainsString('SQL injection', $out['stdout'], 'the booking is not taken for an injection');
         $this->assertStringContainsString('CHARTEST_PAGE_DONE', $out['stdout'], 'the run completes');
     }

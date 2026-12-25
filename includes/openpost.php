@@ -23,6 +23,7 @@
 // 20260706 MJ Paginated open item account rendering to avoid loading every account row at once.
 // 20260723 sawaneh Fixed $rbox8->$box8 in bogfor_rykker so a stock-tracked item used as a fee is blocked; removed dead commented-out code.
 // 20261225 CL/MMR SST-1288 bogfor_nu() reads the dunning's lines without a trailing ";", which db_select() stopped as an SQL injection, so the automatic dunning run can book a standing dunning again.
+//                 bogfor_nu() casts the order id and account id and escapes the text it takes from the order and its account in its SQL (Codex round 1).
 function openpost($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $art) {
 	?>
 	<script LANGUAGE="JavaScript">
@@ -787,6 +788,7 @@ function vis_aabne_poster($dato_fra,$dato_til,$konto_fra,$konto_til,$art) {
 }
 function bogfor_nu($id)
 {
+	$id=(int)$id; # every query below uses it
 	$d_kontrol=0; 
 	$k_kontrol=0;
 	$logdate=date("Y-m-d");
@@ -813,7 +815,7 @@ function bogfor_nu($id)
 #		$year=substr($year,-2);
 #		$ym=$year.$month;
 		$art=$r['art'];
-		$konto_id=$r['konto_id'];
+		$konto_id=(int)$r['konto_id'];
 		$kontonr=str_replace(" ","",$r['kontonr']);
 		$firmanavn=trim($r['firmanavn']);
 		$modtagelse=$r['modtagelse'];
@@ -827,7 +829,7 @@ function bogfor_nu($id)
 		else {$moms=round($r['sum']*$r['momssats']/100,2);}
 		$sum=$r['sum']+$moms;
 		$ordreantal=$x;
-		if ($r= db_fetch_array(db_select("select afd from ansatte where navn = '$r[ref]'",__FILE__ . " linje " . __LINE__))) $afd=$r['afd'];
+		if ($r= db_fetch_array(db_select("select afd from ansatte where navn = '" . db_escape_string($r['ref']) . "'",__FILE__ . " linje " . __LINE__))) $afd=$r['afd'];
 		$afd=$afd*1; #sikkerhed for at 'afd' har en vaerdi 
 		 
 		$bilag=0;
@@ -840,22 +842,22 @@ function bogfor_nu($id)
 		$beskrivelse="Gebyr mm. fra tidligere rykker";	
 		if ($valutakurs) $sum=$sum*$valutakurs/100; # Omregning til DKR.
 
-		if ($sum) db_modify("insert into openpost (konto_id, konto_nr, faktnr, refnr, amount, beskrivelse, udlignet, transdate, kladde_id) values ('$konto_id', '$kontonr', '$fakturanr', '$id','$sum', '$beskrivelse', '0', '$transdate', '0')",__FILE__ . " linje " . __LINE__);
+		if ($sum) db_modify("insert into openpost (konto_id, konto_nr, faktnr, refnr, amount, beskrivelse, udlignet, transdate, kladde_id) values ('$konto_id', '" . db_escape_string($kontonr) . "', '" . db_escape_string($fakturanr) . "', '$id','$sum', '$beskrivelse', '0', '" . db_escape_string($transdate) . "', '0')",__FILE__ . " linje " . __LINE__);
 		$r = db_fetch_array(db_select("select gruppe from adresser where id='$konto_id'",__FILE__ . " linje " . __LINE__));
-		$r = db_fetch_array(db_select("select box2 from grupper where art = 'DG' and kodenr='$r[gruppe]'",__FILE__ . " linje " . __LINE__));
+		$r = db_fetch_array(db_select("select box2 from grupper where art = 'DG' and kodenr='" . db_escape_string($r['gruppe']) . "'",__FILE__ . " linje " . __LINE__));
 		$kontonr=$r['box2']; # Kontonr ændres fra at være leverandørkontonr til finanskontonr
 
 		if ($sum>0) {$debet=$sum; $kredit='0';}
 		else {$debet='0'; $kredit=$sum*-1;}
 		$d_kontrol=$d_kontrol+$debet; $k_kontrol=$k_kontrol+$kredit;
-		if ($sum)	db_modify("insert into transaktioner (bilag, transdate, beskrivelse, kontonr, faktura, debet, kredit, kladde_id, afd, logdate, logtime, projekt, ordre_id) values ('$bilag', '$transdate', '$beskrivelse', '$kontonr', '$fakturanr', '$debet', '$kredit', '0', $afd, '$logdate', '$logtime', '$projekt', '$id')",__FILE__ . " linje " . __LINE__);
+		if ($sum)	db_modify("insert into transaktioner (bilag, transdate, beskrivelse, kontonr, faktura, debet, kredit, kladde_id, afd, logdate, logtime, projekt, ordre_id) values ('$bilag', '" . db_escape_string($transdate) . "', '$beskrivelse', '" . db_escape_string($kontonr) . "', '" . db_escape_string($fakturanr) . "', '$debet', '$kredit', '0', $afd, '$logdate', '$logtime', '$projekt', '$id')",__FILE__ . " linje " . __LINE__);
 		$y=0;
 		$bogf_konto = array();
 		$q = db_select("select * from ordrelinjer where ordre_id=$id",__FILE__ . " linje " . __LINE__); # no trailing ";": db_select() stops it as an injection
 		while ($r = db_fetch_array($q)) {
 			if (!in_array($r['bogf_konto'], $bogf_konto)) {
-			$y++;
-			$bogf_konto[$y]=$r['bogf_konto'];
+				$y++;
+				$bogf_konto[$y]=$r['bogf_konto'];
 				$pris[$y]=$r['pris']*$r['antal']-round(($r['pris']*$r['antal']*$r['rabat']/100),2);
 			}
 			else {
@@ -873,7 +875,7 @@ function bogfor_nu($id)
 				else {$kredit=0; $debet=$pris[$y]*-1;}
 				if ($valutakurs) {$kredit=$kredit*$valutakurs/100;$debet=$debet*$valutakurs/100;} # Omregning til DKR.
 				$d_kontrol=$d_kontrol+$debet; $k_kontrol=$k_kontrol+$kredit;
-				if ($pris[$y]) db_modify("insert into transaktioner (bilag, transdate, beskrivelse, kontonr, faktura, debet, kredit, kladde_id, afd, logdate, logtime, projekt, ordre_id) values ('$bilag', '$transdate', '$beskrivelse', '$bogf_konto[$y]', '$fakturanr', '$debet', '$kredit', '0','$afd', '$logdate', '$logtime', '$projekt', '$id')",__FILE__ . " linje " . __LINE__);
+				if ($pris[$y]) db_modify("insert into transaktioner (bilag, transdate, beskrivelse, kontonr, faktura, debet, kredit, kladde_id, afd, logdate, logtime, projekt, ordre_id) values ('$bilag', '" . db_escape_string($transdate) . "', '$beskrivelse', '" . db_escape_string($bogf_konto[$y]) . "', '" . db_escape_string($fakturanr) . "', '$debet', '$kredit', '0','$afd', '$logdate', '$logtime', '$projekt', '$id')",__FILE__ . " linje " . __LINE__);
 			}
 		}
 /*		
