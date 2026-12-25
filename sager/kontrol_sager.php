@@ -38,6 +38,8 @@
 //                 The task, its description, «Opgavens art», the crew, who checked it, the remarks on the check points and «Manuel transport» are escaped where they are written and looked up.
 //                 The control form's hidden «Kontrolleret af» field carries the whole name, also with an apostrophe.
 //                 kontrolskema() and arbejdsseddel() read the case, phase, check list and form ids as numbers once, cast the check point ids and status in every query, and escape a missing text as an empty one.
+// 20261225 CL/MMR SST-1331 «Opgavens art» and «Kontrolleret af» on a saved control form are coded once, where they are printed, so Gem no longer saves &amp; into the text.
+//                 The task menus code the task description, and the texts use the page's charset (also SST-1321's hidden «Kontrolleret af» field).
 
 @session_start();
 $s_id = session_id();
@@ -184,6 +186,7 @@ function kontrolskema() {
 	global $sprog_id;
 	global $ansat_navn;
 	global $db;
+	global $charset; // the page's charset (includes/online.php): UTF-8, or ISO-8859-1 on a LATIN9 installation
 	//global $bgcolor;
 	//global $bgcolor5;
 
@@ -327,10 +330,10 @@ function kontrolskema() {
 		$tjekskema_id           = $r['id']*1;
 		$tjekskema_tjekliste_id = $r['tjekliste_id'];
 		$datotid                = $r['datotid'];
-		$opg_art                = htmlspecialchars($r['opg_art']);
+		$opg_art                = (string)$r['opg_art']; // coded where it is printed (the «Opgavens art» box)
 		$opg_navn               = htmlspecialchars($r['opg_navn']);
 		$opg_beskrivelse        = htmlspecialchars($r['opg_beskrivelse']);
-		$hvem                   = htmlspecialchars($r['hvem']);
+		$hvem                   = (string)$r['hvem']; // coded where it is printed («Kontrolleret af»), as a new form's name
 		$sjak                   = $r['sjak'];
 		$sjakid                 = $r['sjakid'];
 	
@@ -427,7 +430,7 @@ function kontrolskema() {
 		$opgave_sagsnr[$x]             = $r['assign_id'];
 		$opgave_navn[$x]               = "Opgave ".$r['nr'];
 		$opgave_beskrivelse[$x]        = $r['beskrivelse'];
-		$opgave_select_beskrivelse[$x] = opgave_navn_txt($opgave_navn[$x]).':&nbsp;'.$opgave_beskrivelse[$x].'';
+		$opgave_select_beskrivelse[$x] = opgave_navn_txt($opgave_navn[$x]).':&nbsp;'.htmlspecialchars((string)$opgave_beskrivelse[$x], ENT_QUOTES, $charset).'';
 		$x++;
 	}
 	/*
@@ -511,10 +514,10 @@ function kontrolskema() {
 	// The chosen task first, then the others; the empty choice first when no task is chosen, else last.
 	if (!$opg_navn) print "<option value=\"\">&nbsp;</option>\n";
 	foreach (array_keys($opgave_nr) as $x) {
-		if ($opg_navn==$opgave_navn[$x]) print "<option title=\"".opgave_navn_txt($opgave_navn[$x])."&#013;$opgave_beskrivelse[$x]\" value=\"$opgave_id[$x]\">$opgave_select_beskrivelse[$x]&nbsp;</option>\n";
+		if ($opg_navn==$opgave_navn[$x]) print "<option title=\"".opgave_navn_txt($opgave_navn[$x])."&#013;".htmlspecialchars((string)$opgave_beskrivelse[$x], ENT_QUOTES, $charset)."\" value=\"$opgave_id[$x]\">$opgave_select_beskrivelse[$x]&nbsp;</option>\n";
 	}
 	foreach (array_keys($opgave_nr) as $x) {
-		if ($opg_navn!=$opgave_navn[$x]) print "<option title=\"".opgave_navn_txt($opgave_navn[$x])."&#013;$opgave_beskrivelse[$x]\" value=\"$opgave_id[$x]\">$opgave_select_beskrivelse[$x]&nbsp;</option>\n";
+		if ($opg_navn!=$opgave_navn[$x]) print "<option title=\"".opgave_navn_txt($opgave_navn[$x])."&#013;".htmlspecialchars((string)$opgave_beskrivelse[$x], ENT_QUOTES, $charset)."\" value=\"$opgave_id[$x]\">$opgave_select_beskrivelse[$x]&nbsp;</option>\n";
 	}
 	if ($opg_navn) print "<option value=\"\">&nbsp;</option>\n";
 	print "</select></p></div>";
@@ -548,10 +551,10 @@ function kontrolskema() {
 	print "<tr><td colspan=\"2\" class=\"printtxt\"><p><b>".findtekst('2820|Opstillingsadresse', $sprog_id).":</b></p><p>$udf_addr1, $udf_postnr $udf_bynavn</p></td>\n";
 	print "<td rowspan=\"2\" align=\"center\" valign=\"top\"><p><b>".findtekst('494|Status', $sprog_id).":</b></p></td>\n";
 	print "<td rowspan=\"2\" align=\"center\" valign=\"top\" class=\"printdate\"><p><b>".findtekst('438|Dato', $sprog_id).":</b></p><p>".datotidTilTekst($datotid, 'd-m-Y')."</p></td>\n";
-	print "<td rowspan=\"2\" align=\"center\" valign=\"top\"><p><b>".findtekst('3145|Opgavens art', $sprog_id).":</b></p><textarea class=\"textAreaSager autosize kontrolskema_font\" name=\"opg_art\" rows=\"4\" cols=\"12\" style=\"height:64px;width:95px;\">".htmlspecialchars($opg_art)."</textarea></td>\n";
+	print "<td rowspan=\"2\" align=\"center\" valign=\"top\"><p><b>".findtekst('3145|Opgavens art', $sprog_id).":</b></p><textarea class=\"textAreaSager autosize kontrolskema_font\" name=\"opg_art\" rows=\"4\" cols=\"12\" style=\"height:64px;width:95px;\">".htmlspecialchars($opg_art, ENT_QUOTES, $charset)."</textarea></td>\n";
 	print "<td rowspan=\"2\" align=\"center\" valign=\"top\"><p><b>".findtekst('3123|Sjak', $sprog_id).":</b></p><textarea class=\"textAreaSager autosize kontrolskema_font sjak\" name=\"sjak\" rows=\"4\" cols=\"10\" title=\"$sjaktitle\" style=\"height:64px;width:85px;\">".htmlspecialchars($sjak)."</textarea></td>\n"; // onfocus=\"var val=this.value; this.value=''; this.value= val;\"
 	print "<td style=\"height:0px;padding:0px;margin:0px;border:none;\"><input type=\"hidden\" class=\"sjakid\" name=\"sjakid\" value=\"\"></td></tr>\n";
-	print "<tr><td colspan=\"2\" class=\"printtxt\"><input type=\"hidden\" name=\"hvem\" value=\"".htmlspecialchars((string)$ansat_navn, ENT_QUOTES)."\"><p><b>".findtekst('2826|Kontrolleret af', $sprog_id).":</b></p><p>".htmlspecialchars($hvem)."</p></td></tr>\n";
+	print "<tr><td colspan=\"2\" class=\"printtxt\"><input type=\"hidden\" name=\"hvem\" value=\"".htmlspecialchars((string)$ansat_navn, ENT_QUOTES, $charset)."\"><p><b>".findtekst('2826|Kontrolleret af', $sprog_id).":</b></p><p>".htmlspecialchars((string)$hvem, ENT_QUOTES, $charset)."</p></td></tr>\n";
 	if ($opg_beskrivelse) print "<tr><td colspan=\"2\" class=\"printtxt\" style=\"vertical-align:top;\"><p><b>".findtekst('3134|Opgavebeskrivelse', $sprog_id).":</b></p></td><td colspan=\"4\" class=\"printtxt\"><p><i><b>".opgave_navn_txt($opg_navn).":</b> $opg_beskrivelse&nbsp;</i></p></td></tr>\n";
 	// Array til status select-box i kontrolskema
 	$value       = array(0,1,2,3,4);
@@ -718,6 +721,7 @@ function arbejdsseddel() {
 	global $regnskab;
 	global $ansat_navn;
 	global $db;
+	global $charset; // the page's charset (includes/online.php): UTF-8, or ISO-8859-1 on a LATIN9 installation
 	//global $ansat_id;
 	//global $bgcolor;
 	//global $bgcolor5;
@@ -1049,7 +1053,7 @@ function arbejdsseddel() {
 		$opgave_nr[$x]                 = $r['nr'];
 		$opgave_navn[$x]               = "Opgave ".$r['nr'];
 		$opgave_beskrivelse[$x]        = $r['beskrivelse'];
-		$opgave_select_beskrivelse[$x] = opgave_navn_txt($opgave_navn[$x]).':&nbsp;'.$opgave_beskrivelse[$x].'';
+		$opgave_select_beskrivelse[$x] = opgave_navn_txt($opgave_navn[$x]).':&nbsp;'.htmlspecialchars((string)$opgave_beskrivelse[$x], ENT_QUOTES, $charset).'';
 		$x++;
 	}
 	
@@ -1099,10 +1103,10 @@ function arbejdsseddel() {
 	// The chosen task first, then the others; the empty choice first when no task is chosen, else last.
 	if (!$opg_navn) print "<option value=\"\">&nbsp;</option>\n";
 	foreach (array_keys($opgave_nr) as $x) {
-		if ($opg_navn==$opgave_navn[$x]) print "<option title=\"".opgave_navn_txt($opgave_navn[$x])."&#013;$opgave_beskrivelse[$x]\" value=\"$opgave_id[$x]\">$opgave_select_beskrivelse[$x]&nbsp;</option>\n";
+		if ($opg_navn==$opgave_navn[$x]) print "<option title=\"".opgave_navn_txt($opgave_navn[$x])."&#013;".htmlspecialchars((string)$opgave_beskrivelse[$x], ENT_QUOTES, $charset)."\" value=\"$opgave_id[$x]\">$opgave_select_beskrivelse[$x]&nbsp;</option>\n";
 	}
 	foreach (array_keys($opgave_nr) as $x) {
-		if ($opg_navn!=$opgave_navn[$x]) print "<option title=\"".opgave_navn_txt($opgave_navn[$x])."&#013;$opgave_beskrivelse[$x]\" value=\"$opgave_id[$x]\">$opgave_select_beskrivelse[$x]&nbsp;</option>\n";
+		if ($opg_navn!=$opgave_navn[$x]) print "<option title=\"".opgave_navn_txt($opgave_navn[$x])."&#013;".htmlspecialchars((string)$opgave_beskrivelse[$x], ENT_QUOTES, $charset)."\" value=\"$opgave_id[$x]\">$opgave_select_beskrivelse[$x]&nbsp;</option>\n";
 	}
 	if ($opg_navn) print "<option value=\"\">&nbsp;</option>\n";
 	print "</select></p><p><span id=\"dataText\"></span></p></div>";
