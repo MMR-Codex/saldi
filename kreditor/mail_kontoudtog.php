@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- kreditor/mail_kontoudtog.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- kreditor/mail_kontoudtog.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -49,6 +49,8 @@
 // 20261222 CL/SS SST-1225 An address with a space is cleaned in adresser.email only when it came from there, and escaped (CodeRabbit).
 //                A Kontoudtog row was written to the account's e-mail, and an apostrophe broke the update.
 // 20261223 CL/SS SST-1225 That cleanup compares the stored address exactly (a MySQL collation ignores case) and keeps its bytes (CodeRabbit).
+// 20261225 CL/MMR SST-1278 The statement's currency comes from the supplier's creditor group (KG), not the customer group with the same number.
+//                 Opened without a from-date, a supplier without posts no longer stops the page, and does not reuse the previous supplier's dates; its period starts at the period's end, as on the customer page.
 @session_start();
 $s_id=session_id();
 
@@ -267,7 +269,8 @@ for($x=1; $x<=$kontoantal; $x++) {
 	if (!$email[$x]) $email[$x] = getKontaktEmail($konto_id[$x], 'kontoudtog');
 	$accountId[$x]=$r['id'];
 	$accountEmail[$x]=(string)$r['email'];
-	$r2=db_fetch_array(db_select("select box3 from grupper where art='DG' and kodenr='$r[gruppe]'",__FILE__ . " linje " . __LINE__));
+	// A supplier's group is a creditor group (KG), not a customer group (DG) with the same number.
+	$r2=db_fetch_array(db_select("select box3 from grupper where art='KG' and kodenr='" . (int)$r['gruppe'] . "'",__FILE__ . " linje " . __LINE__));
 	$kontovaluta[$x]=$r2['box3'];
 	if (!$kontovaluta[$x]) $kontovaluta[$x]='DKK';
 	print "<tr><td colspan=8><hr style=\"height: 10px; background-color: rgb(200, 200, 200);\"></td></tr>";
@@ -287,6 +290,10 @@ for($x=1; $x<=$kontoantal; $x++) {
 	$primoprint=0;
 	if (!$fromdate[$x]) { #20150305-1
 		$y=0;
+		// Both arrays are filled by the loop below for this supplier only: a supplier without posts left them unset
+		// (count() threw on PHP 8) or holding the previous supplier's dates.
+		$td=array();
+		$am=array();
 		$qtxt="select * from openpost where konto_id=$konto_id[$x] and transdate<='$todate[$x]' order by transdate, faktnr";
 		$q=db_select($qtxt,__FILE__ . " linje " . __LINE__);
 		while ($r = db_fetch_array($q)) {
@@ -297,6 +304,11 @@ for($x=1; $x<=$kontoantal; $x++) {
 		for ($y=0;$y<count($td);$y++) {
 			if (!$y) $fromdate[$x]=$td[$y];
 			if ($am[$y]==0 && $y<count($td)-1) $fromdate[$x]=$td[$y+1]; 
+			$fra[$x]=dkdato($fromdate[$x]);
+		}
+		// No post means no date to derive from: start at the end of the period, as debitor/mail_kontoudtog.php does.
+		if (!$td && $todate[$x]) {
+			$fromdate[$x]=$todate[$x];
 			$fra[$x]=dkdato($fromdate[$x]);
 		}
 	}
@@ -559,7 +571,7 @@ function send_htmlmails($kontoantal, $konto_id, $email, $fra, $til) {
 			$mailtext .= "<tr><td colspan=8><hr></td></tr>\n";
 			$mailtext .= "<tr><td colspan=\"8\" style=\"font-size:115%;font-weight:bold\">".findtekst(1803, $sprog_id)."</td></tr>\n";
 			$r = db_fetch_array(db_select("select * from adresser where id=$konto_id[$x]",__FILE__ . " linje " . __LINE__));
-			$r2 = db_fetch_array(db_select("select box3 from grupper where art='DG' and kodenr='$r[gruppe]'",__FILE__ . " linje " . __LINE__));
+			$r2 = db_fetch_array(db_select("select box3 from grupper where art='KG' and kodenr='" . (int)$r['gruppe'] . "'",__FILE__ . " linje " . __LINE__));
 			$kontovaluta[$x]=$r2['box3'];
 			if (!$kontovaluta[$x]) $kontovaluta[$x]='DKK';
 			$mailtext .= "<tr><td colspan=\"5\">$r[firmanavn]</td>";
