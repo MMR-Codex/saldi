@@ -119,6 +119,7 @@
 //                A line without an identity (description only) is a text line as before. The "eksisterer ikke" log line names what the shop sent.
 // 20261225 CL/MMR SST-1250 insert_shop_orderline(): when opret_ordrelinje() refuses the line for a VAT code without a VAT account, the answer is its reason (UTF-8), not the id of an earlier line of the same item on the order (which looked like the line was added).
 // 20261225 CL/MMR SST-1256 insert_shop_orderline(): when opret_ordrelinje() refuses the line for any other reason (it returns the reason as text, e.g. «Brug stregkode ved variant_varer», an item without an item group, a price above the limit), the answer is that reason (UTF-8, converted from the connection's encoding), not the id of an earlier line of the same item on the order (or null), which looked like the line was added.
+//                 What opret_ordrelinje() prints for a browser (e.g. the alert for an item group without a sales account) is caught and logged, so the answer stays one JSON document.
 
 
 date_default_timezone_set('Europe/Copenhagen');
@@ -880,7 +881,12 @@ function insert_shop_orderline($brugernavn,$ordre_id,$shop_vare_id,$shop_varenr,
 		$line_art = $ordre_art ? $ordre_art : 'DO';
 		fwrite($log,__line__." opret_ordrelinje($ordre_id,$vare_id,".db_escape_string(shop_input_text($varenr)).",$antal,".db_escape_string(shop_input_text($beskrivelse)).",$pris,$rabat,'100','$line_art',$momsfri,$posnr,'0','','',$discountType,'0','','','',$lager,".__line__.")\n");
 		$GLOBALS['opretOrdrelinjeRefusal'] = ''; // SST-1250 set by opret_ordrelinje() when it refuses the line for a VAT code without a VAT account
+		ob_start(); // SST-1256 opret_ordrelinje() may print a browser alert (e.g. an item group without a sales account); the API answers JSON only, so it is caught and logged
 		$lineSum = opret_ordrelinje($ordre_id,$vare_id,db_escape_string(shop_input_text($varenr)),$antal,db_escape_string(shop_input_text($beskrivelse)),$pris,$rabat,'100',$line_art,$momsfri,$posnr,'0','','',$discountType,'0','','','',$lager,__LINE__);
+		$printed = (string) ob_get_clean();
+		if (trim($printed) !== '') {
+			fwrite($log,__line__." Not sent to the shop (printed by opret_ordrelinje()): $printed\n");
+		}
 		
 		fwrite($log,__line__." LineSum =  $lineSum\n");
 		if ($GLOBALS['opretOrdrelinjeRefusal'] !== '') { // SST-1250 refused (a VAT code without a VAT account): answer the reason (UTF-8), not the id of an earlier line of the item

@@ -262,7 +262,6 @@
 //                 A line the existing warning adds without VAT (sales account without a VAT code) also gets vat_price without VAT; before, it kept the VAT computed before the warning.
 //                 That warning is a browser alert only when the caller is not a web service (REST/SOAP/import), so their answer stays as before (e.g. the REST API's JSON).
 //                 The found-item block has braces on its multiline if bodies (the same lines as SST-1238).
-// 20261225 CL/MMR SST-1256 opret_ordrelinje(): the refusal for an item group without a sales account prints its browser alert only when the caller is not a web service, so the REST API's answer stays one JSON document; the text is returned as before.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/jsString.php'); # jsString() - the VAT account stop in opret_ordrelinje() (SST-1250)
@@ -3378,9 +3377,7 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 		$lagerfort = $r2['box8'];
 		if (!$bogfkto) {
 			$alerttekst = findtekst(319, $sprog_id) . " " . $varegruppe . "!";
-			if (!$webservice) {
-				print "<BODY onLoad=\"javascript:alert('$alerttekst')\">"; # SST-1256 a browser alert; an API caller gets the text as the answer (the REST API's JSON stays one document)
-			}
+			print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
 			return ("$alerttekst");
 		}
 		$vatAccount = 0;
