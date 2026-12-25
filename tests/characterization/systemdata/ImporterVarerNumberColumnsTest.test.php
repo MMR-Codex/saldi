@@ -10,18 +10,19 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  * into the SQL as typed, so a Danish decimal comma (89,95) or an empty cell stopped the whole import with an SQL error
  * (invalid input syntax for type numeric), and no line of the file was imported.
  *
- * Pins: those cells keep a plain number (also 65.750, .5, +12.50, 12. and 1.25E+03) and read only unambiguous spreadsheet
- * formats (a decimal comma, thousands points with a decimal comma, thousands spaces in whole groups, English
- * thousands; an empty cell as 0) for new and existing items, up to what numeric(15,3) holds; a text cell or a
- * malformed number (12,3,4, 1.2.3, 1 2 3) skips and lists only its own line, keeps an existing value, and the preview
- * (Vis) shows it red. The page runs as a child process (support/run_importer_varer_page.php) with the form its
- * Importer or Vis button posts, against the class's own tenant.
+ * Pins: those cells keep a plain number (also 65.750, .5, +12.50 and 12.), write scientific notation out exactly, and
+ * read only unambiguous spreadsheet formats (a decimal comma, thousands points with a decimal comma, thousands spaces
+ * in whole groups, English thousands; an empty cell as 0) for new and existing items, up to what numeric(15,3) holds;
+ * a text cell or a malformed number (12,3,4, 1.2.3, 1 2 3) skips and lists only its own line, keeps an existing value,
+ * and the preview (Vis) shows it red. The page runs as a child process (support/run_importer_varer_page.php) with the
+ * form its Importer or Vis button posts, against the class's own tenant.
  *
  * History:
  * 20261225 CL/MMR SST-1274 Created.
  *                 Codex round 1: 12,3,4 and 1.2.3 are refused instead of read as 0 and 123.
  *                 Codex round 2: 65.750 stays 65.750, 1 2 3 is refused, and 1000000000 is still stored.
  *                 Codex round 3: .5, +12.50, 12. and 1.25E+03 are still read, and the limit is checked on the digits.
+ *                 Codex round 4: scientific notation is written out exactly, so 9.9999999999999949E11 is stored and 1e-20000 is 0.
  */
 final class ImporterVarerNumberColumnsTest extends CharacterizationTestCase
 {
@@ -216,5 +217,21 @@ final class ImporterVarerNumberColumnsTest extends CharacterizationTestCase
 		$this->assertMatchesRegularExpression('/5 \| NUM34 \| tier_price \| 999999999999\.9995 \|/', $page, 'the refused lines are listed');
 		$this->assertMatchesRegularExpression('/6 \| NUM35 \| tier_price \| -999999999999\.9995 \|/', $page);
 		$this->assertSame('4 varer importeret, 1 varer opdateret', $this->summary);
+	}
+
+	public function test_scientific_notation_is_read_exactly(): void
+	{
+		$lines = ['NUM40;Ved grænsen;9.9999999999999949E11', 'NUM41;Negativ ved grænsen;-9.9999999999999949E11', 'NUM42;Over grænsen;9.999999999999995E11',
+			'NUM43;Meget lille;1e-20000', 'NUM44;God linje;7'];
+		$page = $this->import($lines, ['varenr', 'beskrivelse', 'tier_price']);
+
+		$text = static fn(string $varenr): ?string => self::one('SELECT tier_price::text AS t FROM varer WHERE varenr = $1', [$varenr])['t'] ?? null;
+		$this->assertSame('999999999999.999', $text('NUM40'), 'the largest value in scientific notation is stored (it was refused)');
+		$this->assertSame('-999999999999.999', $text('NUM41'));
+		$this->assertNull(self::numbers('NUM42'), 'a value that rounds to thirteen digits is skipped');
+		$this->assertSame('0.000', $text('NUM43'), 'a number too small for three decimals is 0, not an SQL error that stops the import');
+		$this->assertSame('7.000', $text('NUM44'), 'the valid line after them is imported');
+		$this->assertMatchesRegularExpression('/3 \| NUM42 \| tier_price \| 9\.999999999999995E11 \|/', $page, 'the refused line is listed');
+		$this->assertSame('4 varer importeret, 0 varer opdateret', $this->summary);
 	}
 }

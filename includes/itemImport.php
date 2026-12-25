@@ -28,7 +28,7 @@
 //                An end time on minute 59 always gets second 59, and a no-break space in an ISO-8859-1 cell is read as a space.
 //                Codex review 2: every non-blank line is a row (a quoted first cell is no longer lost), and a header label keeps its digits (SKU123 is an item).
 //                A whole number such as 123.0 or 1E+05 still finds 000123 or 100000 when only one item matches; itemImportInvalidNumberField() names the field the import's number check rejects.
-// 20261225 CL/MMR SST-1274 itemImportDecimalFields() and itemImportDecimalCell(): forhold, indhold, campaign_cost, tier_price and the colli columns keep plain numbers and read only unambiguous spreadsheet formats (an empty cell as 0); a cell it refuses is named by itemImportInvalidNumberField().
+// 20261225 CL/MMR SST-1274 itemImportDecimalFields(), itemImportDecimalCell() and itemImportExpandExponent(): forhold, indhold, campaign_cost, tier_price and the colli columns keep plain numbers and read only unambiguous spreadsheet formats (an empty cell as 0); a cell it refuses is named by itemImportInvalidNumberField().
 
 /**
  * One line of the import file in the page's character set, without a UTF-8 byte order mark.
@@ -217,10 +217,43 @@ function itemImportDecimalFields() {
 }
 
 /**
+ * Writes a number in scientific notation as a plain decimal, exactly (no float), for itemImportDecimalCell().
+ *
+ * Keeps four decimals: numeric(15,3) rounds on the fourth, so the stored value is the same. A number too small to
+ * reach the fourth decimal is 0; one with more than thirteen digits before the decimal point is refused here, the
+ * exact limit is checked by the caller.
+ *
+ * @param string $sign '', '+' or '-'.
+ * @param string $whole The digits before the decimal point (may be empty).
+ * @param string $fraction The digits after it (may be empty).
+ * @param string $exponent The exponent, e.g. "+03" or "-2".
+ * @return string|null The plain decimal, or null when it has no digits or is far too large.
+ */
+function itemImportExpandExponent($sign, $whole, $fraction, $exponent) {
+	$digits = $whole . $fraction;
+	if ($digits === '') return null;
+	$significant = ltrim($digits, '0');
+	if ($significant === '') return '0';
+	$point = strlen($whole) + (int)$exponent - (strlen($digits) - strlen($significant)); // value = 0.<significant> x 10^point
+	if ($point > 13) return null;
+	if ($point < -4) return '0';
+	if ($point >= 0) {
+		$padded = str_pad($significant, $point, '0');
+		$intPart = substr($padded, 0, $point);
+		$fracPart = substr($padded, $point);
+	} else {
+		$intPart = '';
+		$fracPart = str_repeat('0', -$point) . $significant;
+	}
+	$fracPart = substr($fracPart, 0, 4);
+	return ($sign === '-' ? '-' : '') . ($intPart === '' ? '0' : $intPart) . ($fracPart === '' ? '' : '.' . $fracPart);
+}
+
+/**
  * Reads a cell of one of itemImportDecimalFields() into the number to store, as text so no decimal is lost.
  *
  * An empty cell is 0. A plain number, as the database reads it, is kept as it is ("12", "65.750", ".5", "+12.50",
- * "12.", "1.25E+03"), as these columns always took it. Otherwise only unambiguous spreadsheet formats are read: a
+ * "12."), as these columns always took it; scientific notation ("1.25E+03") is written out exactly (itemImportExpandExponent()). Otherwise only unambiguous spreadsheet formats are read: a
  * decimal comma ("89,95"), Danish thousands with a decimal comma or with two or more groups ("1.234,50",
  * "1.234.567"), thousands spaces in whole groups ("1 234,50") and English thousands with a decimal point or two or
  * more groups ("1,234.50", "1,234,567"). Anything else ("12,3,4", "1.2.3", "1 2 3", text) and a number beyond
@@ -233,8 +266,10 @@ function itemImportDecimalFields() {
 function itemImportDecimalCell($text) {
 	$text = campaignImportCell($text);
 	if ($text === '') return '0';
-	if (is_numeric($text)) { // plain: 12, 65.750, .5, +12.50, 12., 1.25E+03
-		if (stripos($text, 'e') !== false) return abs((float)$text) < 999999999999.9995 ? $text : null; // scientific notation: within float precision
+	if (preg_match('/^([+-]?)(\d*)(?:\.(\d*))?[eE]([+-]?\d+)$/', $text, $m)) { // scientific notation: 1.25E+03
+		$number = itemImportExpandExponent($m[1], $m[2], $m[3] ?? '', $m[4]);
+		if ($number === null) return null;
+	} elseif (is_numeric($text)) { // plain: 12, 65.750, .5, +12.50, 12.
 		$number = $text;
 	} else {
 		if (!preg_match('/^(-?)(.+)$/', $text, $m)) return null;
