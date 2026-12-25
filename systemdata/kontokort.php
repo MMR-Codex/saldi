@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- systemdata/kontokort.php -----ver 5.1.1 ----2026-12-06------
+// --- systemdata/kontokort.php -----ver 5.1.1 ----2026-12-25------
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -51,6 +51,8 @@
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261119 CL/LH SST-1012 An edited refusal text with two %s or a stray % no longer stops the page: sprintf() falls back to str_replace().
 // 20261206 GEM/LH Removed unused confirmSlet() inline JavaScript function.
+// 20261225 CL/MMR SST-1268 An account name (and the other text fields) with an apostrophe is saved: db_escape_string() instead of addslashes(), which PostgreSQL does not read as an escape.
+//                 A refused save shows the name as typed.
 @session_start();
 $s_id = session_id();
 $title = "Kontokort";
@@ -130,17 +132,18 @@ if (isset($_POST['slet'])) {
 		}
 	}
 	$map_to = (int) $_POST['map_to'];
-	$beskrivelse = addslashes($_POST['beskrivelse']);
-	$kontotype = addslashes(if_isset($_POST['kontotype']));
+	$beskrivelse = (string)if_isset($_POST['beskrivelse'], '');
+	$beskrivelseSql = db_escape_string($beskrivelse);
+	$kontotype = db_escape_string(if_isset($_POST['kontotype']));
 	#	$katagori=if_isset($_POST['katagori']);
-	$moms = addslashes(if_isset($_POST['moms']));
+	$moms = db_escape_string(if_isset($_POST['moms']));
 	$fra_kto = if_isset($_POST['fra_kto']) * 1;
 	$til_kto = if_isset($_POST['kontonr']);
 	$saldo = if_isset($_POST['saldo']);
-	$valuta = addslashes(if_isset($_POST['valuta']));
-	$ny_valuta = addslashes(if_isset($_POST['ny_valuta']));
-	$genvej = addslashes(if_isset($_POST['genvej']));
-	$lukket = addslashes(if_isset($_POST['lukket']));
+	$valuta = db_escape_string(if_isset($_POST['valuta']));
+	$ny_valuta = db_escape_string(if_isset($_POST['ny_valuta']));
+	$genvej = db_escape_string(if_isset($_POST['genvej']));
+	$lukket = db_escape_string(if_isset($_POST['lukket']));
 
 	$regnaar_return = if_isset($_POST['regnaar']);
 	$maaned_fra = if_isset($_POST['maaned_fra']);
@@ -234,7 +237,7 @@ if (isset($_POST['slet'])) {
 				if (!$r = db_fetch_array($q)) {
 					$qtxt = "insert into kontoplan (kontonr, beskrivelse, kontotype, primo, regnskabsaar,";
 					$qtxt .= "genvej,valuta,valutakurs)";
-					$qtxt .= "values ($kontonr, '$beskrivelse', '$kontotype', '0', '$y', '$genvej','0','100')";
+					$qtxt .= "values ($kontonr, '$beskrivelseSql', '$kontotype', '0', '$y', '$genvej','0','100')";
 					db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 				}
 			}
@@ -251,7 +254,7 @@ if (isset($_POST['slet'])) {
 		if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 			alert("Der findes allerede en konto med nr: $kontonr");
 		} else {
-			$qtxt = "update kontoplan set kontonr = $kontonr, beskrivelse = '$beskrivelse', kontotype = '$kontotype', ";
+			$qtxt = "update kontoplan set kontonr = $kontonr, beskrivelse = '$beskrivelseSql', kontotype = '$kontotype', ";
 			$qtxt .= "moms = '$moms', fra_kto = '$fra_kto', til_kto = '$til_kto', genvej='$genvej', lukket = '$lukket', ";
 			$qtxt .= "map_to = '$map_to' where id = '$id'";
 			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
@@ -276,6 +279,8 @@ if (isset($_POST['slet'])) {
 	}
 }
 // Only the account load below sets these, and a refused save (number below 1 or taken) draws the form without it:
+// a refused save draws the form again with the name as typed; a saved account reads it below.
+if (isset($_POST['gem'])) $beskrivelse = htmlentities((string)$beskrivelse, ENT_COMPAT, $charset);
 // an account that is not saved has no neighbours, no Slet and no balance (a rate of 0 leaves the Saldo row empty).
 $previousPage = $nextPage = $slet = $valutakurs = 0;
 if ($id > 0) {
