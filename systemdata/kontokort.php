@@ -53,6 +53,10 @@
 // 20261206 GEM/LH Removed unused confirmSlet() inline JavaScript function.
 // 20261225 CL/MMR SST-1268 Gem moved into saveAccountCard() (chartOfAccountIncludes/accountSave.php), which escapes with db_escape_string(), so an account name with an apostrophe is saved.
 //                 A refused save shows what was typed, the name HTML-encoded.
+/**
+ * @var string $charset The page's charset, from includes/online.php
+ * @var string $regnaar The fiscal year in use (grupper RA kodenr), from includes/online.php
+ */
 @session_start();
 $s_id = session_id();
 $title = "Kontokort";
@@ -70,10 +74,6 @@ $settingsMarker = $fromSettings ? '&settings=1' : ''; // on the page's own links
 
 require_once __DIR__ . '/chartOfAccountIncludes/accountDelete.php';
 require_once __DIR__ . '/chartOfAccountIncludes/accountSave.php';
-/**
- * @var string $charset The page's charset, from includes/online.php
- * @var string $regnaar The fiscal year in use (grupper RA kodenr), from includes/online.php
- */
 
 $genvej = $kontotype = NULL; # ellers hentes typen fra connect.php  
 /*
