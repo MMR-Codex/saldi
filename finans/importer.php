@@ -53,6 +53,7 @@
 // 20261225 CL/MMR SST-1310 Codex round 1: a closing quote may be followed by spaces before the separator, and a doubled quote in a quoted cell is one quote.
 // 20261225 CL/MMR SST-1310 Codex round 2: quoting is decoded once, when Vis reads the file, so Vis and Flyt keep a quote that is part of the text («"""F,123"""» is «"F,123"»).
 //                 Spaces may stand between a separator and the opening quote, and a quote after a separator that is never closed is read as before.
+// 20261225 CL/MMR SST-1310 Codex round 3: also a quote after a separator followed by a lone quote in the cell, and after an empty first cell, is read as before.
 @session_start();
 $s_id = session_id();
 $css = "../css/standard.css";
@@ -407,8 +408,9 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 					$linje = mb_convert_encoding($linje, 'UTF-8', 'ISO-8859-1');
 				}
 				// SST-1310 Quoting is decoded here, once: Vis and Flyt read the cells as written. A quote that opens a cell
-				// after a separator (spaces between allowed) but is never closed does not take the rest of the line: the line
-				// is read again with that quote as before, a character skipped at the start of a plain cell.
+				// after a separator (spaces between allowed) but is never closed, or is followed by a lone quote inside the
+				// cell, does not take the rest of the line: the line is read again with that quote as before, a character
+				// skipped at the start of a plain cell.
 				$ikkeCiteret = array(); // positions of such unclosed quotes
 				do {
 					$anftegn = 0;
@@ -436,6 +438,8 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 								$anftegn = 1;
 								$aabnetVed = $x + 1 + $lead;
 								$x += 1 + $lead;
+							} elseif (!$lead && substr($linje, $x + 1, 1) == '"') {
+								$x++; // an unclosed quote right after the separator is skipped, as after a plain cell
 							}
 						} elseif ($x == 0) {
 							$z++;
@@ -456,6 +460,10 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 								$x++;
 							}
 							#					if ($x==strlen($linje)) $z--;
+						} elseif ($anftegn && $aabnetVed >= 0 && substr($linje, $x, 1) == '"') {
+							// A lone quote inside a cell a separator opened, neither doubled nor closing: that opening quote
+							// did not start a quoted cell, so the line is read again without it
+							break;
 						} elseif (!$anftegn && substr($linje, $x, 1) == $splittegn) {
 							$z++;
 							$felt[$z] = '';
