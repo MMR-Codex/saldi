@@ -38,6 +38,8 @@
 //                 Input that is not a whole number or range of whole numbers (1abc, 1.9, abc:3) matches nothing.
 // 20261225 CL/MMR SST-1308 Field type TEXT keeps «,» and «;» in the search text instead of turning them into «:».
 //                 Kontrolspor's «Søgetekst» missed the entry for a text with a comma, e.g. «Husleje, januar».
+// 20261225 CL/MMR SST-1320 On MySQL/MariaDB a text (TEXT) is matched with lower() like, and a single number, date or time with cast(... as char) like.
+//                 ilike and ::text are PostgreSQL only and stopped the search with a database error.
 //
 //
 /*
@@ -91,6 +93,8 @@ if (!function_exists('udvaelg_heltal')) {
 
 if (!function_exists('udvaelg')){
 	function udvaelg ($tmp, $key, $art){
+		global $db_type;
+		$mysql = in_array(strtolower((string)$db_type), array('mysql', 'mysqli'), true);
 		$tmp = db_escape_string($tmp);
 		mb_internal_encoding('UTF-8');
 
@@ -139,16 +143,25 @@ if (!function_exists('udvaelg')){
 				$tmp=db_escape_string($tmp);
 				$udvaelg= " and lower($key) like '$tmp'";
 			} elseif ($art=="TEXT") {
+				// Case-insensitive: ilike on PostgreSQL; MySQL/MariaDB has no ilike, so there both sides are lower case
+				if ($mysql) {
+					$tmp = mb_strtolower($tmp);
+					$match = "lower($key) like";
+				} else {
+					$match = "$key ilike";
+				}
 				if (strstr($tmp,'*')) {
 					$tmp=str_replace('*','%',$tmp);
-					// Use ilike for case-insensitive matching in PostgreSQL
-					$udvaelg = " and $key ilike '$tmp'";
+					$udvaelg = " and $match '$tmp'";
 				} else {
-					// Use ilike for case-insensitive matching - supports both exact and partial matches
-					$udvaelg = " and ($key ilike '$tmp' or $key ilike '%$tmp%')";
+					// supports both exact and partial matches
+					$udvaelg = " and ($match '$tmp' or $match '%$tmp%')";
 				}
+			} elseif ($mysql) {
+				// a single number, date or time is matched as text from the start; ::text is PostgreSQL only
+				$udvaelg= " and cast($key as char) like '$tmp%'";
 			} else $udvaelg= " and $key::text like '$tmp%'";
-			}
+		}
 		return $udvaelg;
 	}
 }
