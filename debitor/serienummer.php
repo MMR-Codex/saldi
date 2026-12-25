@@ -26,6 +26,11 @@
 // 20261216 CL/MMR SST-1139 Delivered serial numbers show the purchase order's order number (ordrenr) in the purchase order column, not its internal id; the link still opens the order by id.
 // 20261225 CL/MMR SST-1258 A serial number marked for return that an earlier credit note of the line already put back in stock is shown as returned, without a checkbox, instead of as chosen for the new credit note.
 //                 Saving the window leaves such a serial number's mark as it is, also from a window opened before it came back. The includes use __DIR__.
+//                 The return save is the named handler saveSerialReturnMarks(); a purchase return (KO) is saved as before. Posted arrays are read with if_array().
+/**
+ * Injected by ../includes/online.php, included below:
+ * @var int $sprog_id
+ */
 @session_start();
 $s_id=session_id();
 
@@ -74,6 +79,56 @@ function returnableSerialIds($kredLinjeId) {
 	return $ids;
 }
 
+/**
+ * Saves the Serienumre window of a return line: a checked serial number is marked for return (salgslinje_id = minus the
+ * credited line), an unchecked one is sold on that line again. On a credit note (DK) and a return line on an order (DO)
+ * only serial numbers that can still be returned are touched (returnableSerialIds()), so a window opened before a serial
+ * number came back in stock cannot set its mark back to sold (SST-1258). A purchase return (KO) is saved as before.
+ *
+ * @param string     $art          ordrer.art of the order
+ * @param int|string $kredLinjeId  the credited invoice line (posted kred_linje_id)
+ * @param int|string $vareId       the line's item (posted vare_id)
+ * @param int|string $snAntal      number of rows the window posted
+ * @param array      $snId         posted serienr ids by row
+ * @param array      $valg         posted checkboxes by row
+ * @param array      $returLinjeId posted salgslinje_id of each row (not for DK)
+ * @return void
+ */
+function saveSerialReturnMarks($art, $kredLinjeId, $vareId, $snAntal, $snId, $valg, $returLinjeId) {
+	$snAntal = (int)$snAntal;
+	$returnable = $art == 'KO' ? null : returnableSerialIds($kredLinjeId);
+	if ($art == 'DK') {
+		$creditLineId = (int)$kredLinjeId;
+		for ($x = 1; $x <= $snAntal; $x++) {
+			$serialId = (int)ifset($snId, $x, 0);
+			if (!$serialId || !in_array($serialId, $returnable, true)) {
+				continue; # a serial number already back in stock (a form opened before it came back) keeps its mark
+			}
+			if (trim(ifset($valg, $x, '')) == "on") {
+				$qtxt = "update serienr set salgslinje_id=$creditLineId*-1 where id=$serialId";
+			} else {
+				$qtxt = "update serienr set salgslinje_id=$creditLineId where id=$serialId";
+			}
+			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+		}
+		return;
+	}
+	for ($x = 1; $x <= $snAntal; $x++) {
+		$returnLineId = (int)ifset($returLinjeId, $x, 0);
+		$serialId = (int)ifset($snId, $x, 0);
+		if (!$serialId || ($returnable !== null && !in_array($serialId, $returnable, true))) {
+			continue; # as above; KO keeps its old save
+		}
+		if (trim(ifset($valg, $x, '')) == "on") {
+			if ($returnLineId > 0) {
+				db_modify("update serienr set salgslinje_id=$returnLineId*-1 where id='$serialId'", __FILE__ . " linje " . __LINE__);
+			}
+		} else {
+			db_modify("update serienr set salgslinje_id=" . abs($returnLineId) . " where id='$serialId'", __FILE__ . " linje " . __LINE__);
+		}
+	}
+}
+
 $batch_kob_id=if_isset($_GET['batch_kob_id'])*1;
 $linje_id=if_isset($_GET['linje_id'])*1;
 
@@ -84,13 +139,13 @@ if ($_POST['submit']) {
 	$ordre_id=$_POST['ordre_id'];
 	$antal=$_POST['antal'];
 	$leveres=$_POST['leveres'];
-	$serienr=$_POST["serienr"];
-	$sn_id=$_POST['sn_id'];
+	$serienr=if_array($_POST, 'serienr');
+	$sn_id=if_array($_POST, 'sn_id');
 	$sn_antal=$_POST['sn_antal'];
-	$sn_tjek=$_POST['sn_tjek'];
-	$valg=$_POST['valg'];
+	$sn_tjek=if_array($_POST, 'sn_tjek');
+	$valg=if_array($_POST, 'valg');
 	$art=trim($_POST['art']);
-	$retur_linje_id=$_POST['retur_linje_id'];
+	$retur_linje_id=if_array($_POST, 'retur_linje_id');
 
 	if (!$sn_tjek) $sn_tjek=array();
 	if ($_POST['status']<3)	{
@@ -115,40 +170,8 @@ if ($_POST['submit']) {
 				$qtxt.= "values ('$vare_id','0','$linje_id','0','0','$serienr[0]')";
 #				db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 			}
-		} elseif ($art=='DK') {
-			$returnable = returnableSerialIds($kred_linje_id);
-			for ($x=1; $x<=$sn_antal; $x++) {
-				if (!in_array((int)$sn_id[$x], $returnable, true)) {
-					continue; # SST-1258 a serial number already back in stock (a form opened before it came back) keeps its mark
-				}
-				if (trim($valg[$x])=="on") {
-					$y++;
-					$qtxt = "update serienr set salgslinje_id=$kred_linje_id*-1 where id=$sn_id[$x]";
-					db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-				} elseif ($sn_id[$x]) {
-					$qtxt =	"update serienr set salgslinje_id=$kred_linje_id where id=$sn_id[$x]";
-					db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-				}
-			}
 		} else {
-			$returnable = returnableSerialIds($kred_linje_id);
-			for ($x=1; $x<=$sn_antal; $x++) {
-				if (!in_array((int)$sn_id[$x], $returnable, true)) {
-					continue; # SST-1258 as above
-				}
-				if (trim($valg[$x])=="on") {
-					$y++;
-					if ($retur_linje_id[$x] > 0) {
-						$qtxt = "update serienr set salgslinje_id=$retur_linje_id[$x]*-1 where id='$sn_id[$x]'";
-						db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-#						db_modify("insert into serienr (vare_id,kobslinje_id,salgslinje_id,batch_kob_id,batch_salg_id,serienr) values ('$vare_id','$linje_id','0','0','0','$serienr')",__FILE__ . " linje " . __LINE__);
-					}
-				} elseif ($sn_id[$x]) {
-					$qtxt = "update serienr set salgslinje_id=".abs($retur_linje_id[$x])." where id='$sn_id[$x]'";
-					db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-#					db_modify("delete from serienr where linje_id='$linje_id' and serienr='$serienr'",__FILE__ . " linje " . __LINE__);
-				}
-			}
+			saveSerialReturnMarks($art, $kred_linje_id, $vare_id, $sn_antal, $sn_id, $valg, $retur_linje_id); # SST-1258
 		} 
 	}
 }
@@ -293,22 +316,22 @@ echo "$qtxt<br>";
 */
 		foreach (serialRowsToReturn($kred_linje_id) as $r) {
 #			if ($r['salgslinje_id'] > 0 || abs($r['salgslinje_id']) == $linje_id) {
-				if (!(int)$r['sn_pending']) { # SST-1258 back in stock from an earlier credit note of the line: shown, not selectable
-					print "<tr><td>$r[serienr]</td><td>" . findtekst('debtor.order.serial_already_returned|Returneret', $sprog_id) . "</td></tr>";
-					continue;
-				}
-				$sn_antal++;
-				if ($r['salgslinje_id']<0 && $checkCount < abs($antal)) {
-					$tmp= 'checked';
-					$checkCount++;
-				} else {	
-					$tmp= '';
-				}
-				print "<tr><td>$r[serienr]</td><td><input type=\"checkbox\" name=\"valg[$sn_antal]\" $tmp></td></tr> ";
-				print "<input type=\"hidden\" name=\"sn_id[$sn_antal]\" value=\"$r[id]\">";
-				print "<input type=\"hidden\" name=\"serienr[$sn_antal]\" value=\"$r[serienr]\">";
-				print "<input type=\"hidden\" name=\"retur_linje_id[$sn_antal]\" value=\"$r[salgslinje_id]\">";
+			if (!(int)$r['sn_pending']) { # SST-1258 back in stock from an earlier credit note of the line: shown, not selectable
+				print "<tr><td>$r[serienr]</td><td>" . findtekst('debtor.order.serial_already_returned|Returneret', $sprog_id) . "</td></tr>";
+				continue;
 			}
+			$sn_antal++;
+			if ($r['salgslinje_id']<0 && $checkCount < abs($antal)) {
+				$tmp= 'checked';
+				$checkCount++;
+			} else {
+				$tmp= '';
+			}
+			print "<tr><td>$r[serienr]</td><td><input type=\"checkbox\" name=\"valg[$sn_antal]\" $tmp></td></tr> ";
+			print "<input type=\"hidden\" name=\"sn_id[$sn_antal]\" value=\"$r[id]\">";
+			print "<input type=\"hidden\" name=\"serienr[$sn_antal]\" value=\"$r[serienr]\">";
+			print "<input type=\"hidden\" name=\"retur_linje_id[$sn_antal]\" value=\"$r[salgslinje_id]\">";
+		}
 #		}
 	}
 }
