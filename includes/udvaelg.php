@@ -36,6 +36,8 @@
 // 20261225 CL/MMR SST-1305 Field type HELTAL (udvaelg_heltal()) matches a whole number exactly and counts a range as numbers.
 //                 Kassespor's «Kasse» uses it: the text match from the start showed register 10-19 for 1, and 1:3 compared text.
 //                 Input that is not a whole number or range of whole numbers (1abc, 1.9, abc:3) matches nothing.
+// 20261225 CL/MMR SST-1308 Field type TEXT keeps «,» and «;» in the search text instead of turning them into «:».
+//                 Kontrolspor's «Søgetekst» missed the entry for a text with a comma, e.g. «Husleje, januar».
 //
 //
 /*
@@ -97,8 +99,9 @@ if (!function_exists('udvaelg')){
 
 		$tmp=strtolower($tmp);
 		if ($art) { #20150105-1
-			if ($art!='BELOB') $tmp=str_replace(",",":",$tmp); #20150601
-			$tmp=str_replace(";",":",$tmp);
+			// A text (TEXT) is searched as typed: «,» and «;» are part of it, as TEXT never searches a range
+			if ($art!='BELOB' && $art!='TEXT') $tmp=str_replace(",",":",$tmp); #20150601
+			if ($art!='TEXT') $tmp=str_replace(";",":",$tmp);
 			if ($art=='BELOB' && !strpos($tmp,':')) { #20151019
 				$tmp=usdecimal($tmp);
 				$tmp1=$tmp-0.005;
