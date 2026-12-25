@@ -18,6 +18,7 @@ use PHPUnit\Framework\TestCase;
  * 20261112 CL/MMR A missing or invalid fiscal year refuses the delete (Codex round 2).
  * 20261112 CL/MMR An account of another fiscal year than the selected one is refused (Codex round 3).
  * 20261225 CL/MMR SST-1280 The double returns kontoplan.primo; an account with an opening balance is refused.
+ *                           A primo saved between the read and the delete keeps the account, and the double's delete counts its rows (Codex round 1).
  */
 #[RunTestsInSeparateProcesses]
 final class AccountDeleteTest extends TestCase
@@ -33,6 +34,8 @@ final class AccountDeleteTest extends TestCase
 	{
 		$GLOBALS['__accounts'] = $accounts;
 		$GLOBALS['__primo'] = $primo;
+		$GLOBALS['__primoBeforeDelete'] = [];
+		$GLOBALS['__goneBeforeDelete'] = [];
 		$GLOBALS['__accountYears'] = $accountYears;
 		$GLOBALS['__postings'] = $postings;
 		$GLOBALS['__year'] = $year;
@@ -56,6 +59,10 @@ final class AccountDeleteTest extends TestCase
 					}
 					return (object) ["rows" => []];
 				}
+				if (preg_match("/select primo from kontoplan where id = (-?[0-9]+)/", $q, $m)) {
+					$id = (int) $m[1];
+					return (object) ["rows" => isset($GLOBALS["__accounts"][$id]) ? [["primo" => $GLOBALS["__primo"][$id] ?? "0.000"]] : []];
+				}
 				if (preg_match("/select kontonr, regnskabsaar(?:, primo)? from kontoplan where id = (-?[0-9]+)/", $q, $m)) {
 					$id = (int) $m[1];
 					$year = $GLOBALS["__accountYears"][$id] ?? 1;
@@ -72,10 +79,21 @@ final class AccountDeleteTest extends TestCase
 				return (object) ["rows" => []];
 			}
 			function db_fetch_array($r) { return is_object($r) ? (array_shift($r->rows) ?? false) : false; }
-			function db_modify($q, $where = "") {
+			function db_modify($q, $where = "", $global = false, $params = null, $returnAffectedRows = false) {
 				$GLOBALS["__modify"][] = $q;
-				if (preg_match("/delete from kontoplan where id = (-?[0-9]+) and regnskabsaar = \'([0-9]+)\'/", $q, $m) && ($GLOBALS["__accountYears"][(int) $m[1]] ?? 1) === (int) $m[2]) unset($GLOBALS["__accounts"][(int) $m[1]]);
-				return true;
+				$n = 0;
+				if (preg_match("/delete from kontoplan where id = (-?[0-9]+) and regnskabsaar = \'([0-9]+)\'/", $q, $m)) {
+					$id = (int) $m[1];
+					// a primo saved on the fiscal year card between the read and the delete
+					if (isset($GLOBALS["__primoBeforeDelete"][$id])) $GLOBALS["__primo"][$id] = $GLOBALS["__primoBeforeDelete"][$id];
+					if (isset($GLOBALS["__goneBeforeDelete"][$id])) unset($GLOBALS["__accounts"][$id]);
+					$primoOk = strpos($q, "abs(primo) < 0.005") === false || abs((float) ($GLOBALS["__primo"][$id] ?? 0)) < 0.005;
+					if (isset($GLOBALS["__accounts"][$id]) && ($GLOBALS["__accountYears"][$id] ?? 1) === (int) $m[2] && $primoOk) {
+						unset($GLOBALS["__accounts"][$id]);
+						$n = 1;
+					}
+				}
+				return $returnAffectedRows ? $n : true;
 			}
 		');
 		require dirname(__DIR__, 3) . '/systemdata/chartOfAccountIncludes/accountDelete.php';
@@ -115,7 +133,7 @@ final class AccountDeleteTest extends TestCase
 		self::boot([10 => 9001, 11 => 9002], []);
 		$result = deleteAccountAction(10, 9001, 1);
 		self::assertSame(['deleted' => true, 'refusedKontonr' => 0, 'refusedReason' => '', 'nextId' => 11], $result);
-		self::assertSame(["delete from kontoplan where id = 10 and regnskabsaar = '1'"], $GLOBALS['__modify']);
+		self::assertSame(["delete from kontoplan where id = 10 and regnskabsaar = '1' and (primo is null or abs(primo) < 0.005)"], $GLOBALS['__modify']);
 	}
 
 	public function testDeletingTheLastAccountOpensNoAccount(): void
@@ -195,7 +213,7 @@ final class AccountDeleteTest extends TestCase
 		self::boot([20 => 9001], [9001 => ['2026-01-01']], [1, 2027, 12, 2027], [20 => 2]);
 		$result = deleteAccountAction(20, 9001, 2);
 		self::assertTrue($result['deleted']);
-		self::assertSame(["delete from kontoplan where id = 20 and regnskabsaar = '2'"], $GLOBALS['__modify']);
+		self::assertSame(["delete from kontoplan where id = 20 and regnskabsaar = '2' and (primo is null or abs(primo) < 0.005)"], $GLOBALS['__modify']);
 	}
 
 	public function testDeleteIsRefusedWhenTheAccountHasAnOpeningBalance(): void
@@ -223,5 +241,24 @@ final class AccountDeleteTest extends TestCase
 		self::assertFalse(accountHasOpeningBalance('0.000'));
 		self::assertFalse(accountHasOpeningBalance(null), 'no primo stored');
 		self::assertFalse(accountHasOpeningBalance('0.001'), 'less than half an øre is no balance');
+	}
+
+	public function testAnOpeningBalanceSavedBeforeTheDeleteRunsKeepsTheAccount(): void
+	{
+		// primo was 0 when the account was read; the fiscal year card commits 500 before the delete gets the row
+		self::boot([10 => 9001, 11 => 9002], [], [1, 2026, 12, 2026], [], [10 => '0.000']);
+		$GLOBALS['__primoBeforeDelete'] = [10 => '500.000'];
+		$result = deleteAccountAction(10, 9001, 1);
+		self::assertSame(['deleted' => false, 'refusedKontonr' => 9001, 'refusedReason' => 'primo', 'nextId' => 10], $result);
+		self::assertArrayHasKey(10, $GLOBALS['__accounts'], 'the account is kept');
+	}
+
+	public function testAnAccountDeletedMeanwhileIsNotReportedAsDeletedHere(): void
+	{
+		// another request deletes the account after the read: this delete finds no row
+		self::boot([10 => 9001, 11 => 9002], []);
+		$GLOBALS['__goneBeforeDelete'] = [10 => true];
+		$result = deleteAccountAction(10, 9001, 1);
+		self::assertSame(['deleted' => false, 'refusedKontonr' => 0, 'refusedReason' => '', 'nextId' => 11], $result);
 	}
 }
