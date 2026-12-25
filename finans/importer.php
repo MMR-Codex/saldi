@@ -44,6 +44,7 @@
 // 20260916 SS Declared $permission_key (roles & permissions, phase 3)
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261225 CL/MMR SST-1281 Flyt: the column kredit(konto) sets the credit side's type, not the debit side's, and the types start empty on every line.
+// 20261225 CL/MMR SST-1293 A line that starts with an empty cell keeps it: Vis no longer moves the line a column left, and Vis and Flyt keep a tab that starts a line, so the line is shown and imported.
 //                 A filled debitor or kreditor wins over the account column on the same line whatever the column order, and an empty account column changes nothing.
 //                 Flyt escapes or casts every value it builds into its SQL, and every multi-line body in flyt_data() has braces (Codex round 1).
 @session_start();
@@ -386,8 +387,9 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 		$feltantal = 0;
 		#	for ($y=1; $y<20; $y++) {
 		while ($linje = fgets($fp)) {
-			$linje = trim($linje);
-			if ($linje) {
+			// SST-1293 only the line ending goes: trim() also took a tab that starts the line, which is an empty first cell
+			$linje = rtrim($linje, "\r\n");
+			if (trim($linje) !== '') {
 				if (!$y && ord(substr($linje, 0, 1)) == 239 && ord(substr($linje, 1, 1)) == 187 && ord(substr($linje, 2, 1)) == 191)
 					$linje = substr($linje, 3);
 				$y++;
@@ -402,8 +404,13 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 						$anftegn = 1;
 						$felt[$z] = '';
 					} elseif ($x == 0 && substr($linje, $x, 1) == $splittegn) { #20130415
+						// SST-1293 the line starts with an empty cell: that is field 1, and this separator starts field 2,
+						// as a separator further on does. Before, the next cell became field 1 and the line moved a column left.
+						$felt[1] = '';
+						$z = 2;
 						$felt[$z] = '';
-						$z++;
+						if (substr($linje, $x + 1, 1) == '"')
+							$x++;
 					} elseif ($x == 0) {
 						$z++;
 						$felt[$z] = substr($linje, $x, 1);
@@ -524,7 +531,8 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 		while ($linje = fgets($fp)) {
 			#	while (!feof($fp)) {
 			$skriv_linje = 0;
-			if ($linje = trim($linje)) {
+			$linje = rtrim($linje, "\r\n"); // SST-1293 keep a tab that starts the line: an empty first cell
+			if (trim($linje) !== '') {
 				$x++;
 				$skriv_linje = 1;
 				$felt = array();
@@ -612,7 +620,8 @@ function flyt_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bila
 		$x = 0;
 		while (!feof($fp)) {
 			$skriv_linje = 0;
-			if ($linje = trim(fgets($fp))) {
+			$linje = rtrim((string)fgets($fp), "\r\n"); // SST-1293 keep a tab that starts the line: an empty first cell
+			if (trim($linje) !== '') {
 				$x++;
 				$skriv_linje = 1;
 				$felt = array();
