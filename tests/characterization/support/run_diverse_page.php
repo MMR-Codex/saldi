@@ -34,6 +34,7 @@
 //
 // History:
 // 20261105 CL/LH Created for KontoindstillingerLedgerTest.
+// 20261225 CL/MMR SST-1302 An upload for the import forms can be given in SALDI_CHAR_FILES (VariantImportBomTest).
 
 if ($argc < 4) {
     fwrite(STDERR, "usage: php run_diverse_page.php <query string> <body or \"\"> <session_id>\n");
@@ -71,6 +72,8 @@ if ($chartestBody !== '') {
     parse_str($chartestBody, $_POST);
 }
 $_REQUEST = $_GET + $_POST;
+// SALDI_CHAR_FILES: a JSON object used as $_FILES, for the import forms (the page reads the upload from tmp_name).
+$_FILES = getenv('SALDI_CHAR_FILES') ? (array) json_decode((string) getenv('SALDI_CHAR_FILES'), true) : [];
 
 ini_set('session.save_path', sys_get_temp_dir());
 session_id($chartestSessionId);

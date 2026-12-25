@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- systemdata/diverse.php -----ver 5.1.1 ----2026-11-18------------
+// --- systemdata/diverse.php -----ver 5.1.1 ----2026-12-25------------
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -131,6 +131,8 @@
 // 20261114 CL/ASR kontoindstillinger no longer saves a reset (owner, 14 Nov 2026): a ledger is reset only from the admin panel (admin/admin_panel.php). The new name and the delete are saved as before.
 // 20261118 CL/LH Bankforbindelse (Enable Banking) replaces the Aiia settings section; its POST is handled before any output.
 // 20261118 CL/LH The menu button Bankforbindelse shows once Enable Banking is configured on the server (bankIntegrationAvailable()), not only after the company switched it on, which it does in that section.
+// 20261225 CL/MMR SST-1302 The variant import (types and values) drops the byte order mark Excel's «CSV UTF-8» starts the file with.
+//                 Before, the types file created a second type that looked like an existing one, and the values file left out its first line.
 @session_start();
 $s_id = session_id();
 
@@ -357,7 +359,7 @@ if ($_POST && $_SERVER['REQUEST_METHOD'] == "POST") {
 			$filnavn = $_FILES['variant_types_file']['tmp_name'];
 			if (($handle = fopen($filnavn, "r")) !== FALSE) {
 				while (($line = fgets($handle)) !== FALSE) {
-					$line = trim($line);
+					$line = trim(preg_replace('/^\xEF\xBB\xBF/', '', $line)); # Excel's «CSV UTF-8» starts the file with a byte order mark
 					// Handle both semicolon and comma separated, but expect single column
 					$parts = preg_split('/[;,\t]/', $line);
 					$variant_name = trim($parts[0]);
@@ -395,7 +397,7 @@ if ($_POST && $_SERVER['REQUEST_METHOD'] == "POST") {
 			$filnavn = $_FILES['variant_values_file']['tmp_name'];
 			if (($handle = fopen($filnavn, "r")) !== FALSE) {
 				while (($line = fgets($handle)) !== FALSE) {
-					$line = trim($line);
+					$line = trim(preg_replace('/^\xEF\xBB\xBF/', '', $line)); # Excel's «CSV UTF-8» starts the file with a byte order mark
 					// Expect format: variant_name;value or variant_name,value
 					$parts = preg_split('/[;,\t]/', $line, 2);
 					if (count($parts) >= 2) {
