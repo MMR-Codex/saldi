@@ -1,0 +1,159 @@
+<?php
+// tests/characterization/finans/KassekladdeDittoApostropheTest.test.php
+//
+// Finans -> Kassekladde, Gem with "=" in a field: the line takes the value of the line above (finans/kassekladde.php).
+// "=>" on one line and "<=" on a later line fill the lines in between, in Beskrivelse and Fakturanr.
+//
+// The save stages each line in tmpkassekl with its values escaped for SQL, and the escaped values stay in the page's
+// arrays. "=" copied the line above from those arrays, and the copy was escaped once more when its own line was
+// staged, so a text with an apostrophe was saved doubled: Peter's kaffe became Peter''s kaffe. The same for the line
+// with "<=".
+//
+// Pins: "=" in Beskrivelse and Fakturanr. saves the text of the line above exactly, also across two "=" lines;
+// "=>" ... "<=" saves it exactly on every line of the range; a text without an apostrophe is saved as before.
+//
+// Requires the docker-compose stack - skips cleanly otherwise.
+//
+// History:
+// 20261225 CL/MMR SST-1291 Created.
+
+require_once __DIR__ . '/../support/CharacterizationEnv.php';
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+final class KassekladdeDittoApostropheTest extends TestCase
+{
+	/** @var resource|\PgSql\Connection */
+	private static $tenant;
+	/** The installed tenant's fiscal year 1 starts in January of this year. */
+	private static string $year = '';
+	/** @var array{0:int, 1:int} two finance accounts without a VAT code */
+	private static array $accounts = [];
+	private static int $voucher = 800;
+
+	public static function setUpBeforeClass(): void
+	{
+		$reason = CharacterizationEnv::unavailableReason();
+		if ($reason !== null) {
+			self::markTestSkipped($reason);
+		}
+		CharacterizationEnv::bootstrapTenant(static::class);
+		self::$tenant = CharacterizationEnv::connect(CharacterizationEnv::testDb());
+		$ra = CharacterizationEnv::one(self::$tenant, "SELECT box1, box2 FROM grupper WHERE art = 'RA' AND kodenr = '1'");
+		self::$year = (string)$ra['box2'];
+		$rows = CharacterizationEnv::rows(
+			self::$tenant,
+			"SELECT kontonr FROM kontoplan
+			 WHERE regnskabsaar = 1 AND kontotype = 'D' AND (moms IS NULL OR moms = '')
+			 ORDER BY kontonr LIMIT 2"
+		);
+		self::$accounts = [(int)$rows[0]['kontonr'], (int)$rows[1]['kontonr']];
+	}
+
+	public static function tearDownAfterClass(): void
+	{
+		if (isset(self::$tenant) && self::$tenant) {
+			pg_close(self::$tenant);
+			self::$tenant = null;
+			CharacterizationEnv::teardownTenant();
+		}
+	}
+
+	/** A new, empty journal; returns its id. */
+	private function journal(): int
+	{
+		$kladdeId = CharacterizationEnv::nextId(self::$tenant, 'kladdeliste');
+		CharacterizationEnv::rows(
+			self::$tenant,
+			"INSERT INTO kladdeliste (id, kladdedate, bogfort, kladdenote, oprettet_af)
+			 VALUES ($1, CURRENT_DATE, '-', 'chartest', 'chartest')",
+			[$kladdeId]
+		);
+		return $kladdeId;
+	}
+
+	/** Gem with the given new lines, as the journal form posts them. */
+	private function save(int $kladdeId, array $lines): void
+	{
+		$post = ['save' => 'on', 'antal_ny' => (string)count($lines)];
+		foreach (array_values($lines) as $i => $line) {
+			$n = $i + 1;
+			$post += [
+				"bila$n" => $line['bilag'] ?? '=',
+				"dato$n" => $line['dato'] ?? '=',
+				"besk$n" => $line['besk'] ?? '',
+				"d_ty$n" => 'F',
+				"debe$n" => (string)self::$accounts[0],
+				"k_ty$n" => 'F',
+				"kred$n" => (string)self::$accounts[1],
+				"fakt$n" => $line['fakt'] ?? '',
+				"belo$n" => $line['belob'],
+			];
+		}
+		$result = CharacterizationEnv::runChild(
+			__DIR__ . '/../support/run_kassekladde_save.php',
+			[CharacterizationEnv::sessionId(), (string)$kladdeId, json_encode($post)]
+		);
+		$this->assertSame(0, $result['exit'], 'the save page failed: ' . $result['stderr'] . $result['stdout']);
+		$this->assertStringNotContainsString('Uforudset h', $result['stdout'] . $result['stderr'], 'no database error');
+	}
+
+	/** @return list<array<string, string>> the journal's lines */
+	private function lines(int $kladdeId): array
+	{
+		return CharacterizationEnv::rows(
+			self::$tenant,
+			'SELECT beskrivelse, faktura, amount FROM kassekladde WHERE kladde_id = $1 ORDER BY id',
+			[$kladdeId]
+		);
+	}
+
+	/** @return array<string, array{string}> */
+	public static function texts(): array
+	{
+		return [
+			'apostrophe' => ["Peter's kaffe"],
+			'two apostrophes' => ["O'Brien's"],
+			'plain text' => ['Kaffe og kage'],
+		];
+	}
+
+	#[DataProvider('texts')]
+	public function test_equals_sign_copies_the_text_of_the_line_above_as_typed(string $text): void
+	{
+		$kladdeId = $this->journal();
+		$this->save($kladdeId, [
+			['bilag' => (string)++self::$voucher, 'dato' => '13-06-' . self::$year, 'besk' => $text, 'fakt' => $text, 'belob' => '100,00'],
+			['besk' => '=', 'fakt' => '=', 'belob' => '50,00'],
+			['besk' => '=', 'fakt' => '=', 'belob' => '25,00'],
+		]);
+
+		$lines = $this->lines($kladdeId);
+		$this->assertCount(3, $lines, 'all three lines are saved');
+		foreach ($lines as $i => $line) {
+			$this->assertSame($text, $line['beskrivelse'], "Beskrivelse, line " . ($i + 1));
+			$this->assertSame($text, $line['faktura'], "Fakturanr., line " . ($i + 1));
+		}
+		$this->assertSame(['100.000', '50.000', '25.000'], array_column($lines, 'amount'));
+	}
+
+	#[DataProvider('texts')]
+	public function test_a_range_copies_the_text_of_the_line_above_as_typed(string $text): void
+	{
+		$kladdeId = $this->journal();
+		$this->save($kladdeId, [
+			['bilag' => (string)++self::$voucher, 'dato' => '13-06-' . self::$year, 'besk' => $text, 'fakt' => $text, 'belob' => '100,00'],
+			['besk' => '=>', 'fakt' => '=>', 'belob' => '50,00'],
+			['besk' => '', 'fakt' => '', 'belob' => '30,00'],
+			['besk' => '<=', 'fakt' => '<=', 'belob' => '20,00'],
+		]);
+
+		$lines = $this->lines($kladdeId);
+		$this->assertCount(4, $lines, 'all four lines are saved');
+		foreach ($lines as $i => $line) {
+			$this->assertSame($text, $line['beskrivelse'], "Beskrivelse, line " . ($i + 1));
+			$this->assertSame($text, $line['faktura'], "Fakturanr., line " . ($i + 1));
+		}
+	}
+}
