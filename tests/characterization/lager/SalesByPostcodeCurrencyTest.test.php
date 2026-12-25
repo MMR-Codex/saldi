@@ -16,8 +16,13 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  * without a stored rate. The orders are invoiced through levering()/bogfor() (support/run_order_invoice.php), and the
  * report page runs as a child process (support/run_salg_rapport_page.php) in the class's own tenant.
  *
+ * Credit notes: a credit note's rows in batch_salg have a negative quantity. The report counted them with
+ * ABS(SUM(antal)) but added ABS(antal) x price to the amount, so 10 sold and 2 credited showed 8 units and
+ * 1.200,00 kr. instead of 800,00 kr., and a credit note alone on its own date showed as a sale (+2, +200,00).
+ *
  * History:
  * 20261225 CL/MMR SST-1273 Created.
+ * 20261225 CL/MMR SST-1284 Credit notes subtract from the quantity and the amount.
  */
 final class SalesByPostcodeCurrencyTest extends CharacterizationTestCase
 {
@@ -44,11 +49,11 @@ final class SalesByPostcodeCurrencyTest extends CharacterizationTestCase
 	 *
 	 * @return int the order id
 	 */
-	private function invoicedOrder(array $item, string $valuta, string $postnr): int
+	private function invoicedOrder(array $item, string $valuta, string $postnr, float $antal = 1, string $art = 'DO'): int
 	{
 		$debtor = self::$fx->debtor();
 		self::rows('UPDATE adresser SET postnr = $1, bynavn = $2 WHERE id = $3', [$postnr, "By $postnr", $debtor['id']]);
-		$order = self::$fx->order($debtor, [['item' => $item, 'antal' => 1, 'pris' => 100.00]], ['valuta' => $valuta]);
+		$order = self::$fx->order($debtor, [['item' => $item, 'antal' => $antal, 'pris' => 100.00]], ['valuta' => $valuta, 'art' => $art]);
 		$res = self::runChild('run_order_invoice.php', ['invoice', $order['id'], CharacterizationEnv::testDb()]);
 		$lines = array_values(array_filter(explode("\n", trim($res['stdout']))));
 		$out = $lines ? json_decode((string)end($lines), true) : null;
@@ -86,13 +91,37 @@ final class SalesByPostcodeCurrencyTest extends CharacterizationTestCase
 	/** The amount column of the report row for this postcode. */
 	private function amountFor(array $rows, string $postnr): string
 	{
+		return $this->cellFor($rows, $postnr, 2); // Postnr, Antal, Beløb
+	}
+
+	/** The cell this many columns right of the postcode, in the report row for this postcode. */
+	private function cellFor(array $rows, string $postnr, int $offset): string
+	{
 		foreach ($rows as $cells) {
 			$at = array_search($postnr, $cells, true);
 			if ($at !== false) {
-				return $cells[$at + 2]; // Postnr, Antal, Beløb
+				return $cells[$at + $offset];
 			}
 		}
 		$this->fail("no report row for postcode $postnr: " . json_encode($rows, JSON_UNESCAPED_UNICODE));
+	}
+
+	public function test_a_credit_note_subtracts_from_the_quantity_and_the_amount(): void
+	{
+		$item = self::$fx->item(['varenr' => 'SPC2']);
+		$sale = $this->invoicedOrder($item, 'DKK', '8400', 10);
+		$credit = $this->invoicedOrder($item, 'DKK', '8400', -2, 'DK');
+		$this->invoicedOrder($item, 'DKK', '8500', -3, 'DK');
+		self::rows('UPDATE batch_salg SET fakturadate = CURRENT_DATE - 1 WHERE ordre_id = $1', [$sale]); // one date for the 8400 rows,
+		self::rows('UPDATE batch_salg SET fakturadate = CURRENT_DATE - 1 WHERE ordre_id = $1', [$credit]); // so they share a report row
+
+		$this->assertEqualsWithDelta(-2.0, (float)self::one('SELECT sum(antal) AS antal FROM batch_salg WHERE ordre_id = $1', [$credit])['antal'], 0.001, 'precondition: the credit note stored a negative quantity');
+
+		$rows = $this->reportRows('SPC2');
+		$this->assertSame('8', $this->cellFor($rows, '8400', 1), '10 sold and 2 credited is 8 units');
+		$this->assertSame('800,00', $this->amountFor($rows, '8400'), '10 sold and 2 credited at 100,00 is 800,00 (it showed 1.200,00)');
+		$this->assertSame('-3', $this->cellFor($rows, '8500', 1), 'a credit note alone is a return, not a sale (it showed 3)');
+		$this->assertSame('-300,00', $this->amountFor($rows, '8500'), 'a credit note alone subtracts its amount (it showed 300,00)');
 	}
 
 	public function test_the_amount_is_the_kroner_amount_invoicing_stored(): void
