@@ -23,6 +23,7 @@
 // 20261225 CL/MMR SST-1291 Codex round 3: a line with only Afdeling and Projekt after a copy is kept; a reopened journal saved again keeps its lines.
 // 20261225 CL/MMR SST-1291 Codex round 4: a saved line whose text is changed to the line above's keeps an invalid or small amount, a due date and payment id, Fakturanr. 0.
 // 20261225 CL/MMR SST-1291 Codex round 5: more invalid amounts; a zero amount in either valid form is no data; initials that match no employee.
+// 20261225 CL/MMR SST-1291 Codex round 6: the correction page after an invalid amount raises no warning for the staged lines' balance.
 
 require_once __DIR__ . '/../support/CharacterizationEnv.php';
 
@@ -429,5 +430,49 @@ final class KassekladdeDittoApostropheTest extends TestCase
 		$this->assertSame(0, $result['exit'], $result['stderr']);
 		$this->assertStringNotContainsString('Uforudset h', $result['stdout'] . $result['stderr']);
 		$this->assertCount(2, CharacterizationEnv::rows(self::$tenant, 'SELECT id FROM kassekladde WHERE kladde_id = $1', [$kladdeId]), 'the line with Medarbejder is kept');
+	}
+
+	/** @return array<string, array{string, string}> line 2's Beskrivelse and invalid amount on the second save */
+	public static function invalidRepeats(): array
+	{
+		return [
+			"repeated text, amount '-'" => ['Coffee', '-'],
+			"repeated text, amount 'abc'" => ['Coffee', 'abc'],
+			"other text, amount 'abc'" => ['Tea', 'abc'],
+		];
+	}
+
+	#[DataProvider('invalidRepeats')]
+	public function test_the_correction_page_after_an_invalid_amount_raises_no_balance_warning(string $text, string $bad): void
+	{
+		$y = self::$year;
+		$bilag = (string)++self::$voucher;
+		$kladdeId = $this->journal();
+		$post = ['save' => 'on', 'antal_ny' => '2',
+			'bila1' => $bilag, 'dato1' => "13-06-$y", 'besk1' => 'Coffee', 'd_ty1' => 'F', 'debe1' => (string)self::$accounts[0], 'k_ty1' => 'F', 'kred1' => (string)self::$accounts[1], 'fakt1' => 'A', 'belo1' => '50,00',
+			'bila2' => $bilag, 'dato2' => "13-06-$y", 'besk2' => 'Other', 'belo2' => '0,00'];
+		$run = static function (array $post) use ($kladdeId): array {
+			putenv('CHARTEST_ALL_WARNINGS=1');
+			try {
+				return CharacterizationEnv::runChild(__DIR__ . '/../support/run_kassekladde_save.php', [CharacterizationEnv::sessionId(), (string)$kladdeId, json_encode($post)]);
+			} finally {
+				putenv('CHARTEST_ALL_WARNINGS');
+			}
+		};
+		$run($post);
+		$ids = array_column(CharacterizationEnv::rows(self::$tenant, 'SELECT id FROM kassekladde WHERE kladde_id = $1 ORDER BY id', [$kladdeId]), 'id');
+		$this->assertCount(2, $ids);
+
+		// Gem again with line 2 repeating or not, types F without accounts and an amount the validation rejects
+		$post['id'] = [1 => $ids[0], 2 => $ids[1]];
+		$post += ['d_ty2' => 'F', 'k_ty2' => 'F'];
+		$post['besk2'] = $text;
+		$post['belo2'] = $bad;
+		$result = $run($post);
+		$this->assertSame(0, $result['exit'], $result['stderr']);
+		$this->assertStringNotContainsString('Undefined array key "saldo"', $result['stderr'] . $result['stdout'], 'no warning for the staged lines');
+		$rows = CharacterizationEnv::rows(self::$tenant, 'SELECT id, amount FROM kassekladde WHERE kladde_id = $1 ORDER BY id', [$kladdeId]);
+		$this->assertSame($ids, array_column($rows, 'id'), 'both lines are kept');
+		$this->assertSame('0.000', $rows[1]['amount'], 'the rejected amount is not saved');
 	}
 }
