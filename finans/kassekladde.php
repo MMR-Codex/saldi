@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- finans/kassekladde.php --- ver 5.1.1 --- 2026-12-16 ---
+// --- finans/kassekladde.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -286,6 +286,7 @@
 // 20261210 CL/LH The print view does not save a sort (kksort/kkdir) its URL carries, and prints a note "0" in its header (Codex on the PR #1243 merge).
 //                The print header escapes the note with htmlspecialchars() (a LATIN9 € no longer prints as ¤); a rejected amount leaves the balance line off the paper.
 // 20261216 CL/MMR SST-1047 accountAutocomplete.js?v= bumped to 4.1.21: "Opret kreditor" stays in the lookup panel when it shows the recent postings.
+// 20261225 CL/MMR SST-1267 A new line keeps an apostrophe in Fakturanr.: opdater() inserts the escaped invoice number, as the update of a saved line does.
 
 
 require_once __DIR__ . '/kassekladde_includes/journalHistory.php';
@@ -5244,7 +5245,7 @@ if (($bogfort && $bogfort != '-') || $udskriv) {
 						$qtxt .= "faktura, amount, momsfri, afd, projekt, ansat, valuta, kladde_id,forfaldsdate,betal_id, pos)";
 						$qtxt .= "values ";
 						$qtxt .= "('$insert_bilag', '$transdate', '$beskrivelse', '$d_type', '$debet', '$k_type', '$kredit', '$debetvat', '$kreditvat', ";
-						$qtxt .= "'$r[faktura]', '$amount', '$momsfri', '$afd', '$projekt', '$ansat_id', '$valutakode', ";
+						$qtxt .= "'$faktura', '$amount', '$momsfri', '$afd', '$projekt', '$ansat_id', '$valutakode', ";
 						$qtxt .= "'$kladde_id','$forfaldsdate','$betal_id', '$next_pos')";
 					} elseif (($r['bilag'] || $r['bilag'] == '0') && ($beskrivelse || $debet || $kredit || $amount)) {
 						$insert_bilag = ($r['bilag'] === '' || $r['bilag'] === null) ? 0 : (int)$r['bilag'];
@@ -5314,7 +5315,7 @@ if (($bogfort && $bogfort != '-') || $udskriv) {
 						$qtxt .= "faktura, amount, momsfri, afd, projekt, ansat, valuta, kladde_id, pos)";
 						$qtxt .= " values ";
 						$qtxt .= "('$insert_bilag', '$transdate', '$beskrivelse', '$d_type', '$debet', '$k_type', '$kredit', '$debetvat', '$kreditvat', ";
-						$qtxt .= "'$r[faktura]', '$amount', '$momsfri', '$afd', '$projekt', '$ansat_id', '$valutakode', '$kladde_id', '$next_pos')";
+						$qtxt .= "'$faktura', '$amount', '$momsfri', '$afd', '$projekt', '$ansat_id', '$valutakode', '$kladde_id', '$next_pos')";
 					}
 					if ($qtxt) {
 						db_modify($qtxt, __FILE__ . " linje " . __LINE__);
