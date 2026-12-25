@@ -12,6 +12,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1277 Created.
+// 20261225 CL/MMR SST-1277 Resubmitted form, booked dunning and a missing rate for an invoice date (Codex round 1).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/AppTimezone.php';
@@ -73,20 +74,31 @@ final class ReminderCurrencyChangeTest extends CharacterizationTestCase
     }
 
     /**
-     * Open the dunning, pick $currency under Valuta and press Opdater, as the browser does.
+     * Open the dunning and fill its form with $currency under Valuta and Opdater, as the browser does.
      *
-     * @return array{exit:int, stdout:string, stderr:string}
+     * @return array<string,mixed> the POST body
      */
-    private static function changeCurrency(int $dunningId, string $currency): array
+    private static function currencyForm(int $dunningId, string $currency): array
     {
-        $get = ['rykker_id' => (string)$dunningId];
-        $page = self::runChild('run_rykker_page.php', [CharacterizationEnv::sessionId(), json_encode(['get' => $get])]);
+        $page = self::runChild('run_rykker_page.php', [CharacterizationEnv::sessionId(), json_encode(['get' => ['rykker_id' => (string)$dunningId]])]);
         $fields = PageForm::fields($page['stdout'], 'rykker');
         self::assertArrayHasKey('valuta', $fields, 'the form carries the current currency');
         $fields['ny_valuta'] = $currency;
         $fields['submit'] = 'Opdater';
         parse_str(http_build_query($fields), $post);
-        return self::runChild('run_rykker_page.php', [CharacterizationEnv::sessionId(), json_encode(['get' => $get, 'post' => $post])]);
+        return $post;
+    }
+
+    /** @return array{exit:int, stdout:string, stderr:string} */
+    private static function submit(int $dunningId, array $post): array
+    {
+        return self::runChild('run_rykker_page.php', [CharacterizationEnv::sessionId(), json_encode(['get' => ['rykker_id' => (string)$dunningId], 'post' => $post])]);
+    }
+
+    /** @return array{exit:int, stdout:string, stderr:string} */
+    private static function changeCurrency(int $dunningId, string $currency): array
+    {
+        return self::submit($dunningId, self::currencyForm($dunningId, $currency));
     }
 
     private static function feeLinePrice(int $dunningId): float
@@ -133,5 +145,55 @@ final class ReminderCurrencyChangeTest extends CharacterizationTestCase
         $this->assertSame('DKK', $after['valuta']);
         $this->assertEqualsWithDelta(100.00, (float)$after['valutakurs'], 0.001);
         $this->assertEqualsWithDelta(self::FEE, self::feeLinePrice((int)$dunning['id']), 0.001);
+    }
+
+    /** A refreshed or resubmitted form must not convert the fee a second time (Codex round 1). */
+    public function test_submitting_the_same_currency_change_twice_converts_once(): void
+    {
+        $dunning = self::dunning();
+        $post = self::currencyForm((int)$dunning['id'], 'EUR');
+
+        self::submit((int)$dunning['id'], $post);
+        $res = self::submit((int)$dunning['id'], $post);
+
+        $this->assertStringContainsString('CHARTEST_PAGE_DONE', $res['stdout']);
+        $after = self::one('SELECT valuta, valutakurs FROM ordrer WHERE id = $1', [$dunning['id']]);
+        $this->assertSame('EUR', $after['valuta']);
+        $this->assertEqualsWithDelta(750.00, (float)$after['valutakurs'], 0.001);
+        $this->assertEqualsWithDelta(self::FEE * 100 / 750, self::feeLinePrice((int)$dunning['id']), 0.001, 'the fee is converted once');
+    }
+
+    /** A booked dunning keeps its currency and amounts (Codex round 1). */
+    public function test_a_booked_dunning_does_not_change_currency(): void
+    {
+        $dunning = self::dunning();
+        $post = self::currencyForm((int)$dunning['id'], 'EUR');
+        self::rows('UPDATE ordrer SET status = 3 WHERE id = $1', [$dunning['id']]);
+
+        $res = self::submit((int)$dunning['id'], $post);
+
+        $this->assertStringContainsString('En bogført rykker kan ikke skifte valuta', $res['stdout']);
+        $after = self::one('SELECT valuta, valutakurs FROM ordrer WHERE id = $1', [$dunning['id']]);
+        $this->assertSame('DKK', $after['valuta']);
+        $this->assertEqualsWithDelta(self::FEE, self::feeLinePrice((int)$dunning['id']), 0.001);
+    }
+
+    /**
+     * The page shows each invoice at the rate of its own date, so a currency without a rate for an invoice's date is
+     * refused, and the dunning still opens (Codex round 1).
+     */
+    public function test_a_currency_without_a_rate_for_an_invoice_date_is_refused(): void
+    {
+        self::currency('NOK', [0 => 800.00]);
+        $dunning = self::dunning();
+
+        $res = self::changeCurrency((int)$dunning['id'], 'NOK');
+
+        $this->assertStringContainsString('ingen valutakurs i NOK for faktura 7201', $res['stdout']);
+        $after = self::one('SELECT valuta, valutakurs FROM ordrer WHERE id = $1', [$dunning['id']]);
+        $this->assertSame('DKK', $after['valuta'], 'nothing is changed');
+        $this->assertEqualsWithDelta(self::FEE, self::feeLinePrice((int)$dunning['id']), 0.001);
+        $page = self::runChild('run_rykker_page.php', [CharacterizationEnv::sessionId(), json_encode(['get' => ['rykker_id' => (string)$dunning['id']]])]);
+        $this->assertStringContainsString('CHARTEST_PAGE_DONE', $page['stdout'], 'the dunning still opens');
     }
 }

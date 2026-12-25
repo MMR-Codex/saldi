@@ -31,6 +31,7 @@
 // 20230228 PHR Implementing formular language $formularsprog, $newFormLanguage & FormLangId
 // 20261225 CL/MMR SST-1277 Changing a reminder's currency moved to reminderChangeCurrency() (reminderIncludes/changeCurrency.php), which no longer breaks on the new currency's rate.
 //                 The change keeps the reminder's inkasso mark.
+//                 An invoice line without a rate in the reminder's currency no longer divides by zero when the reminder is shown (Codex round 1).
 
 @session_start();
 $s_id=session_id();
@@ -76,7 +77,7 @@ if ($submit || $inkasso) {
 		print "<BODY onLoad=\"javascript:alert('e-mail ikke gyldig')\">";
 	}
 	if ($ny_valuta != $valuta) { #21040628 ->
-		$alerttekst = reminderChangeCurrency((int)$rykker_id, (string)$valuta, (string)$ny_valuta);
+		$alerttekst = reminderChangeCurrency((int)$rykker_id, (string)$ny_valuta);
 		if ($alerttekst) {
 			print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
 			exit;
@@ -376,12 +377,13 @@ if ($menu=='T') {
 			if ($r2['valutakurs']) $opp_valkurs[$x]=$r2['valutakurs'];
 			else $opp_valkurs[$x]=100;
 			if ($valuta!="DKK") {
+				$valutakurs=0; // this invoice's own rate; a missing one must not reuse the previous line's or divide by zero
 				if ($r3=db_fetch_array(db_select("select kurs from grupper, valuta where grupper.art='VK' and grupper.box1='$valuta' and valuta.gruppe = ".nr_cast("grupper.kodenr")." and valuta.valdate <= '$r2[transdate]' order by valuta.valdate desc",__FILE__ . " linje " . __LINE__))) {
 					$valutakurs=$r3['kurs'];
 				} else print "<BODY onLoad=\"javascript:alert('Ups - ingen valutakurs i $valuta for faktura $r2[faktnr]')\">";	
 			} else $valutakurs=100;
 			$dkkpris[$x]=$r2['amount']*$opp_valkurs[$x]/100;
-			if ($valuta!="DKK" && ($opp_valuta[$x]!=$valuta))  $pris[$x]=$dkkpris[$x]*100/$valutakurs;
+			if ($valuta!="DKK" && ($opp_valuta[$x]!=$valuta))  $pris[$x]=($valutakurs) ? $dkkpris[$x]*100/$valutakurs : 0;
 			elseif ($opp_valuta[$x]==$valuta) $pris[$x]=$r2['amount'];
 			else $pris[$x]=$dkkpris[$x];
 

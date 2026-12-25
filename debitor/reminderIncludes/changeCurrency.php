@@ -23,41 +23,74 @@
 // Copyright (c) 2026 Danosoft ApS
 // ----------------------------------------------------------------------
 // 20261225 CL/MMR SST-1277 Created: the currency change from debitor/rykker.php, without the stray "<br>" that broke the new currency's rate lookup and without clearing the reminder's inkasso mark.
+//                 The current currency is read from the reminder under a row lock, a booked reminder and a missing rate for one of its invoices are refused (Codex round 1).
 
 if (!function_exists('reminderChangeCurrency')) {
 	/**
-	 * Moves a dunning to another currency: its fee lines (the lines with an item number) are converted from the
-	 * current rate to the new currency's rate, and the new currency and rate are stored. A rate is the newest one on
-	 * or before the dunning's invoice date; DKK is 100. Nothing is changed when a rate is missing.
+	 * Moves a dunning that is not booked to another currency: its fee lines (the lines with an item number) are
+	 * converted from the stored rate to the new currency's rate, and the new currency and rate are stored. The new
+	 * rate is the newest one on or before the dunning's invoice date; DKK is 100. The current currency and rate are
+	 * read from the dunning itself under a row lock, so a resubmitted form does not convert twice. Nothing is changed
+	 * when the dunning already has the currency, is booked, or a rate is missing for its date or for one of its
+	 * invoices (the page shows each invoice at the rate of its own date).
 	 *
 	 * @param int    $reminderId  The dunning (ordrer.id, art R1-R3).
-	 * @param string $currency    Its current currency, as the form carried it.
 	 * @param string $newCurrency The currency picked under Valuta.
-	 * @return string '' when the currency was changed, otherwise the alert to show.
+	 * @return string '' when the currency was changed or already was the picked one, otherwise the alert to show.
 	 */
-	function reminderChangeCurrency(int $reminderId, string $currency, string $newCurrency): string
+	function reminderChangeCurrency(int $reminderId, string $newCurrency): string
 	{
-		$r = db_fetch_array(db_select("select valutakurs, fakturadate from ordrer where id = $reminderId", __FILE__ . " linje " . __LINE__));
-		if (!$r) {
+		$newCurrency = trim($newCurrency);
+		if ($newCurrency === '') {
 			return '';
+		}
+		transaktion('begin');
+		$qtxt = "select valuta, valutakurs, fakturadate, status from ordrer where id = $reminderId for update";
+		$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+		$currency = ($r && $r['valuta']) ? (string)$r['valuta'] : 'DKK';
+		if (!$r || $currency == $newCurrency) {
+			transaktion('commit');
+			return '';
+		}
+		if ((int)$r['status'] >= 3) {
+			transaktion('rollback');
+			return "En bogført rykker kan ikke skifte valuta";
 		}
 		$invoiceDate = (string)$r['fakturadate'];
 		$rate = ($currency == 'DKK') ? 100.0 : (float)$r['valutakurs'];
 		if (!$rate) {
 			$rate = reminderCurrencyRate($currency, $invoiceDate);
-			if (!$rate) {
-				return "Ups - ingen valutakurs i $currency d. $invoiceDate";
-			}
+		}
+		if (!$rate) {
+			transaktion('rollback');
+			return "Ups - ingen valutakurs i $currency d. $invoiceDate";
 		}
 		$newRate = ($newCurrency == 'DKK') ? 100.0 : reminderCurrencyRate($newCurrency, $invoiceDate);
 		if (!$newRate) {
+			transaktion('rollback');
 			return "Ups - ingen valutakurs i $newCurrency d. $invoiceDate";
+		}
+		if ($newCurrency != 'DKK') {
+			// Each invoice line (enhed = openpost.id) is shown at the rate of the invoice's own date.
+			$q = db_select("select enhed from ordrelinjer where ordre_id = $reminderId", __FILE__ . " linje " . __LINE__);
+			while ($line = db_fetch_array($q)) {
+				if (!is_numeric($line['enhed'])) {
+					continue;
+				}
+				$qtxt = "select faktnr, transdate from openpost where id = " . (int)$line['enhed'];
+				$post = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+				if ($post && !reminderCurrencyRate($newCurrency, (string)$post['transdate'])) {
+					transaktion('rollback');
+					return "Ups - ingen valutakurs i $newCurrency for faktura $post[faktnr]";
+				}
+			}
 		}
 		$qtxt = "update ordrelinjer set pris = pris*$rate/$newRate where varenr != '' and varenr is not NULL and ordre_id = $reminderId";
 		db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 		// felt_5 (the inkasso mark) is left as it is: the Inkasso button sets it on its own.
 		$qtxt = "update ordrer set valuta = '" . db_escape_string($newCurrency) . "', valutakurs = '$newRate' where id = $reminderId";
 		db_modify($qtxt, __FILE__ . " linje " . __LINE__);
+		transaktion('commit');
 		return '';
 	}
 }
