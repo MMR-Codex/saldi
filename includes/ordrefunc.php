@@ -222,6 +222,7 @@
 //                 A line the existing warning adds without VAT (sales account without a VAT code) also gets vat_price without VAT; before, it kept the VAT computed before the warning.
 //                 That warning is a browser alert only when the caller is not a web service (REST/SOAP/import), so their answer stays as before (e.g. the REST API's JSON).
 //                 The found-item block has braces on its multiline if bodies (the same lines as SST-1238).
+// 20261225 CL/MMR SST-1256 opret_ordrelinje(): a quantity too large to write («Antal (..) er for stort, reducer antal», a new line or a merge into an earlier line) also sets $GLOBALS['opretOrdrelinjeRefusal'] for a web service caller, so the REST API answers the reason instead of the id of an earlier line; the browser alert and the return value are as before.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/jsString.php'); # jsString() - the VAT account stop in opret_ordrelinje() (SST-1250)
@@ -4744,8 +4745,12 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 				}
 				$r2 = db_fetch_array(db_select("select sum(antal) as antal from ordrelinjer where vare_id='$vare_id' and pris='$pris' and rabat='0' and ordre_id='$id'", __FILE__ . " linje " . __LINE__));
 				$tmpantal = $r2['antal'];
-			} else
+			} else {
 				print "<BODY onLoad=\"javascript:alert('Antal (" . dkdecimal($antal) . ") er for stort, reducer antal')\">";
+				if ($webservice) {
+					$GLOBALS['opretOrdrelinjeRefusal'] = "Antal (" . dkdecimal($antal) . ") er for stort, reducer antal"; # SST-1256 not written: an API caller gets the reason (ASCII digits), not a sum that looks like success
+				}
+			}
 			if ($m_antal && $tmpantal >= $m_antal) {
 				m_rabat($r['id'], $vare_id, $r['posnr'], $tmpantal, $id, $pris);
 			} else {
@@ -4857,6 +4862,9 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 				}
 			} else {
 				print "<BODY onLoad=\"javascript:alert('Antal (" . dkdecimal($antal) . ") er for stort, reducer antal')\">";
+				if ($webservice) {
+					$GLOBALS['opretOrdrelinjeRefusal'] = "Antal (" . dkdecimal($antal) . ") er for stort, reducer antal"; # SST-1256 not written: an API caller gets the reason (ASCII digits), not a sum that looks like success
+				}
 			}
 			if ($samlevare && !$beholdning) {
 				$r = db_fetch_array(db_select("select max(id) as id from ordrelinjer where vare_id='$vare_id' and ordre_id='$id'", __FILE__ . " linje " . __LINE__));
