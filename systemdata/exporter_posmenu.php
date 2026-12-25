@@ -68,13 +68,18 @@ if (fwrite($fp,"fileformat".chr(9)."version".chr(9)."delimiter".chr(9)."charset"
 		 $linje=str_replace("\n","",$r['menu_id'].chr(9).$r['row'].chr(9).$r['col'].chr(9).$beskrivelse.chr(9).$r['color'].chr(9).$r['funktion'].chr(9).$r['vare_id'].chr(9).$r['colspan'].chr(9).$r['rowspan']);
 		 fwrite($fp, $linje."\r\n");
 	} 
-        fwrite($fp,"\r\n");
+	fwrite($fp,"\r\n");
 	fwrite($fp,"beskrivelse".chr(9)."art".chr(9)."kode".chr(9)."kodenr".chr(9)."box1".chr(9)."box2".chr(9)."box3".chr(9)."box4".chr(9)."box5".chr(9)."box6".chr(9)."box7".chr(9)."box8".chr(9)."box9".chr(9)."box10".chr(9)."box11".chr(9)."box12\r\n");
 	$q=db_select("select * from grupper where art='POSBUT' order by kodenr",__FILE__ . " linje " . __LINE__);
 	while ($r=db_fetch_array($q)) {
 		$beskrivelse=$r['box1'];
 		if ($charset=="UTF-8") $beskrivelse=mb_convert_encoding($beskrivelse, 'ISO-8859-1', 'UTF-8');
-		$r['kodenr']=(int)$r['kodenr']; // kode is the menu's place, H or B, kept as it is$r['box2']=(int)$r['box2'];$r['box3']=(int)$r['box3'];$r['box4']=(int)$r['box4'];$r['box5']=(int)$r['box5'];
+		// kode is the menu's place, H or B, kept as it is
+		$r['kodenr']=(int)$r['kodenr'];
+		$r['box2']=(int)$r['box2'];
+		$r['box3']=(int)$r['box3'];
+		$r['box4']=(int)$r['box4'];
+		$r['box5']=(int)$r['box5'];
 		$linje=str_replace("\n","",$r['beskrivelse'].chr(9).$r['art'].chr(9).$r['kode'].chr(9).$r['kodenr'].chr(9).$beskrivelse.chr(9).$r['box2'].chr(9).$r['box3'].chr(9).$r['box4'].chr(9).$r['box5'].chr(9).$r['box6'].chr(9).$r['box7'].chr(9).$r['box8'].chr(9).$r['box9'].chr(9).$r['box10'].chr(9).$r['box11'].chr(9).$r['box12']);
 		fwrite($fp, $linje."\r\n");
 	}
