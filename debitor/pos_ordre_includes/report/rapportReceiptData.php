@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre_includes/report/rapportReceiptData.php --- ver 5.1.1 --- 2026.12.06 ---
+// --- debitor/pos_ordre_includes/report/rapportReceiptData.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -30,6 +30,8 @@
 //                 The Z-report now resets the counter instead, see saveLastReport() in saveReport.php.
 // 20261027 CL/MMR SST-897 proformaReceipts() keeps the raw numbers it read in $GLOBALS['proformaRead'] for that reset.
 // 20261206 GEM/LH Removed unused saleWithoutVat().
+// 20261225 CL/MMR SST-1335 ordersWithDiscount() counts a discount in kroner (rabatart 'amount') as kroner per item with VAT, as the sale is settled (settlePOS.php); it took it as a percentage of the price with VAT (2 x 50 kr. with 5 kr. off showed 5 kr., not 12,50 kr.).
+//                 Its date is escaped in the query.
 
 function receiptCount($kasse,$date) {
 	$idArray = makeOrderIdArray($kasse,$date);
@@ -83,13 +85,18 @@ function returnedReceipts($kasse)
 function ordersWithDiscount($kasse,$date) {
 	$idArray = makeOrderIdArray($kasse,$date);
 	$qtxt = "select ordrelinjer.* from ordrelinjer,ordrer where ";
-	$qtxt.= "rabat>'0' and ordrer.id = ordrelinjer.ordre_id and ordrer.fakturadate = '$date'";
+	$qtxt.= "rabat>'0' and ordrer.id = ordrelinjer.ordre_id and ordrer.fakturadate = '" . db_escape_string($date) . "'";
 	$ordrelines = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 	$discountArray['count'] = 0;
 	$discountArray['totalPrice'] = 0;
 	while ($order = db_fetch_array($ordrelines)) {
 		if (in_array($order['ordre_id'], $idArray)) {
-			$discount = (($order['antal'] * $order['vat_price']) / 100 * $order['rabat']);
+			if (ifset($order, 'rabatart', '') == 'amount') {
+				// A discount in kroner is per item and without VAT, as settlePOS.php takes it off the price
+				$discount = $order['antal'] * $order['rabat'] * (100 + (float)$order['momssats']) / 100;
+			} else {
+				$discount = (($order['antal'] * $order['vat_price']) / 100 * $order['rabat']);
+			}
 			$discountArray['count'] += 1;
 			$discountArray['totalPrice'] += $discount;
 		}
