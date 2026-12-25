@@ -7,8 +7,9 @@
 // then never matched the customer again, so every visit wrote it once more, and pages that escape the case's name
 // (the control form, the case list search) showed «&amp;» to the user and could not find the case by its real name.
 //
-// Pins: after the customer's details change, opening the case stores the customer's text as it is, a second visit
-// leaves it as it is, and the page shows the name and address escaped once. Runs the page in a child process
+// Pins: after the customer's details change, opening the case stores the customer's text as it is (all six fields), a
+// second visit writes nothing, and the page shows the name escaped once; on a UTF-8 and on a LATIN9 installation, where
+// text read from the database must not be re-encoded. Runs the page in a child process
 // (support/run_sager_page.php) against the class's own tenant and skips cleanly when the database stack is not reachable.
 //
 // History:
@@ -17,6 +18,8 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
+
+use PHPUnit\Framework\Attributes\DataProvider;
 
 final class CaseCustomerDetailsSyncTest extends CharacterizationTestCase
 {
@@ -45,11 +48,10 @@ final class CaseCustomerDetailsSyncTest extends CharacterizationTestCase
         $employee = self::insert('ansatte', ['navn' => 'Chartest Ansat', 'konto_id' => 1, 'gruppe' => $group, 'startdate' => '2020-01-01', 'trainee' => '']);
         $user = self::one("SELECT id, ansat_id FROM brugere WHERE brugernavn = 'chartest'");
         if ($user === null) {
-            self::insert('brugere', ['brugernavn' => 'chartest', 'kode' => '', 'rettigheder' => '11111111111111111111', 'regnskabsaar' => 1, 'ansat_id' => $employee]);
-        } else {
-            self::$oldAnsatId = $user['ansat_id'];
-            self::rows("UPDATE brugere SET ansat_id = $1 WHERE id = $2", [$employee, $user['id']]);
+            throw new RuntimeException('the test tenant has no user chartest (made by the tenant installer)');
         }
+        self::$oldAnsatId = $user['ansat_id'];
+        self::rows("UPDATE brugere SET ansat_id = $1 WHERE id = $2", [$employee, $user['id']]);
     }
 
     public static function tearDownAfterClass(): void
@@ -84,30 +86,53 @@ final class CaseCustomerDetailsSyncTest extends CharacterizationTestCase
     }
 
     /** @return array{status: int|false, html: string, warnings: list<string>} */
-    private function openCase(int $sag, int $konto): array
+    private function openCase(int $sag, int $konto, string $charset): array
     {
         $query = http_build_query(['funktion' => 'vis_sag', 'sag_id' => $sag, 'konto_id' => $konto]);
-        return $this->runChildJson('run_sager_page.php', [$query, CharacterizationEnv::sessionId(), '', 'sager/sager.php']);
+        return $this->runChildJson('run_sager_page.php', [$query, CharacterizationEnv::sessionId(), '', 'sager/sager.php', $charset]);
     }
 
-    public function testOpeningTheCaseCopiesTheCustomersTextAsItIs(): void
+    /** @return array<string, array{0: string, 1: string, 2: ?string}> charset, customer name and how the page shows it (null: not compared) */
+    public static function installations(): array
     {
-        $konto = self::insert('adresser', ['kontonr' => '934201', 'firmanavn' => 'Hansen & Søn', 'addr1' => "Kim's Vej 2", 'addr2' => '<Bagdøren>',
-            'postnr' => '4000', 'bynavn' => 'Roskilde', 'art' => 'D']);
-        // the case still has the customer's old address, so opening it copies the new one
-        $sag = self::insert('sager', ['sagsnr' => 934201, 'konto_id' => $konto, 'kontonr' => '934201', 'firmanavn' => 'Hansen & Søn',
+        return [
+            // a UTF-8 installation: an ampersand, an apostrophe and markup
+            'UTF-8 installation' => ['', 'Hansen & Søn', 'Hansen &amp; Søn'],
+            // a LATIN9 installation: «Ã©» is C3 A9 in LATIN9, which is also valid UTF-8 («é»), so it must not be re-encoded
+            // the Sager pages declare UTF-8 also on a LATIN9 installation, so only the stored text is compared there
+            'LATIN9 installation' => ['LATIN9', 'CafÃ© & Søn', null],
+        ];
+    }
+
+    #[DataProvider('installations')]
+    public function testOpeningTheCaseCopiesTheCustomersTextAsItIs(string $charset, string $name, ?string $shown): void
+    {
+        static $nr = 934201;
+        $nr++;
+        $customer = ['kontonr' => (string)$nr, 'firmanavn' => $name, 'addr1' => "Kim's Vej 2", 'addr2' => '<Bagdøren>', 'postnr' => '4000', 'bynavn' => 'Roskilde'];
+        $konto = self::insert('adresser', $customer + ['art' => 'D']);
+        // the case still has the customer's old address and account number, so opening it copies all six fields
+        $sag = self::insert('sager', ['sagsnr' => $nr, 'konto_id' => $konto, 'kontonr' => '934200', 'firmanavn' => $name,
             'addr1' => 'Gammel Vej 1', 'addr2' => '', 'postnr' => '4000', 'bynavn' => 'Roskilde', 'status' => 'Tilbud', 'beskrivelse' => 'Facade']);
+        $stored = static fn(): ?array => self::one("SELECT kontonr, firmanavn, addr1, addr2, postnr, bynavn, xmin::text AS version FROM sager WHERE id = $1", [$sag]);
 
-        $first = $this->openCase($sag, $konto);
+        $first = $this->openCase($sag, $konto, $charset);
+        $afterFirst = $stored();
+        $second = $this->openCase($sag, $konto, $charset);
+        $afterSecond = $stored();
+
+        $version = $afterFirst['version'];
+        unset($afterFirst['version'], $afterSecond['version']);
         $this->assertStringContainsString('Facade', $first['html'], 'the case is shown: ' . substr(strip_tags($first['html']), -300));
-        $stored = self::one("SELECT firmanavn, addr1, addr2, postnr, bynavn FROM sager WHERE id = $1", [$sag]);
-        $this->assertSame(['firmanavn' => 'Hansen & Søn', 'addr1' => "Kim's Vej 2", 'addr2' => '<Bagdøren>', 'postnr' => '4000', 'bynavn' => 'Roskilde'],
-            $stored, 'the case holds the customer\'s text as it is, not HTML-escaped');
-
-        $second = $this->openCase($sag, $konto);
-        $this->assertSame($stored, self::one("SELECT firmanavn, addr1, addr2, postnr, bynavn FROM sager WHERE id = $1", [$sag]), 'a second visit leaves the case as it is');
+        $this->assertSame(
+            ['after the first visit' => $customer, 'after the second visit' => $customer, 'the second visit writes nothing' => true],
+            ['after the first visit' => $afterFirst, 'after the second visit' => $afterSecond, 'the second visit writes nothing' => $stored()['version'] === $version],
+            'the case holds the customer\'s text as it is, not HTML-escaped or re-encoded, and a second visit leaves the row alone'
+        );
         foreach ([$first, $second] as $result) {
-            $this->assertStringContainsString('Hansen &amp; Søn', $result['html'], 'the name is shown escaped once');
+            if ($shown !== null) {
+                $this->assertStringContainsString($shown, $result['html'], 'the name is shown escaped once');
+            }
             $this->assertStringNotContainsString('&amp;amp;', $result['html'], 'nothing is escaped twice');
             $this->assertStringNotContainsString('&amp;#039;', $result['html'], 'the apostrophe is not escaped twice');
         }
