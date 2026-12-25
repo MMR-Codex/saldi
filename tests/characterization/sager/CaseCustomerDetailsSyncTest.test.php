@@ -101,6 +101,8 @@ final class CaseCustomerDetailsSyncTest extends CharacterizationTestCase
             // a LATIN9 installation: «Ã©» is C3 A9 in LATIN9, which is also valid UTF-8 («é»), so it must not be re-encoded
             // the Sager pages declare UTF-8 also on a LATIN9 installation, so only the stored text is compared there
             'LATIN9 installation' => ['LATIN9', 'CafÃ© & Søn', null],
+            // the whole name is valid UTF-8 here (the «ø» above makes it invalid, which hides a re-encoding)
+            'LATIN9 installation, a name that is also valid UTF-8' => ['LATIN9', 'CafÃ©', null],
         ];
     }
 
