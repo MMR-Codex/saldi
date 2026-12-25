@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/formfunk.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- includes/formfunk.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -113,6 +113,7 @@
 //                 The lookup is skipped (form_variable_column_exists() in formFuncIncludes/formVariableColumn.php): on a normal row the variable's text prints as before («Ukendt eget_Ordre»), on a page-break row (!S, skriv()) it prints blank, as a column with no row does.
 //                 Each variable starts without a lookup result, so it never reads the one before it; $afdeling_note is blank without a department note.
 //                 The employee lookups ($ansat_...) escape the order's reference, so an apostrophe in it no longer gives a database error.
+// 20261225 CL/MMR SST-1329 kontoprint() picks a range of account numbers as numbers: the text comparison took 1000-1999 into a print of 100-200.
 
 require_once __DIR__ . '/formFuncIncludes/htmlStyle.php';
 require_once __DIR__ . '/formFuncIncludes/htmlLayoutVersion.php';
@@ -3030,6 +3031,7 @@ if (!function_exists('kontoprint')) {
 		// with a range that contains only closed accounts.
 		$konto_id = array();
 		$x = 0;
+		$numericRange = null;
 		if (is_numeric($konto_fra)) {
 			#20161124
 			// SST-819 This compared $konto_fra with itself, so it was never true and the range
@@ -3047,7 +3049,15 @@ if (!function_exists('kontoprint')) {
 				$konto_fra_esc = db_escape_string($konto_fra);
 				$konto_til_esc = db_escape_string($konto_til);
 				$kontoart_esc  = db_escape_string($kontoart);
-				$qtxt = "select id,gruppe from adresser where kontonr>='$konto_fra_esc' and kontonr<='$konto_til_esc' and art = '$kontoart_esc' and (lukket is null or lukket != 'on')";
+				if (is_numeric($konto_til)) {
+					// kontonr is a text column, so kontonr >= '100' and kontonr <= '200' also took 1000-1999. A range of
+					// numbers picks the accounts whose number lies in it as a number, in the order of the account card on
+					// the screen (rapportfunc.php kontokort()); the loop below skips the others.
+					$numericRange = array((float)$konto_fra, (float)$konto_til);
+					$qtxt = "select id,gruppe,kontonr from adresser where art = '$kontoart_esc' and (lukket is null or lukket != 'on') order by kontonr";
+				} else {
+					$qtxt = "select id,gruppe from adresser where kontonr>='$konto_fra_esc' and kontonr<='$konto_til_esc' and art = '$kontoart_esc' and (lukket is null or lukket != 'on')";
+				}
 			} else {
 				$konto_fra_esc = db_escape_string($konto_fra);
 				$kontoart_esc  = db_escape_string($kontoart);
@@ -3068,6 +3078,12 @@ if (!function_exists('kontoprint')) {
 		}
 		$q = db_select("$qtxt", __FILE__ . " linje " . __LINE__);
 		while ($r = db_fetch_array($q)) {
+			if ($numericRange) {
+				$number = trim((string)$r['kontonr']);
+				if (!is_numeric($number) || (float)$number < $numericRange[0] || (float)$number > $numericRange[1]) {
+					continue;
+				}
+			}
 			$konto_id[$x] = $r['id'];
 			$kontoGruppe[$x] = $r['gruppe'];
 			$x++;
