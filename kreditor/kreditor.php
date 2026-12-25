@@ -337,12 +337,13 @@ $grid_data = array(
             'dropdownOptions' => function() {
                 return getEmployeeInitials();
             },
-			 'generateSearch' => function($column, $term) {
-				// The column shows initials, but kontoansvarlig holds the employee's id (an integer, which ILIKE refuses):
-				// search the initials of the employees instead. The grid hands the term over addslashes()-escaped.
-				$likeTerm = db_escape_string(db_escape_like_pattern(stripslashes($term)));
-				return "adresser.kontoansvarlig IN (SELECT id FROM ansatte WHERE initialer ILIKE '%$likeTerm%')";
-			}
+            'generateSearch' => function($column, $term) {
+                // The column shows initials, but kontoansvarlig holds the employee's id (an integer, which ILIKE refuses):
+                // search the initials of the employees instead. The grid hands the term over addslashes()-escaped.
+                // Lowercase like: db_query.php makes it ilike on PostgreSQL, and MySQL/MariaDB has no ILIKE.
+                $likeTerm = db_escape_string(db_escape_like_pattern(stripslashes($term)));
+                return "adresser.kontoansvarlig IN (SELECT id FROM ansatte WHERE initialer like '%$likeTerm%')";
+            }
         )
     ),
     'filters' => array(
