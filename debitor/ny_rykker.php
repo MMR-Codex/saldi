@@ -48,6 +48,7 @@
 //                 A customer without an account manager gets an empty Vor ref., not '0'.
 // 20261225 CL/MMR SST-1297 An open post without refnr is no reminder's fee: the lookup ran «id = ''», a database error (Saldi's error box and an error mail).
 // 20261225 CL/MMR SST-1311 A customer without a debtor group is dunned in DKK: the group lookup ran «kodenr = ''», a database error (Saldi's error box and an error mail).
+// 20261225 CL/MMR SST-1312 An invoice from a journal whose voucher number is the id of an unpaid reminder is dunned: only a post of the same customer, not from a journal, is a reminder's fee (dunning_post_is_unpaid_fee()).
 // --------------------- Bekrivelse ------------------------
 // Ved generering af en rykker oprettes en ordre med art = R1. Hver ordre der indgår i rykkeren oprettes som en ordrelinje
 // hvor feltet enhed indeholder id fra openpost tabellen og serienr indeholder forfaldsdatoen,.Beskrivelse indeholde beskrivelse.
@@ -228,7 +229,7 @@ for ($i=0; $i<=$konto_antal; $i++) {
 			$q=db_select("select * from openpost where udlignet = '0' and ((forfaldsdate<'$rykkerfrist1' and amount>'0') or amount < '0') and konto_id='$konto_id[$i]'",__FILE__ . " linje " . __LINE__);
 			while ($r=db_fetch_array($q)) {
 #				Finder tidligere rykkere på samme ordre.
-				if (!db_fetch_array(db_select("select ordrer.id from ordrer,ordrelinjer where ordrelinjer.enhed = '$r[id]' and ordrer.id = ordrelinjer.ordre_id and ordrer.betalt != 'on'",__FILE__ . " linje " . __LINE__)) && !($r['refnr'] && db_fetch_array(db_select("select id from ordrer where id = '" . (int)$r['refnr'] . "' and art LIKE 'R%' and betalt != 'on'",__FILE__ . " linje " . __LINE__)))) { # a post without refnr is no reminder's fee
+				if (!db_fetch_array(db_select("select ordrer.id from ordrer,ordrelinjer where ordrelinjer.enhed = '$r[id]' and ordrer.id = ordrelinjer.ordre_id and ordrer.betalt != 'on'",__FILE__ . " linje " . __LINE__)) && !dunning_post_is_unpaid_fee($r)) {
 					$x++;
 					if ($op_id) $op_id=$op_id." or id ='".$r['id']."'"; #Liste over open post id numre der skal rykkes  
 					else $op_id="id ='".$r['id']."'";
@@ -447,6 +448,21 @@ function dunning_rate_missing($valuta, $date) {
 		print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $tmp')\">";
 	}
 	return true;
+}
+
+/**
+ * True when an open post is the fee of one of the customer's own reminders that is not paid yet (booked with the
+ * reminder's id in refnr, not from a journal). A post from a posted journal (kassekladde) has its voucher number in
+ * refnr, which can be the id of any reminder; a post without refnr is no reminder's fee.
+ *
+ * @param array<string,mixed> $post The openpost row.
+ * @return bool
+ */
+function dunning_post_is_unpaid_fee($post) {
+	$refnr = (int)$post['refnr'];
+	if (!$refnr || (int)$post['kladde_id']) return false;
+	$qtxt = "select id from ordrer where id = '$refnr' and konto_id = '" . (int)$post['konto_id'] . "' and art LIKE 'R%' and betalt != 'on'";
+	return (bool)db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 }
 
 function find_rente ($rentesats,$forfaldsdate,$amount) {
