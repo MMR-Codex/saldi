@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/reportFunc/accountchart.php --- lap 5.0.0 --- 2026.10.23 ---
+// --- includes/reportFunc/accountchart.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -46,6 +46,9 @@
 //                and accountchart() has a PHPDoc block.
 // 20261023 CL/LH PR #697 review: returside from GET goes through nav_sanitize_returside() instead of a rapport.php-only
 //                check, so the kreditorkort, ordre, debitorkort and luk.php back links from udlign_openpost.php are kept.
+// 20261225 CL/MMR SST-1328 The base currency is compared as $baseCurrency, not as the text '$baseCurrency' in single quotes.
+//                 A post without a currency on a customer in DKK gave a database error (rate lookup with an empty group) and a conversion text.
+//                 A customer with no currency in its group was converted with the currency group of the account before it.
 
 if (!function_exists('accountchart')) {
 /**
@@ -217,7 +220,8 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 	
 		$r2 = db_fetch_array(db_select("select box3 from grupper where art='$art' and kodenr='$r[gruppe]'",__FILE__ . " linje " . __LINE__));
 		$valuta=trim($r2['box3']);
-		if (!$valuta) $valuta='$baseCurrency';
+		$valutakode=0; // not the currency group of the account before
+		if (!$valuta) $valuta=$baseCurrency;
 		else {
 			$r2 = db_fetch_array(db_select("select kodenr from grupper where box1 = '$valuta' and art='VK'",__FILE__ . " linje " . __LINE__));
 			$valutakode=(!empty($r2) ? $r2['kodenr'] : 0);
@@ -259,7 +263,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 			$oppvaluta[$y]=$r2['valuta'];
 			$faktnr[$y]=$r2['faktnr'];
 			if (!$oppvaluta[$y]) {
-				$oppvaluta[$y]='$baseCurrency';
+				$oppvaluta[$y]=$baseCurrency;
 				$valutakurs[$y]=100; //20140503
 			}
 			$dkkamount[$y]=$r2['amount']*$valutakurs[$y]/100;
@@ -289,7 +293,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 					$amount[$y]=$amount[$y]*100/$r3['kurs'];
 					$beskrivelse[$y] = $r2['beskrivelse']." - (Omregnet til $valuta fra $baseCurrency ".dkdecimal($dkkamount[$y],2).", kurs ".dkdecimal($r3['kurs'],2).")";
 				}
-			} elseif (($oppvaluta[$y]!='$baseCurrency' && $valuta=="$baseCurrency" && $valutakurs[$y]!=100)) {
+			} elseif (($oppvaluta[$y]!=$baseCurrency && $valuta=="$baseCurrency" && $valutakurs[$y]!=100)) {
 					$beskrivelse[$y] = $r2['beskrivelse']." - (Omregnet til $baseCurrency fra ".$oppvaluta[$y]." ".dkdecimal($amount[$y],2).", kurs ".dkdecimal($valutakurs[$y],2).")";
 					$amount[$y]=$amount[$y]*$valutakurs[$y]/100;
 			} elseif ($valuta!="$baseCurrency" && $valuta==$oppvaluta[$y] && $valutakurs[$y]!=100) {
@@ -467,7 +471,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 				if ($primoprint[$x]==0) {
 					$tmp=dkdecimal($kontosum,2);
 					$tmp2="";
-					if ($valuta!='$baseCurrency') $tmp2="&nbsp;&nbsp;&nbsp;-&nbsp;&nbsp;&nbsp;Bel&oslash;b kan v&aelig;re omregnet fra $baseCurrency";
+					if ($valuta!=$baseCurrency) $tmp2="&nbsp;&nbsp;&nbsp;-&nbsp;&nbsp;&nbsp;Bel&oslash;b kan v&aelig;re omregnet fra $baseCurrency";
 					print "<tr><td><br></td><td><br></td><td><br></td><td>".findtekst('1165|Primosaldo', $sprog_id)." $tmp2<br></td><td><br></td><td><br></td><td><br></td><td><br></td><td align=right title=\"$baseCurrency ".dkdecimal($dkksum,2)."\">$tmp<br></td></tr>\n";
 					$primoprint[$x]=1;
 				}
@@ -516,9 +520,9 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 				$dkksum=afrund($dkksum,2);
 				$tmp=dkdecimal($kontosum,2);
 				$dkktmp=dkdecimal($dkksum,2);
-				if ($valuta!='$baseCurrency' && $kontosum!=$dkksum) $title="$baseCurrency: $dkktmp";
+				if ($valuta!=$baseCurrency && $kontosum!=$dkksum) $title="$baseCurrency: $dkktmp";
 				else $title="";
-				if ($valuta!='$baseCurrency' && !$difflink) {
+				if ($valuta!=$baseCurrency && !$difflink) {
 					if ($r=db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and valdate <= '$transdate[$y]' order by valdate desc",__FILE__ . " linje " . __LINE__))) {
 						$dagskurs=$r['kurs'];
 						$chkamount=$kontosum*$dagskurs/100;
@@ -526,7 +530,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 					}
 				}
 				$regulering=afrund($diff,2);
-				if($regulering && !$difflink && $valuta!='$baseCurrency' && ($oppvaluta[$y]!='-' || $y==count($oppId)) && $transdate[$y]>=usdate($regnstart) && $transdate[$y]<=usdate($regnslut)) { // && $transdate>=$regnstart && $transdate<=$regnslut
+				if($regulering && !$difflink && $valuta!=$baseCurrency && ($oppvaluta[$y]!='-' || $y==count($oppId)) && $transdate[$y]>=usdate($regnstart) && $transdate[$y]<=usdate($regnslut)) { // && $transdate>=$regnstart && $transdate<=$regnslut
 					$vis_difflink=1;
 					for ($i=1;$i<=count($oppId);$i++){
 						if ($transdate[$i]==$transdate[$y] && $oppvaluta[$i]=='-') $vis_difflink=0;
@@ -620,7 +624,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 					if ($primoprint[$x]==0) {
 						$tmp=dkdecimal($kontosum,2);
 						$tmp2="";
-						if ($valuta!='$baseCurrency') $tmp2="&nbsp;&nbsp;&nbsp;-&nbsp;&nbsp;&nbsp;Bel&oslash;b kan v&aelig;re omregnet fra $baseCurrency";
+						if ($valuta!=$baseCurrency) $tmp2="&nbsp;&nbsp;&nbsp;-&nbsp;&nbsp;&nbsp;Bel&oslash;b kan v&aelig;re omregnet fra $baseCurrency";
 						print "<tr><td><br></td><td><br></td><td><br></td><td>".(isset($sprog_id) ? findtekst('1165|Primosaldo', $sprog_id) : "")." $tmp2<br></td><td><br></td><td><br></td><td><br></td><td><br></td><td align=right title=\"$baseCurrency ".dkdecimal($dkksum,2)."\">$tmp<br></td></tr>\n";
 						$primoprint[$x]=1;
 					}
@@ -669,9 +673,9 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 					$dkksum=afrund($dkksum,2);
 					$tmp=dkdecimal($kontosum,2);
 					$dkktmp=dkdecimal($dkksum,2);
-					if ($valuta!='$baseCurrency' && $kontosum!=$dkksum) $title="$baseCurrency: $dkktmp";
+					if ($valuta!=$baseCurrency && $kontosum!=$dkksum) $title="$baseCurrency: $dkktmp";
 					else $title="";
-					if ($valuta!='$baseCurrency' && !$difflink) {
+					if ($valuta!=$baseCurrency && !$difflink) {
 						if ($r=db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and valdate <= '$transdate[$y]' order by valdate desc",__FILE__ . " linje " . __LINE__))) {
 							$dagskurs=$r['kurs'];
 							$chkamount=$kontosum*$dagskurs/100;
@@ -679,7 +683,7 @@ if ($bruger_id == -1) echo "$qtxt<br>";
 						}
 					}
 					$regulering=afrund($diff,2);
-					if($regulering && !$difflink && $valuta!='$baseCurrency'
+					if($regulering && !$difflink && $valuta!=$baseCurrency
 						&& ($oppvaluta[$y]!='-' || $y==count($oppId)) 
 						&& $transdate[$y]>=usdate($regnstart) 
 						&& $transdate[$y]<=usdate($regnslut)) { // && $transdate>=$regnstart && $transdate<=$regnslut
