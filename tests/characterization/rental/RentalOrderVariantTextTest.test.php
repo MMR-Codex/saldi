@@ -31,7 +31,7 @@ final class RentalOrderVariantTextTest extends CharacterizationTestCase
 	public static function setUpBeforeClass(): void
 	{
 		parent::setUpBeforeClass();
-		self::$temp = RepoTempSnapshot::take(array(CharacterizationEnv::testDb()));
+		self::$temp = RepoTempSnapshot::take();
 		$log = self::orderLogFile();
 		self::$orderLog = is_file($log) ? (string) file_get_contents($log) : null;
 		// As includes/opdat_4.0.php leaves it on an updated ledger: a variant of two types is stored as "id<TAB>id".
