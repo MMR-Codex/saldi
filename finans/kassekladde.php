@@ -301,7 +301,7 @@ require_once __DIR__ . '/kassekladde_includes/journalHistory.php';
 
 /**
  * SST-1291 Whether a journal line in the save holds data of its own beyond Bilag, Dato and Beskrivelse: a
- * Fakturanr. (also "0"), an amount that is not zero (also one that is not a valid number yet, so it reaches the
+ * Fakturanr. (also "0"), an amount that is not zero (also one dk_amount_is_valid() rejects, so it reaches the
  * validation), an Afdeling, a Projekt, a Forfaldsdato, a betalings-id or a Medarbejder. The clean-ups of the save
  * that drop a line repeating the line above never drop such a line.
  *
@@ -321,7 +321,12 @@ function kkLineHasOwnData($faktura, $belob, $afd, $projekt, $forfaldsdato, $beta
 		}
 	}
 	$belob = trim((string)$belob);
-	return $belob !== '' && !preg_match('/^[-+]?0*(?:[.,]0*)?$/', $belob); // only a written zero is no amount
+	if ($belob === '') {
+		return false;
+	}
+	// An amount the validation rejects stays, so the save refuses it; a valid one counts when a digit is not 0
+	// (no conversion or rounding: 0,004 is an amount, 0,00 and 0.000,00 are not)
+	return !dk_amount_is_valid($belob) || (bool)preg_match('/[1-9]/', $belob);
 }
 
 require_once __DIR__ . '/kassekladde_includes/invoiceReuse.php';
@@ -5162,10 +5167,13 @@ if (($bogfort && $bogfort != '-') || $udskriv) {
 				$ansat = strtolower($r['ansat']);
 				$faktura = db_escape_string(if_isset($r['faktura'], ''));
 				if ($egen_kto_id && $ansat) {
-					$r2 = db_fetch_array(db_select("select id from ansatte where lower(initialer) = '$ansat' and konto_id = '$egen_kto_id'", __FILE__ . " linje " . __LINE__));
-					$ansat_id = $r2['id'] * 1;
-				} else
+					// SST-1291 initials that match no employee give no employee (a line with only Medarbejder is kept now)
+					$qtxt = "select id from ansatte where lower(initialer) = '" . db_escape_string($ansat) . "' and konto_id = '" . (int)$egen_kto_id . "'";
+					$r2 = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
+					$ansat_id = $r2 ? (int)$r2['id'] : 0;
+				} else {
 					$ansat_id = 0;
+				}
 				$projekt = $r['projekt'];
 				$valuta = $r['valuta'];
 				if ($valuta != $baseCurrency) {
