@@ -60,6 +60,11 @@
 //                 udskriv(): sort limited to known columns, table name and other SQL values escaped or cast (NULL as '').
 // 20261119 CL/MMR SST-1017: A set head is matched exactly as in PHP (NULL, '' or '0' is not a set), also on MySQL with a PAD SPACE collation.
 // 20261225 CL/MMR SST-1305: «Kasse» keeps the typed register only (field type HELTAL); 1 also showed register 10-19, and 1:3 compared text.
+// 20261225 CL/MMR SST-1325: OK saves each filter in the saldi_kassespor cookie encoded (cookie format '3'), so a «;» in a filter stays in its field.
+//                 «1;3» in Kasse came back as Kasse 1 and Ref. 3 after a column title click (empty list), and «a;b» in Ref. put «b» in the line count (fatal error).
+// 20261225 CL/MMR SST-1325 Codex round 1: only «%» and «;» are escaped, not every character, so a long filter (e.g. 400 x «æ» in Ref.) keeps the cookie within the browser's size limit.
+// 20261225 CL/MMR SST-1325 Codex round 2: a search without «;» is saved exactly as before; a search too long for the browser's cookie limit is forgotten, not replaced by an older one.
+// 20261225 CL/MMR SST-1325 Codex round 3: the size check counts the cookie as setcookie() sends it (rawurlencode(): a space is 3 bytes, «~» 1).
 
 ob_start();
 @session_start();
@@ -112,6 +117,7 @@ $ret_bet_id = if_isset($_GET['ret_bet_id']);
 $changeCashNo = if_isset($_GET['changeCashNo']);
 
 if (!isset ($_COOKIE['saldi_kassespor'])) $_COOKIE['saldi_kassespor'] = NULL;
+$ks_cookie_format = '3'; # field 20 of the saldi_kassespor cookie: '3' for a search with «;» escaped (SST-1325); missing otherwise
 if (!isset ($beskrivelse)) $beskrivelse = NULL;
 if (!isset ($logtid)) $logtid = NULL;
 
@@ -134,10 +140,34 @@ if ($submit= if_isset($_POST['submit'])){
 	$borde =  trim(if_isset($_POST['borde']));
 	$refs =  trim(if_isset($_POST['refs']));
 	$linjeantal = if_isset($_POST['linjeantal']);
-	$cookievalue="$sort;$nysort;$fakturadatoer;$logtimes;$afdelinger;$sort;$nysort;$idnumre;$fakturanumre;$summer;$betalinger;$betalinger2;$modtagelser;$modtagelser2;$kasser;$refs;$linjeantal;$borde;$status";
-	setcookie("saldi_kassespor", $cookievalue, time()+3600*24*365);
+	$ks_fields = array($sort,$nysort,$fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fakturanumre,$summer,$betalinger,$betalinger2,$modtagelser,$modtagelser2,$kasser,$refs,$linjeantal,$borde,$status);
+	// SST-1325: a search with a «;» in a field is saved with «%» and «;» escaped (%25, %3B) and format '3', so the «;» stays
+	// in its field when it is read back; any other search is saved exactly as before (19 fields, no format field), so its size is unchanged.
+	if (strpos(implode('', array_map('strval', $ks_fields)), ';') === false) {
+		$cookievalue = implode(';', $ks_fields);
+	} else {
+		foreach ($ks_fields as $i => $ks_field) {
+			$ks_fields[$i] = str_replace(array('%', ';'), array('%25', '%3B'), (string)$ks_field);
+		}
+		$cookievalue = implode(';', $ks_fields) . ";$ks_cookie_format";
+	}
+	// SST-1325: a browser drops a cookie over 4096 bytes (name and value as setcookie() sends them, rawurlencode()d) and keeps
+	// the old one, so a too long search is forgotten instead of an older search coming back on the next visit
+	if (strlen('saldi_kassespor' . rawurlencode($cookievalue)) > 4096) {
+		$cookievalue = '';
+		setcookie("saldi_kassespor", '', time()-3600);
+	} else {
+		setcookie("saldi_kassespor", $cookievalue, time()+3600*24*365);
+	}
 } else {
-	list ($sort,$nysort,$fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fakturanumre,$summer,$betalinger,$betalinger2,$modtagelser,$modtagelser2,$kasser,$refs,$linjeantal,$borde,$status) = array_pad(explode(";", $_COOKIE['saldi_kassespor']),19,NULL);
+	$ks_cookie = array_pad(explode(";", (string)$_COOKIE['saldi_kassespor']), 20, NULL);
+	// SST-1325: a cookie saved with escaped fields (format '3') is unescaped; an older one is read as it was saved
+	if ($ks_cookie[19] === $ks_cookie_format) {
+		for ($i = 0; $i < 19; $i++) {
+			$ks_cookie[$i] = rawurldecode((string)$ks_cookie[$i]);
+		}
+	}
+	list ($sort,$nysort,$fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fakturanumre,$summer,$betalinger,$betalinger2,$modtagelser,$modtagelser2,$kasser,$refs,$linjeantal,$borde,$status) = $ks_cookie;
 	$beskrivelse=str_replace("semikolon",";",$beskrivelse);
 	if (isset($_GET['sort'])) $sort = $_GET['sort'];
 	if (isset($_GET['nysort'])) $nysort = $_GET['nysort'];
