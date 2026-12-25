@@ -262,6 +262,9 @@
 //                 A line the existing warning adds without VAT (sales account without a VAT code) also gets vat_price without VAT; before, it kept the VAT computed before the warning.
 //                 That warning is a browser alert only when the caller is not a web service (REST/SOAP/import), so their answer stays as before (e.g. the REST API's JSON).
 //                 The found-item block has braces on its multiline if bodies (the same lines as SST-1238).
+// 20261225 CL/MMR SST-1255 opret_ordrelinje(): a sales VAT code at 0 % gives the line 0 %. Indstillinger saves 0 as '0', which the rate check took for no rate, so the line got the order's rate (e.g. 25 %) with the 0 % code's VAT account.
+//                 Both branches (the department's VAT code with maxDepVatRate_<afd>, and the sales account's) now take box2 also when it is '0'.
+//                 $varemomssats starts as '' before them, so a VAT code without any rate still takes the order's rate further down, as the unset variable did, without the "Undefined variable $varemomssats" warning.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/jsString.php'); # jsString() - the VAT account stop in opret_ordrelinje() (SST-1250)
@@ -3382,6 +3385,7 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 		}
 		$vatAccount = 0;
 		$missingVatAccount = ''; # SST-1250 set when the VAT code that applies has no VAT account: the line is not added (it ran into an SQL error before)
+		$varemomssats = ''; # SST-1255 set below from the VAT code that applies; '' (no rate found) takes the order's rate further down, as an unset variable did, without the warning
 		if ($bogfkto && !$momsfri) {
 			$qtxt = "select var_value from settings where var_name = 'maxDepVatRate_" . $afd . "'"; #20241228
 			if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
@@ -3390,7 +3394,7 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 					if ($r['box1']) {
 						$vatAccount = (int) $r['box1'];
 					}
-					if ($r['box2']) {
+					if ($r['box2'] || $r['box2'] === '0') { # SST-1255 also a rate of 0: Indstillinger saves it as '0', which counted as no rate and gave the line the order's rate
 						$varemomssats = (float) $r['box2'];
 					}
 				}
@@ -3406,7 +3410,7 @@ function opret_ordrelinje($id, $vare_id, $varenr, $antal, $beskrivelse, $pris, $
 					if ($r['box1']) {
 						$vatAccount = (int) $r['box1'];
 					}
-					if ($r['box2']) {
+					if ($r['box2'] || $r['box2'] === '0') { # SST-1255 also a rate of 0: Indstillinger saves it as '0', which counted as no rate and gave the line the order's rate
 						$varemomssats = (float) $r['box2'];
 					}
 					if (!$vatAccount) {
