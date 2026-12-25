@@ -13,6 +13,7 @@
 // History:
 // 20261225 CL/MMR Created (SST-1285).
 // 20261225 CL/MMR SST-1285 R3 from an unbooked and from a booked R2: no empty line, the booked fee is carried (Codex round 1).
+// 20261225 CL/MMR SST-1285 A EUR R2 with interest: its total equals its item lines and stays so when R3 is raised (Codex round 2).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/AppTimezone.php';
@@ -221,5 +222,78 @@ final class DunningNextLevelSumTest extends CharacterizationTestCase
         $this->assertContains((string)$fee2Post['id'], $enheder, 'R3 refers to the booked R2 fee');
         $fee1Post = self::one('SELECT id FROM openpost WHERE refnr = $1', [(int)$r1['id']]);
         $this->assertContains((string)$fee1Post['id'], $enheder, 'R3 still refers to the booked R1 fee');
+    }
+
+    /** A debtor in a copy of the first debtor group with currency $code, which has one rate 30 days back. */
+    private static function debtorInCurrency(string $code, float $rate): array
+    {
+        self::rows("DELETE FROM valuta WHERE gruppe IN (SELECT kodenr::int FROM grupper WHERE art = 'VK' AND box1 = $1)", [$code]);
+        self::rows("DELETE FROM grupper WHERE art = 'VK' AND box1 = $1", [$code]);
+        $vk = (int)self::one("SELECT COALESCE(max(kodenr::int), 0) + 1 AS kodenr FROM grupper WHERE art = 'VK'")['kodenr'];
+        self::rows("INSERT INTO grupper (beskrivelse, kode, kodenr, art, box1, box2, fiscal_year) VALUES ($1, '', $2, 'VK', $1, '', $3)",
+            [$code, (string)$vk, self::$regnaar]);
+        self::rows('INSERT INTO valuta (gruppe, valdate, kurs) VALUES ($1, CURRENT_DATE - 30, $2)', [$vk, $rate]);
+        $debtor = self::$fx->debtor();
+        $kodenr = (int)self::one("SELECT COALESCE(max(kodenr::int), 0) + 1 AS kodenr FROM grupper WHERE art = 'DG'")['kodenr'];
+        self::rows(
+            "INSERT INTO grupper (beskrivelse, kode, kodenr, art, box1, box2, box3, box4, box5, box6, fiscal_year)
+             SELECT 'Udland ' || $1, kode, $2, 'DG', box1, box2, $1, box4, box5, box6, fiscal_year
+               FROM grupper WHERE art = 'DG' AND kodenr = (SELECT min(kodenr) FROM grupper WHERE art = 'DG')",
+            [$code, (string)$kodenr]
+        );
+        self::rows('UPDATE adresser SET gruppe = $1 WHERE id = $2', [$kodenr, $debtor['id']]);
+        return $debtor;
+    }
+
+    /** The sum of a reminder's item lines (fee and interest), as bogfor_rykker() totals it. */
+    private static function itemLineTotal(int $orderId): float
+    {
+        return round((float)self::one('SELECT COALESCE(sum(antal*pris), 0) AS s FROM ordrelinjer WHERE ordre_id = $1 AND vare_id > 0', [$orderId])['s'], 2);
+    }
+
+    /**
+     * A EUR debtor (rate 750) with 2 % interest on level 2: the R2's total equals its item lines when it is raised,
+     * and raising R3 from it, unbooked or booked, does not change it.
+     */
+    public function test_a_foreign_currency_level_with_interest_keeps_a_total_equal_to_its_lines(): void
+    {
+        foreach (['unbooked', 'booked'] as $variant) {
+            self::rows("DELETE FROM ordrelinjer WHERE ordre_id IN (SELECT id FROM ordrer WHERE art LIKE 'R%')");
+            self::rows("DELETE FROM ordrer WHERE art LIKE 'R%'");
+            self::rows("DELETE FROM openpost");
+            self::$fx->dunningConfig(self::FFDAGE1, self::FFDAGE2, self::FFDAGE3, 100.00);
+            $fee1 = self::$fx->item(['salgspris' => 100.00, 'kostpris' => 0, 'stocked' => false, 'beskrivelse' => 'chartest rykkergebyr 1']);
+            $fee2 = self::$fx->item(['salgspris' => 175.00, 'kostpris' => 0, 'stocked' => false, 'beskrivelse' => 'chartest rykkergebyr 2']);
+            $interest = self::$fx->item(['salgspris' => 0, 'kostpris' => 0, 'stocked' => false, 'beskrivelse' => 'chartest rente']);
+            self::rows("UPDATE formularer SET xb = $1, yb = $2 WHERE beskrivelse = 'GEBYR' AND formular IN (6, 8)", [$fee1['id'], $interest['id']]);
+            self::rows("UPDATE formularer SET xb = $1, yb = $2, str = 2 WHERE beskrivelse = 'GEBYR' AND formular = 7", [$fee2['id'], $interest['id']]);
+            $debtor = self::debtorInCurrency('EUR', 750.00);
+            self::$fx->openPost($debtor, 900.00, 20, (string)(++self::$faktnrSeq));
+            $this->runDunning();
+            $r1 = $this->dunningsFor($debtor)['R1'];
+            self::rows('UPDATE ordrer SET ordredate = $1 WHERE id = $2', [date('Y-m-d', strtotime('-16 days')), (int)$r1['id']]);
+            $this->newReminder((string)$r1['id']);
+            $r2 = (int)$this->dunningsFor($debtor)['R2']['id'];
+            $lines = self::itemLineTotal($r2);
+            $this->assertGreaterThan(23.33, $lines, "$variant: precondition: the R2 has an interest line besides its fee");
+            $stored = (float)self::one('SELECT sum FROM ordrer WHERE id = $1', [$r2])['sum'];
+            $this->assertEqualsWithDelta($lines, $stored, 0.005, "$variant: the R2 total is the sum of its item lines");
+            if ($variant === 'booked') {
+                $this->book($r2);
+            }
+            self::rows('UPDATE ordrer SET ordredate = $1 WHERE id = $2', [date('Y-m-d', strtotime('-16 days')), $r2]);
+
+            $this->newReminder((string)$r2);
+
+            $this->assertArrayHasKey('R3', $this->dunningsFor($debtor), "$variant: an R3 is raised");
+            $this->assertEqualsWithDelta($stored, (float)self::one('SELECT sum FROM ordrer WHERE id = $1', [$r2])['sum'], 0.005, "$variant: raising R3 leaves the R2 total as it was");
+            if ($variant === 'booked') {
+                $post = self::one('SELECT id, amount FROM openpost WHERE refnr = $1', [$r2]);
+                $this->assertNotNull($post, 'booked: the R2 fee is an open post');
+                $this->assertEqualsWithDelta(round($stored * 7.5, 2), round((float)$post['amount'], 2), 0.01, 'booked: the open post is the R2 total in DKK');
+                $enheder = array_map(static fn(array $l): string => trim((string)$l['enhed']), self::linesOf((int)$this->dunningsFor($debtor)['R3']['id']));
+                $this->assertContains((string)$post['id'], $enheder, 'booked: R3 refers to the R2 fee');
+            }
+        }
     }
 }

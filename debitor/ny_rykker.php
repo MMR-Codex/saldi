@@ -41,8 +41,9 @@
 //                An alert names the refused løbenr.
 // 20261110 CDX/ASR Require module write access before this mutation endpoint runs.
 // 20261225 CL/MMR SST-1285 The next level's total is written on the new reminder; it went to the escalated one, and the new one had none.
-//                 The total starts from 0 for each reminder.
+//                 Its total is the sum of its own item lines, as booking computes it, not a running total.
 //                 The previous reminder's fee is carried as a line only when it is booked (an unbooked one left an empty line), and its fee lines are summed into their own variable (Codex round 1).
+//                 The reminder ids from the request are cast to int (Codex round 2).
 // --------------------- Bekrivelse ------------------------
 // Ved generering af en rykker oprettes en ordre med art = R1. Hver ordre der indgår i rykkeren oprettes som en ordrelinje
 // hvor feltet enhed indeholder id fra openpost tabellen og serienr indeholder forfaldsdatoen,.Beskrivelse indeholde beskrivelse.
@@ -68,7 +69,7 @@ include(__DIR__ . '/../includes/forfaldsdag.php');
 include(__DIR__ . '/../includes/openpost.php');
 
 $konto_antal=$_GET['kontoantal'];
-if (isset($_GET['rykker_id'])) $rykker_id=explode(";", $_GET['rykker_id']);
+if (isset($_GET['rykker_id'])) $rykker_id=array_map('intval', explode(";", $_GET['rykker_id'])); # reminder ids, used in SQL below
 else $rykker_id=NULL;
 $konto_id =explode(";", $_GET['kontoliste']);
 
@@ -311,7 +312,6 @@ for ($i=0; $i<=$konto_antal; $i++) {
 				$valutakurs=100;
 			}
 			if ($rykkernr<=3) {
-				$sum=0; # the new level's fee and interest, per reminder
 				$art="R".$rykkernr;
 				$qtxt = "select * from adresser where id ='$r[konto_id]'";
 				$r1=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
@@ -384,23 +384,23 @@ for ($i=0; $i<=$konto_antal; $i++) {
 						$qtxt = "insert into ordrelinjer (posnr,ordre_id,vare_id,varenr,serienr,beskrivelse,antal,pris) values ";
 						$qtxt.= "($pos,'$ny_rykker_id[$i]','$r3[id]','$r3[varenr]', '$dd', '$beskrivelse','1','$renteamount[$x]')";
 						db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-						$sum=$sum+$renteamount[$x];
 					}
 				}
 				$qtxt = "select * from varer where id IN (select xb from formularer where beskrivelse='GEBYR' and formular='$formular')";
 				$q2 = db_select ($qtxt,__FILE__ . " linje " . __LINE__);
 				if ($r2 = db_fetch_array($q2)) {				
 					$gebyr=$r2['salgspris'];
-					$sum=$sum+$gebyr;
 					if ($valutakurs) {
 						$gebyr=afrund($gebyr*100/$valutakurs,2);
-						$sum=afrund($sum*100/$valutakurs,2);
 					}	
 					$qtxt = "insert into ordrelinjer (ordre_id, varenr, vare_id, beskrivelse, antal, pris, serienr) values ";
 					$qtxt.= "('$ny_rykker_id[$i]', '".db_escape_string($r2['varenr'])."', '$r2[id]', ";
 					$qtxt.= "'".db_escape_string($r2['beskrivelse'])."', '1', '$gebyr' , '$rykkerdate')";
 					db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-					$qtxt = "update ordrer set sum='$sum' where id='" . (int)$ny_rykker_id[$i] . "'"; # the new reminder, not the escalated one
+					// The new reminder's total is the sum of its item lines (fee and interest), as bogfor_rykker() computes it when it is booked.
+					$qtxt = "select sum(antal*pris) as sum from ordrelinjer where ordre_id='" . (int)$ny_rykker_id[$i] . "' and vare_id > 0";
+					$lineSum = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
+					$qtxt = "update ordrer set sum='" . afrund((float)$lineSum['sum'], 2) . "' where id='" . (int)$ny_rykker_id[$i] . "'"; # the new reminder, not the escalated one
 					db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 				}
 			} else {
