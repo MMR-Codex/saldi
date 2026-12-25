@@ -59,6 +59,7 @@
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261225 CL/MMR SST-1296 Saving an item button writes the Pris field and Til-/fravalg back to the item only when the button already held that item and the clerk changed them; a new button no longer sets the price to 0.
 //                 The button's item is looked up once per save (findOpenItemByNumber(), escaped, letter case ignored) for the item's fields and the button; an item number no open item has writes, swaps and copies no button, with a message; the save branch casts row, column and function and escapes the colours; the item list fills Pris with VAT like the field.
+// 20261225 CL/MMR SST-1301 A currency button with a foreign currency is saved with the currency's code as its text; reading the code stopped the page with a fatal error.
 /**
  * Injected by ../includes/online.php, included below:
  * @var int $sprog_id
@@ -81,6 +82,15 @@ $title = findtekst(1940, $sprog_id);
 $returside = nav_back_url(if_isset($_GET, NULL, 'returside'));
 $icon_back = '<svg xmlns="http://www.w3.org/2000/svg" width="20px" height="20px" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M12 8l-4 4 4 4M16 12H9"></path></svg>';
 $buttonTextArr = setAccordinglyLanguage();
+
+/**
+ * The text of a currency button: the currency's code (grupper art VK, box1), which the till's button posts as the
+ * currency to pay in (includes/posmenufunc.php).
+ */
+function currencyButtonText(int $currencyNo): string {
+	$r = db_fetch_array(db_select("select box1 from grupper where art = 'VK' and kodenr = '$currencyNo'", __FILE__ . " linje " . __LINE__));
+	return $r ? (string) $r['box1'] : '';
+}
 
 /**
  * The open item with this item number, as a Varenr button finds it (letter case ignored), or false.
@@ -325,9 +335,7 @@ if ($menuvalg == 'ny') {
 		} elseif ($butfunc == 8) {
 			$butvnr = (int) $butvnr;
 			if ($butvnr) {
-				$qtxt = "select box1 from grupper where art = 'VK' and kodenr='$butvnr'";
-				$r = db_fetch_array($qtxt, __FILE__ . " linje " . __LINE__);
-				$buttxt = $r['box1'];
+				$buttxt = db_escape_string(currencyButtonText($butvnr));
 			}
 		} else {
 			$butvnr = (int) $butvnr;
