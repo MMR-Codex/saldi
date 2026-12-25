@@ -20,7 +20,7 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  * - with no rate for the currency, the payment stays in DKK, its text says there is no rate, and no regulation link
  *   is offered.
  * - a post in a third currency (USD on a EUR account) counts its DKK value from its own amount and rate, and is offered
- *   no regulation;
+ *   no regulation; a rate of 0 or below is not used, and without a usable EUR rate the amount stays in USD and says so;
  * - the link for a settled account from an earlier year needs a balance of 0, not a balance that shows as 0 in text;
  * also with the top menu (T).
  * The page runs as a child process (support/run_openpost_report.php).
@@ -29,6 +29,7 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  * 20261225 CL/MMR SST-1318 Created.
  * 20261225 CL/MMR SST-1318 The regulation link per account, a rate of 0 and a missing rate (Codex round 1).
  * 20261225 CL/MMR SST-1318 A post in a third currency, the settled-account link from an earlier year, and the top menu (Codex round 2).
+ * 20261225 CL/MMR SST-1318 A third-currency post with the account's rate at 0 or below, or with no usable rate (Codex round 3).
  */
 final class AccountCardForeignCurrencyTest extends CharacterizationTestCase
 {
@@ -79,9 +80,10 @@ final class AccountCardForeignCurrencyTest extends CharacterizationTestCase
 
 	/**
 	 * The account card for these accounts with this menu setting: per post row (by its text) the debet, kredit and
-	 * saldo cells, the text, and the regulation link's amount and post id when the row has one.
+	 * saldo cells, the text, the regulation link's amount and post id when the row has one, and the balance cell's
+	 * tooltip (its DKK value, «DKK: <amount>», for an account in a foreign currency).
 	 *
-	 * @return array<string, array{debet: string, kredit: string, saldo: string, tekst: string, link: ?array{diff: string, post_id: string}}>
+	 * @return array<string, array{debet: string, kredit: string, saldo: string, tekst: string, link: ?array{diff: string, post_id: string}, title: string}>
 	 */
 	private function accountCard(string $from, string $to, string $menu): array
 	{
@@ -183,25 +185,36 @@ final class AccountCardForeignCurrencyTest extends CharacterizationTestCase
 	#[\PHPUnit\Framework\Attributes\DataProvider('menus')]
 	public function test_a_post_in_a_third_currency_counts_its_own_dkk_value(string $menu): void
 	{
-		$code = "EUE$menu";
-		$group = $this->euroDebtorGroup(['2020-01-01' => 745], $code);
+		$earlier = date('Y-m-d', strtotime('-10 days'));
+		$today = date('Y-m-d');
+		// the account's EUR rates; USD 149 at 700 is DKK 1.043, which is EUR 140 at 745
+		$setups = [
+			'EUE' => ['rates' => ['2020-01-01' => 745], 'balance' => '140,00'],
+			'EUG' => ['rates' => [$earlier => 745, $today => 0], 'balance' => '140,00'],
+			'EUH' => ['rates' => [$earlier => 745, $today => -1], 'balance' => '140,00'],
+			// no usable EUR rate: the amount stays in USD and its text says so
+			'EUI' => ['rates' => [$today => 0], 'balance' => '149,00'],
+		];
 		$insert = "INSERT INTO openpost (konto_id, konto_nr, faktnr, amount, beskrivelse, udlignet, transdate, forfaldsdate, valuta, valutakurs, projekt, kladde_id, refnr)
 			VALUES ($1, $2, $3, $4, $5, '0', $6, $6, 'USD', 700, '', 0, 0)";
 		$got = [];
-		// USD 149 at 700 is DKK 1.043, which is EUR 140 at 745: the account shows EUR 140 and DKK 1.043, nothing to regulate
-		foreach (['F7' => -149, 'F8' => 149] as $tag => $usd) {
-			$debtor = self::$fx->debtor();
-			self::rows('UPDATE adresser SET gruppe = $1 WHERE id = $2', [$group, $debtor['id']]);
-			self::rows($insert, [$debtor['id'], $debtor['kontonr'], $tag, $usd, "Faktura $tag", date('Y-m-d')]);
-			$rows = $this->accountCard($debtor['kontonr'], $debtor['kontonr'], $menu);
-			$row = $rows["Faktura $tag"];
-			$got[$tag] = [$row['saldo'], $row['title'], $row['link']];
+		$expected = [];
+		$n = 10;
+		foreach ($setups as $prefix => $setup) {
+			$group = $this->euroDebtorGroup($setup['rates'], $prefix . $menu);
+			foreach (['-' => -149, '+' => 149] as $sign => $usd) {
+				$tag = 'F' . (++$n) . '0'; // the card's rows are found by «Faktura F<number>»
+				$debtor = self::$fx->debtor();
+				self::rows('UPDATE adresser SET gruppe = $1 WHERE id = $2', [$group, $debtor['id']]);
+				self::rows($insert, [$debtor['id'], $debtor['kontonr'], $tag, $usd, "Faktura $tag", $today]);
+				$rows = $this->accountCard($debtor['kontonr'], $debtor['kontonr'], $menu);
+				$row = $rows["Faktura $tag"] ?? null;
+				$this->assertNotNull($row, "the post $tag is on the account card");
+				$got["$prefix$sign"] = [$row['saldo'], $row['title'], $row['link'], str_contains($row['tekst'], 'ingen kurs')];
+				$expected["$prefix$sign"] = [($sign === '-' ? '-' : '') . $setup['balance'], 'DKK: ' . ($sign === '-' ? '-' : '') . '1.043,00', null, $prefix === 'EUI'];
+			}
 		}
-		$this->assertSame(
-			['F7' => ['-140,00', 'DKK: -1.043,00', null], 'F8' => ['140,00', 'DKK: 1.043,00', null]],
-			$got,
-			'the balance in EUR, its DKK value from the post\'s own rate, and no regulation link'
-		);
+		$this->assertSame($expected, $got, 'the balance (in EUR, or in USD when EUR has no usable rate), its DKK value from the post\'s own rate, no regulation link; a rate of 0 or below is not used');
 	}
 
 	#[\PHPUnit\Framework\Attributes\DataProvider('menus')]
