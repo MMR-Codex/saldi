@@ -1,0 +1,115 @@
+<?php
+// tests/characterization/sager/CaseCustomerDetailsSyncTest.test.php
+//
+// SST-1316: opening a case (sager/sager.php, vis_sag) copies the customer's name, address, postcode, town and account number
+// from the customer (adresser) to the case (sager) when they differ. The copy wrote the HTML-escaped text, so a customer
+// «Hansen & Søn» was stored on the case as «Hansen &amp; Søn» and «Kim's Vej 2» as «Kim&#039;s Vej 2». The stored text
+// then never matched the customer again, so every visit wrote it once more, and pages that escape the case's name
+// (the control form, the case list search) showed «&amp;» to the user and could not find the case by its real name.
+//
+// Pins: after the customer's details change, opening the case stores the customer's text as it is, a second visit
+// leaves it as it is, and the page shows the name and address escaped once. Runs the page in a child process
+// (support/run_sager_page.php) against the class's own tenant and skips cleanly when the database stack is not reachable.
+//
+// History:
+// 20261225 CL/MMR SST-1316 Created.
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/../support/CharacterizationTestCase.php';
+
+final class CaseCustomerDetailsSyncTest extends CharacterizationTestCase
+{
+    /** @var list<array{0: string, 1: int}> rows this class created, removed in reverse order */
+    private static array $made = [];
+    private static ?string $oldAnsatId = null;
+    private static ?string $oldRevisor = null;
+
+    public static function setUpBeforeClass(): void
+    {
+        parent::setUpBeforeClass();
+        CharacterizationEnv::resyncSequences(self::$tenant);
+        // the page writes sager.kontonr; the Stillads tenants have the column, a tenant made by includes/opretfunc.php does not
+        self::rows("ALTER TABLE sager ADD COLUMN IF NOT EXISTS kontonr text");
+        // a real login leaves online.revisor empty; the seeded session's false reads as the text 'f', which the pages take as an auditor (revisor) login
+        $master = CharacterizationEnv::connect(CharacterizationEnv::masterDb());
+        try {
+            $row = CharacterizationEnv::one($master, 'SELECT revisor FROM online WHERE session_id = $1', [CharacterizationEnv::sessionId()]);
+            self::$oldRevisor = $row['revisor'] ?? null;
+            CharacterizationEnv::rows($master, 'UPDATE online SET revisor = NULL WHERE session_id = $1', [CharacterizationEnv::sessionId()]);
+        } finally {
+            pg_close($master);
+        }
+        // the test user may open cases: its employee's group has the case right (grupper.box2, third character)
+        $group = self::insert('grupper', ['art' => 'PRS', 'kodenr' => '934201', 'beskrivelse' => 'Sagsrettigheder', 'box2' => '1111111']);
+        $employee = self::insert('ansatte', ['navn' => 'Chartest Ansat', 'konto_id' => 1, 'gruppe' => $group, 'startdate' => '2020-01-01', 'trainee' => '']);
+        $user = self::one("SELECT id, ansat_id FROM brugere WHERE brugernavn = 'chartest'");
+        if ($user === null) {
+            self::insert('brugere', ['brugernavn' => 'chartest', 'kode' => '', 'rettigheder' => '11111111111111111111', 'regnskabsaar' => 1, 'ansat_id' => $employee]);
+        } else {
+            self::$oldAnsatId = $user['ansat_id'];
+            self::rows("UPDATE brugere SET ansat_id = $1 WHERE id = $2", [$employee, $user['id']]);
+        }
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        if (isset(self::$tenant) && self::$tenant) {
+            self::rows("UPDATE brugere SET ansat_id = $1 WHERE brugernavn = 'chartest'", [self::$oldAnsatId]);
+            $master = CharacterizationEnv::connect(CharacterizationEnv::masterDb());
+            try {
+                CharacterizationEnv::rows($master, 'UPDATE online SET revisor = $1 WHERE session_id = $2', [self::$oldRevisor, CharacterizationEnv::sessionId()]);
+            } finally {
+                pg_close($master);
+            }
+            foreach (array_reverse(self::$made) as [$table, $id]) {
+                self::rows("DELETE FROM $table WHERE id = $1", [$id]);
+            }
+        }
+        self::$made = [];
+        parent::tearDownAfterClass();
+    }
+
+    /** Insert a row and remember it for tearDownAfterClass(); returns its id. */
+    private static function insert(string $table, array $values): int
+    {
+        $cols = array_keys($values);
+        $marks = array_map(static fn($i) => '$' . ($i + 1), array_keys($cols));
+        $row = self::one(
+            "INSERT INTO $table (" . implode(',', $cols) . ') VALUES (' . implode(',', $marks) . ') RETURNING id',
+            array_values($values)
+        );
+        self::$made[] = [$table, (int)$row['id']];
+        return (int)$row['id'];
+    }
+
+    /** @return array{status: int|false, html: string, warnings: list<string>} */
+    private function openCase(int $sag, int $konto): array
+    {
+        $query = http_build_query(['funktion' => 'vis_sag', 'sag_id' => $sag, 'konto_id' => $konto]);
+        return $this->runChildJson('run_sager_page.php', [$query, CharacterizationEnv::sessionId(), '', 'sager/sager.php']);
+    }
+
+    public function testOpeningTheCaseCopiesTheCustomersTextAsItIs(): void
+    {
+        $konto = self::insert('adresser', ['kontonr' => '934201', 'firmanavn' => 'Hansen & Søn', 'addr1' => "Kim's Vej 2", 'addr2' => '<Bagdøren>',
+            'postnr' => '4000', 'bynavn' => 'Roskilde', 'art' => 'D']);
+        // the case still has the customer's old address, so opening it copies the new one
+        $sag = self::insert('sager', ['sagsnr' => 934201, 'konto_id' => $konto, 'kontonr' => '934201', 'firmanavn' => 'Hansen & Søn',
+            'addr1' => 'Gammel Vej 1', 'addr2' => '', 'postnr' => '4000', 'bynavn' => 'Roskilde', 'status' => 'Tilbud', 'beskrivelse' => 'Facade']);
+
+        $first = $this->openCase($sag, $konto);
+        $this->assertStringContainsString('Facade', $first['html'], 'the case is shown: ' . substr(strip_tags($first['html']), -300));
+        $stored = self::one("SELECT firmanavn, addr1, addr2, postnr, bynavn FROM sager WHERE id = $1", [$sag]);
+        $this->assertSame(['firmanavn' => 'Hansen & Søn', 'addr1' => "Kim's Vej 2", 'addr2' => '<Bagdøren>', 'postnr' => '4000', 'bynavn' => 'Roskilde'],
+            $stored, 'the case holds the customer\'s text as it is, not HTML-escaped');
+
+        $second = $this->openCase($sag, $konto);
+        $this->assertSame($stored, self::one("SELECT firmanavn, addr1, addr2, postnr, bynavn FROM sager WHERE id = $1", [$sag]), 'a second visit leaves the case as it is');
+        foreach ([$first, $second] as $result) {
+            $this->assertStringContainsString('Hansen &amp; Søn', $result['html'], 'the name is shown escaped once');
+            $this->assertStringNotContainsString('&amp;amp;', $result['html'], 'nothing is escaped twice');
+            $this->assertStringNotContainsString('&amp;#039;', $result['html'], 'the apostrophe is not escaped twice');
+        }
+    }
+}
