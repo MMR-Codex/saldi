@@ -69,6 +69,11 @@
 //                 Tidspkt sorts on the last five characters of tidspkt, the HH:MM the page shows.
 //                 The last sale time of receipts without a time comes from one grouped lookup, reused by the repair.
 // 20261225 CL/MMR SST-1305: «Kasse» keeps the typed register only (field type HELTAL); 1 also showed register 10-19, and 1:3 compared text.
+// 20261225 CL/MMR SST-1325: OK saves each filter in the saldi_kassespor cookie encoded (cookie format '3'), so a «;» in a filter stays in its field.
+//                 «1;3» in Kasse came back as Kasse 1 and Ref. 3 after a column title click (empty list), and «a;b» in Ref. put «b» in the line count (fatal error).
+// 20261225 CL/MMR SST-1325 Codex round 1: only «%» and «;» are escaped, not every character, so a long filter (e.g. 400 x «æ» in Ref.) keeps the cookie within the browser's size limit.
+// 20261225 CL/MMR SST-1325 Codex round 2: a search without «;» is saved exactly as before; a search too long for the browser's cookie limit is forgotten, not replaced by an older one.
+// 20261225 CL/MMR SST-1325 Codex round 3: the size check counts the cookie as setcookie() sends it (rawurlencode(): a space is 3 bytes, «~» 1).
 
 ob_start();
 @session_start();
@@ -121,7 +126,7 @@ $ret_bet_id = if_isset($_GET['ret_bet_id']);
 $changeCashNo = if_isset($_GET['changeCashNo']);
 
 if (!isset ($_COOKIE['saldi_kassespor'])) $_COOKIE['saldi_kassespor'] = NULL;
-$ks_cookie_format = '2'; # SST-1149: field 20 of the saldi_kassespor cookie; missing in cookies saved before the new default sort
+$ks_cookie_format = '3'; # field 20 of the saldi_kassespor cookie: '2' since the new default sort (SST-1149), '3' for a search with «;» escaped (SST-1325)
 if (!isset ($beskrivelse)) $beskrivelse = NULL;
 if (!isset ($logtid)) $logtid = NULL;
 
@@ -144,15 +149,38 @@ if ($submit= if_isset($_POST['submit'])){
 	$borde =  trim(if_isset($_POST['borde']));
 	$refs =  trim(if_isset($_POST['refs']));
 	$linjeantal = if_isset($_POST['linjeantal']);
-	$cookievalue="$sort;$nysort;$fakturadatoer;$logtimes;$afdelinger;$sort;$nysort;$idnumre;$fakturanumre;$summer;$betalinger;$betalinger2;$modtagelser;$modtagelser2;$kasser;$refs;$linjeantal;$borde;$status;$ks_cookie_format";
-	setcookie("saldi_kassespor", $cookievalue, time()+3600*24*365);
+	$ks_fields = array($sort,$nysort,$fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fakturanumre,$summer,$betalinger,$betalinger2,$modtagelser,$modtagelser2,$kasser,$refs,$linjeantal,$borde,$status);
+	// SST-1325: a search with a «;» in a field is saved with «%» and «;» escaped (%25, %3B) and format '3', so the «;» stays
+	// in its field when it is read back; any other search is saved exactly as before (format '2'), so its size is unchanged.
+	if (strpos(implode('', array_map('strval', $ks_fields)), ';') === false) {
+		$cookievalue = implode(';', $ks_fields) . ";2";
+	} else {
+		foreach ($ks_fields as $i => $ks_field) {
+			$ks_fields[$i] = str_replace(array('%', ';'), array('%25', '%3B'), (string)$ks_field);
+		}
+		$cookievalue = implode(';', $ks_fields) . ";$ks_cookie_format";
+	}
+	// SST-1325: a browser drops a cookie over 4096 bytes (name and value as setcookie() sends them, rawurlencode()d) and keeps
+	// the old one, so a too long search is forgotten instead of an older search coming back on the next visit
+	if (strlen('saldi_kassespor' . rawurlencode($cookievalue)) > 4096) {
+		$cookievalue = '';
+		setcookie("saldi_kassespor", '', time()-3600);
+	} else {
+		setcookie("saldi_kassespor", $cookievalue, time()+3600*24*365);
+	}
 } else {
 	$ks_cookie = array_pad(explode(";", (string)$_COOKIE['saldi_kassespor']), 20, NULL);
+	// SST-1325: a cookie saved with escaped fields (format '3') is unescaped; an older one is read as it was saved
+	if ($ks_cookie[19] === $ks_cookie_format) {
+		for ($i = 0; $i < 19; $i++) {
+			$ks_cookie[$i] = rawurldecode((string)$ks_cookie[$i]);
+		}
+	}
 	list ($sort,$nysort,$fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fakturanumre,$summer,$betalinger,$betalinger2,$modtagelser,$modtagelser2,$kasser,$refs,$linjeantal,$borde,$status) = $ks_cookie;
 	// SST-1149: OK saved the sort shown, which was the old default «tidspkt desc» for everyone who never clicked a
 	// title. A cookie saved before this change (no format field) with that sort gets the new default; the other
 	// saved filters and sorts are kept. Pressing OK again saves the format field, so a chosen Tidspkt sort stays.
-	if ($ks_cookie[19] !== $ks_cookie_format && str_replace('+', ' ', trim((string)$sort)) == 'tidspkt desc') {
+	if (!in_array($ks_cookie[19], array('2', '3'), true) && str_replace('+', ' ', trim((string)$sort)) == 'tidspkt desc') {
 		$sort = $nysort = NULL;
 	}
 	$beskrivelse=str_replace("semikolon",";",$beskrivelse);
