@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- kreditor/betalinger.php --- ver 5.1.1 --- 20261103 ---
+// --- kreditor/betalinger.php --- ver 5.1.1 --- 20261225 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -37,6 +37,8 @@
 // 20261027 CL/SZ MB-93 "Bekræft" saves the list first (posts gem with bekraeft_bank); it reloaded the list without saving and lost the user's other unsaved edits.
 // 20261103 CL/ASR QA round 2: gated on the kreditor right ($modulnr 13, kreditor.rapporter) instead of the debitor one, so Indkøb opens the page and Salg does not.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261225 CL/MMR SST-1266 «Ubetalte» and a journal's invoices: an invoice with its own due date (Forfaldsdato from the journal) is paid on that date.
+//                 One without (posted from a purchase order) is paid on the invoice date plus the supplier's terms; the two were the wrong way round.
 $dan_liste=$gem=$listenote=$slet_ugyldige=$udskriv=NULL;
 
 @session_start();
@@ -362,9 +364,10 @@ if ($find || isset($_GET["kladde_id"])) {
 					$kort_ref=$r['paymentid'];
 				} elseif ($r['faktnr']) $kort_ref=$myName.":".$r['faktnr'];
 				else $kort_ref=$myName;
-				$duedate = $r['duedate'];	
-				if (!$duedate) {
-					$forfaldsdag=str_replace("-","",dkdato($r['duedate']));
+				// The invoice's own due date when it has one (a journal line with Forfaldsdato), else the invoice date plus the supplier's terms
+				$duedate = $r['duedate'];
+				if ($duedate) {
+					$forfaldsdag=str_replace("-","",dkdato($duedate));
 				} else $forfaldsdag=str_replace("-","",forfaldsdag($r['transdate'], $r['betalingsbet'], $r['betalingsdage']));
 				$belob[0]=dkdecimal($r['amount']*-1);
 				$valuta[0]=$r['valuta'];
