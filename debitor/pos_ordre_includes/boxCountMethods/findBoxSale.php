@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre_includes/boxCountMethods/findBoxSale.php --- ver 5.1.1 --- 2026.12.09 ---
+// --- debitor/pos_ordre_includes/boxCountMethods/findBoxSale.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -49,6 +49,7 @@
 // 20261209 CL/MMR SST-1116: Only sales from the active fiscal year are counted again, in both branches, as before 20261117.
 //                 An unposted sale from an earlier year made the per-rate turnover lines wrong, and the close posted it into that year and rewrote the opening balances of every following year.
 //                 The till number is cast to an integer on entry, as the count page passes it from the request.
+// 20261225 CL/MMR SST-1299 With every sale posted at once, the card totals of the count are this till's own postings on the shared card accounts, not every till's.
 function findBoxSale ($kasse,$optalt,$valuta,&$reportOrderIds = null) {
 	$kasse = (int)$kasse; # SST-1116: the count page passes the till number from the request
 	include_once(__DIR__ . '/posSaleFiscalYear.php');
@@ -410,9 +411,12 @@ function findBoxSale ($kasse,$optalt,$valuta,&$reportOrderIds = null) {
 	if ($straksbogfor && $kortantal) { #20150121b
 		for ($x=0;$x<$kortantal;$x++) {
 			if ($kortkonto[$x]) {
-				$qtxt = "select sum(debet) as debet,sum(kredit) as kredit from transaktioner ";
-				$qtxt.= "where transdate = '$dd' and kontonr = '$kortkonto[$x]'";
-				$r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__)); # and kasse_nr = '$kasse'
+				// The card accounts are shared by the tills: only this till's postings, by the till rule of the order selection above (a posting
+				// without a till number counts for the till of its order).
+				$qtxt = "select sum(t.debet) as debet,sum(t.kredit) as kredit from transaktioner t left join ordrer o on t.ordre_id = o.id ";
+				$qtxt.= "where t.transdate = '$dd' and t.kontonr = '" . (int)$kortkonto[$x] . "' ";
+				$qtxt.= "and (t.kasse_nr = '" . (int)$kasse . "' or (t.kasse_nr = 0 and o.felt_5 = '" . (int)$kasse . "'))";
+				$r = db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 				$kortsum[$x]+=$r['debet']-$r['kredit'];
 			}
 		}
