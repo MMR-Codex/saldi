@@ -3,8 +3,8 @@
 //                        / __| / \ | | |   \| |
 //                        \__ \/ _ \| |_| |) | |
 //                        |___/_/ \_|___|___/|_|
-
-// ----------includes/udlign_openpost.php-------patch 5.0.0 ----2026-09-25---
+//
+// ----------includes/udlign_openpost.php-------ver 5.1.1 ----2026-12-25---
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -23,7 +23,7 @@
 //
 // Copyright (c) 2003-2026 Danosoft ApS
 // ----------------------------------------------------------------------
-
+//
 // 2012.11.06 Kontrol for aktivt regnskabsaar v. bogføring af ørediff Søg 20121106
 // 2013.02.10 Diverse fejl v. bogføring af ørediff.
 // 2013.02.23 endnu en fejl v. bogføring af ørediff. Søg 20130223
@@ -54,6 +54,8 @@
 // 20260923 CDX/PHR Place the invoice insertion option directly after the reference field.
 // 20260923 CDX/PHR Save explicit manual reference edits on Update, separately from automatic insertion.
 // 20260925 CDX/PHR Preserve the account-chart filter through settlement forms, period changes and return links.
+// 20261225 CL/MMR SST-1276 Splitting a payment moved to alignSplitPayment() (alignOpenpostIncludes/splitPayment.php), which escapes the copied text.
+//                 A payment whose text has an apostrophe can be split again.
  
 @session_start();
 $s_id=session_id();
@@ -72,6 +74,7 @@ include("../includes/std_func.php");
 include("../includes/forfaldsdag.php");
 include("../includes/topline_settings.php");
 require_once __DIR__ . '/alignOpenpostIncludes/period.php';
+require_once __DIR__ . '/alignOpenpostIncludes/splitPayment.php';
 // A period change reloads the page as a plain GET, not a settlement submit - fall back to $_GET so
 // that reload can still carry forward the in-progress selections and invoice-reference draft below,
 // instead of silently losing them (they'd otherwise only ever be read from $_POST).
@@ -127,24 +130,7 @@ if (isset($_POST['submit'])) {
 		}
 	}
 	if (afrund($ny_amount,2) != afrund($amount[0],2)) {
-		$alerttekst="";
-		if (($amount[0]>0 && $amount[0]-$ny_amount>0) || ($amount[0]<0 && $amount[0]-$ny_amount<0)) {
-			if (trim($faktnr[0])) {
-				if ($basisvaluta!=$valuta[0] && $omregningskurs[0]) { #20130529 indsat && $omregningskurs[0]
-					$ny_amount=afrund($ny_amount/$omregningskurs[0],2);
-					$amount[0]=afrund($amount[0]/$omregningskurs[0],2);
-				}
-				$tmp=$amount[0]-$ny_amount;
-				if ($r=db_fetch_array(db_select("select * from openpost where id='$post_id[0]'",__FILE__ . " linje " . __LINE__))) {
-					$r['bilag_id']*=1; 
-					if ($r['forfaldsdate']) $qtxt="insert into openpost (konto_id,konto_nr,faktnr,amount,refnr,beskrivelse,udlignet,transdate,kladde_id,udlign_id,valuta,valutakurs,bilag_id,projekt,forfaldsdate) values ('$r[konto_id]','$r[konto_nr]','','$tmp','$r[refnr]','$r[beskrivelse]','0','$r[transdate]','$r[kladde_id]','0','$r[valuta]','$r[valutakurs]','$r[bilag_id]','$r[projekt]','$r[forfaldsdate]')";
-					else $qtxt="insert into openpost (konto_id,konto_nr,faktnr,amount,refnr,beskrivelse,udlignet,transdate,kladde_id,udlign_id,valuta,valutakurs,bilag_id,projekt) values ('$r[konto_id]','$r[konto_nr]','','$tmp','$r[refnr]','$r[beskrivelse]','0','$r[transdate]','$r[kladde_id]','0','$r[valuta]','$r[valutakurs]','$r[bilag_id]','$r[projekt]')"; #20130525
-					db_modify ($qtxt,__FILE__ . " linje " . __LINE__);
-					$qtxt="update openpost set amount='$ny_amount' where id = '$post_id[0]'<br>";
-					db_modify ("update openpost set amount='$ny_amount' where id = '$post_id[0]'",__FILE__ . " linje " . __LINE__);
-				} else $alerttekst="Fakturanummer ikke gyldigt, postering ikke opsplittet";
-			}	else $alerttekst="For at opsplitte en betaling skal posteringen tilknyttes et gyldigt fakturanummer";
-		}	else $alerttekst="Bel&oslash;b m&aring; ikke &oslash;ges";
+		$alerttekst = alignSplitPayment((int)$post_id[0], (float)$amount[0], (float)$ny_amount, (string)$faktnr[0], (string)$basisvaluta, (string)$valuta[0], (float)$omregningskurs[0]);
 		if ($alerttekst) print "<BODY onLoad=\"javascript:alert('$alerttekst')\">";
 	} 
 } else {
