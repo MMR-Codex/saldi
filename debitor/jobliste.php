@@ -22,6 +22,7 @@
 //20250910  LOE -Modified the top menu to sync with the rest of the system
 // 20261225 CL/MMR SST-1323 The text fields of the search row (Firmanavn, Telefon and three job card fields) are searched as text (field type TEXT), so a part of the text, «*» and a comma work.
 //                 Before, the unknown type 'TEKST' matched only the start of the text and turned a comma into a range.
+//                 The lock check reads $r['hvem'] with a quoted key, so a job card opened within the last hour no longer stops the list with an undefined-constant error.
 ob_start();
 @session_start();
 $s_id=session_id();
@@ -223,7 +224,7 @@ while ($r =db_fetch_array($q)) {
 
 	
 	
-	if (($tidspkt-($r['tidspkt'])>3600)||($r[hvem]==$brugernavn)) {
+	if (($tidspkt-($r['tidspkt'])>3600)||($r['hvem']==$brugernavn)) {
 		if ($popup) {
 			$javascript="onClick=\"javascript:$job=window.open('jobkort.php?tjek=$r[id]&id=$r[id]&returside=jobliste.php','$job','scrollbars=1,resizable=1');$job.focus();\" onMouseOver=\"this.style.cursor = 'pointer'\" ";
 			$understreg='<span style="text-decoration: underline;">';
