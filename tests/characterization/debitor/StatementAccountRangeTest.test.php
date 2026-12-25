@@ -13,13 +13,15 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  * Pins: the statement of a range of numeric accounts holds the accounts whose number lies in the range as a number,
  * in the account card's order (by account number as text), and not an account whose number only sorts inside it as text;
  * long account numbers (16 digits and longer than PHP_INT_MAX) are compared exactly; an account number that is not a
- * whole number (a sign, decimals, letters) keeps the text comparison, as before; a single account is printed as before.
+ * whole number (a sign, decimals, letters, punctuation) keeps the database's text comparison with the column's collation,
+ * as before; a single account is printed as before.
  * The print runs as a child process (support/run_kontoprint_range.php).
  *
  * History:
  * 20261225 CL/MMR SST-1329 Created.
  * 20261225 CL/MMR SST-1329 Long account numbers at both bounds (Codex round 1).
  * 20261225 CL/MMR SST-1329 Signed, decimal and text account numbers beside the bounds (Codex round 2).
+ * 20261225 CL/MMR SST-1329 Account numbers with punctuation follow the database's text comparison, also with a Danish ICU collation (Codex round 3).
  */
 final class StatementAccountRangeTest extends CharacterizationTestCase
 {
@@ -89,6 +91,43 @@ final class StatementAccountRangeTest extends CharacterizationTestCase
 		}
 
 		$this->assertSame($expected, $this->printRange($from, $to, $made), 'whole account numbers are compared exactly, not rounded as floats; other account numbers as text');
+	}
+
+	/** @return array<string, array{?string, string}> the collation of adresser.kontonr (the database's default, or a Danish ICU collation that sorts punctuation before digits) and the first digit of the case's range */
+	public static function collations(): array
+	{
+		return ['default collation' => [null, '7'], 'Danish ICU collation' => ['da-DK-x-icu', '5']];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('collations')]
+	public function test_mixed_account_numbers_follow_the_database_text_comparison(?string $collation, string $d): void
+	{
+		if ($collation !== null) {
+			if (!self::one('SELECT collname FROM pg_collation WHERE collname = $1', [$collation])) {
+				$this->markTestSkipped("the collation $collation is not installed");
+			}
+			self::rows("ALTER TABLE adresser ALTER COLUMN kontonr TYPE varchar(30) COLLATE \"$collation\"");
+		}
+		try {
+			// range d00 to e00 (e = d + 1): byte by byte d_1 lies inside it, while an ICU collation sorts it before d00
+			$e = (string)((int)$d + 1);
+			$made = ["{$d}00", "{$d}50", "{$e}00", "{$d}_1", "{$d}:1", "{$d}@1", "{$d}=1", "{$d}5x"];
+			foreach ($made as $kontonr) {
+				$this->debtorWithPost($kontonr);
+			}
+			// the old range, as the database compares text with the column's collation
+			$expected = array_column(self::rows(
+				"SELECT kontonr FROM adresser WHERE art = 'D' AND kontonr = ANY($1) AND kontonr >= $2 AND kontonr <= $3 ORDER BY kontonr",
+				['{' . implode(',', array_map(static fn(string $k) => '"' . $k . '"', $made)) . '}', "{$d}00", "{$e}00"]
+			), 'kontonr');
+			$this->assertContains("{$d}50", $expected, 'the database sees the whole numbers in the range');
+
+			$this->assertSame($expected, $this->printRange("{$d}00", "{$e}00", $made), 'an account number that is not a whole number is in the range exactly when the database\'s text comparison says so');
+		} finally {
+			if ($collation !== null) {
+				self::rows('ALTER TABLE adresser ALTER COLUMN kontonr TYPE varchar(30) COLLATE "default"');
+			}
+		}
 	}
 
 	public function test_a_single_account_is_printed_as_before(): void
