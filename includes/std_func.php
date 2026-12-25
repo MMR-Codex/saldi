@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/std_func.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- includes/std_func.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -150,6 +150,8 @@
 //                An item whose only row had warehouse 0 or NULL or variant NULL got a second row, and the readers counted both.
 //                As set_warehouse_stock() in lager/optalling.php, the stock is what those rows hold together, the first gets the new stock and the warehouse and variant set, and the others 0.
 // 20261218 CL/MMR SST-1183 Stop get_next_invoice_number() from printing debug output for revisor logins.
+// 20261225 CL/MMR SST-1263 sync_shop_price() and sync_shop_vare() make temp/<db> (and temp/) when it is missing (shopSyncLogFolder()), and log to memory when it cannot be made.
+//                 Before, fopen() returned false there and the first fwrite() ended the request with a TypeError, e.g. on Gem on the item card.
 include(__DIR__ . '/stdFunc/dkDecimal.php');
 include(__DIR__ . '/stdFunc/nrCast.php');
 include(__DIR__ . '/stdFunc/strStartsWith.php');
@@ -2115,6 +2117,35 @@ if (!function_exists('alert')) {
 	}
 }
 
+if (!function_exists('shopSyncLogFolder')) {
+	/**
+	 * Makes the account's temp folder (temp/<db>) that sync_shop_price() and sync_shop_vare() write their log in, and
+	 * temp/ itself, when they are missing (a new installation, a cleaned temp folder). sharedDirectory() makes them as
+	 * includes/db_query.php does for the account's other logs.
+	 *
+	 * @param string $db The account database (the session's $db).
+	 * @return bool Whether temp/<db> exists now; when it does not, the caller logs to memory.
+	 */
+	function shopSyncLogFolder($db) {
+		$db = (string)$db;
+		$temp = __DIR__ . '/../temp';
+		if ($db === '' || $db === '.' || $db === '..' || basename($db) !== $db) {
+			return false;
+		}
+		if (!function_exists('sharedDirectory')) {
+			require_once __DIR__ . '/sharedFile.php';
+		}
+		// sharedDirectory() answers whether the shared permissions could be set too; only whether the folder is there matters here
+		if (!is_dir($temp)) {
+			sharedDirectory($temp);
+		}
+		if (is_dir($temp) && !is_dir("$temp/$db")) {
+			sharedDirectory("$temp/$db");
+		}
+		return is_dir("$temp/$db");
+	}
+}
+
 if(!function_exists("sync_shop_price")){
 	function sync_shop_price($vare_id){
 	  global $bruger_id,$db;
@@ -2122,7 +2153,11 @@ if(!function_exists("sync_shop_price")){
 	  $shop_id = $rand = ''; # never assigned in this function, kept empty as in the original url
 	  $failed = 0;
 	  $api_fil =$api_fil2=$api_fil3= NULL;
+	  shopSyncLogFolder($db);
 	  $log = fopen(__DIR__ . "/../temp/$db/rest_api.log", "a");
+	  if (!$log) {
+		$log = fopen('php://memory', 'a'); // the price sync does not depend on its log
+	  }
 	  $qtxt = "select box4, box5, box6 from grupper where art='API'";
 	  fwrite($log, __FILE__ . " " . __LINE__ . " $qtxt\n");
 	  if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
@@ -2207,7 +2242,11 @@ if (!function_exists('sync_shop_vare')) {
 		$costPrice = 0;
 		$failed = 0;
 		$api_fil =$api_fil2=$api_fil3= NULL;
+		shopSyncLogFolder($db);
 		$log = fopen(__DIR__ . "/../temp/$db/rest_api.log", "a");
+		if (!$log) {
+			$log = fopen('php://memory', 'a'); // the stock sync does not depend on its log
+		}
 		$qtxt = "select box4, box5, box6 from grupper where art='API'";
 		fwrite($log, __FILE__ . " " . __LINE__ . " $qtxt\n");
 		if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
