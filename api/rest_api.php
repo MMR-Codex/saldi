@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- api/rest_api.php --- ver 5.1.1 --- 2026-12-09 ---
+// --- api/rest_api.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -117,6 +117,8 @@
 // 20261209 CL/LH MB-107 insert_shop_orderline(): an item identity (varenr, vare_id, stregkode, variant) that matched no item creates no line; it answers "Unknown item identity (...); no line created" and appends a Danish note to ordrer.notes.
 //                It used to write two blank 0-kr lines and answer their id, so the order stayed a 0.00 kr offer the user took for junk (pos_52, 2026-12-09); a client may ignore the answer, hence the note.
 //                A line without an identity (description only) is a text line as before. The "eksisterer ikke" log line names what the shop sent.
+// 20261225 CL/MMR SST-1264 fakturer_ordre() refuses an invoice date (the one sent, else the order date) outside the open fiscal year it works in, before it writes anything, as the order page does.
+//                 bogfor() skips its "Fakturadato udenfor regnskabsår" check for webservice callers, so the order was invoiced and posted on any date, also in a year that does not exist or is closed.
 
 
 date_default_timezone_set('Europe/Copenhagen');
@@ -976,7 +978,7 @@ function fakturer_ordre($saldi_id,$udskriv_til,$pos_betaling,$fakturadate = null
 		$linjesum+=$r['antal']*$r['pris']-($r['antal']*$r['pris']*$r['rabat']/100);
 		fwrite($log,__line__." $linjesum+=$r[antal]*$r[pris]-($r[antal]*$r[pris]*$r[rabat]/100)\n");
 	}
-	$qtxt="select betalingsbet,tidspkt,sum,moms,felt_1,felt_2 from ordrer where id='$saldi_id'";
+	$qtxt="select betalingsbet,tidspkt,sum,moms,felt_1,felt_2,ordredate from ordrer where id='$saldi_id'";
 	fwrite($log,__line__." $qtxt\n");
 	$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 	$ordresum=$r['sum'];
@@ -985,6 +987,7 @@ function fakturer_ordre($saldi_id,$udskriv_til,$pos_betaling,$fakturadate = null
 	$betalingstype=$r['felt_1'];
 	$betalingsum=$r['felt_2'];
 	$tidspkt=$r['tidspkt'];
+	$ordredate=$r['ordredate'];
 #	$r=db_fetch_array(db_select("select * from ordrer where id = '$saldi_id'",__FILE__ . " linje " . __LINE__));
 #	$betalt=$r['sum']+$r['moms'];
 #	$korttype=$r['felt_1'];
@@ -1017,6 +1020,21 @@ function fakturer_ordre($saldi_id,$udskriv_til,$pos_betaling,$fakturadate = null
 			fwrite($log,__line__." Ordremoms : $ordremoms\n");
 			fwrite($log,__line__." Betalingssum : $betalingsum\n");
 			$svar='Error in amount ('.$ordresum.'+'.$ordremoms.') vs. paid amount ('.$betalingsum.') : diff '.$betalingsdiff;
+			fwrite($log,__line__." Svar : $svar\n");
+			fclose($log);
+			return($svar);
+		}
+	}
+	// The invoice date (the one sent, else the order date, which the update below copies) must lie in the fiscal year this
+	// request works in ($regnaar), and that year must be open for posting, as the order page demands ("Fakturadato udenfor
+	// regnskabsår" in bogfor(), which skips the check for webservice callers). Checked before anything is written.
+	$invoiceDate = $fakturadate ? $fakturadate : substr((string)$ordredate, 0, 10);
+	if ($invoiceDate) {
+		if (!function_exists('checkOpenFiscalYear')) {
+			include_once(__DIR__ . '/../includes/stdFunc/checkOpenFiscalYear.php');
+		}
+		if (!checkOpenFiscalYear($invoiceDate)) {
+			$svar = "Invoicedate ($invoiceDate) is outside the open fiscal year";
 			fwrite($log,__line__." Svar : $svar\n");
 			fclose($log);
 			return($svar);
