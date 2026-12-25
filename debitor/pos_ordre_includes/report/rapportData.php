@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/pos_ordre_includes/report/rapportData.php --- ver 5.1.0 --- 2026.10.29 ---
+// --- debitor/pos_ordre_includes/report/rapportData.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -28,6 +28,9 @@
 // 20261029 CL/MMR SST-896 calculateTurnover() and paymentMethods() count only register sales (reportOrderArtFilter()), indentation corrected.
 //                 productGroupDescription() lists only items from the report's own orders, so an invoice-only item group gets no zero line.
 //                 An ordinary invoice in a department with a register was added to the Z-report turnover.
+// 20261225 CL/MMR SST-1306 vatPayments() shows each VAT rate's sales without VAT, the way calculateTurnover() counts them, so the section adds up to the turnover without VAT.
+//                 It took the rate as a share of the price with VAT (125 kr. with 25 % showed 93,75).
+//                 setCountAndTotal() gives an item group's total with VAT to the øre; it was rounded to the nearest 5 kr.
 
 function productGroupDescription($kasse,$date) { # LN 20190212 Make varegrupper for the xRapport
 	$idArray = makeOrderIdArray($kasse,$date);
@@ -77,8 +80,7 @@ function setCountAndTotal($description, $productId, $productGroup, $groupArray, 
 			$salesPrice += $batchSale['pris'] * $batchSale['antal'];
 		}
 	}
-	$salesPrice = truncate_number(($salesPrice / (100)) * (100+$vat));
-	$salesPrice = round($salesPrice/5) * 5;
+	$salesPrice = round($salesPrice * (100 + (float)$vat) / 100, 2);
 	$groupArray[$productGroup]['count'] += ($salesCount > 0) ? $salesCount : 0;
 	$groupArray[$productGroup]['sellPrice'] += $salesPrice;
 	return $groupArray;
@@ -119,9 +121,12 @@ function vatPayments($kasse,$date) {
     while($order = db_fetch_array($ordrelines)) {
         $vat = $order['momssats'];
         if (isset($vat) && in_array($order['ordre_id'], $idArray)) {
-            $tempTotalPrice = $order['vat_price'] * $order['antal'];
-            $price = $tempTotalPrice - ($tempTotalPrice / 100 * $vat);
-            $vatArray[$vat]['vat'] = $vat;
+            // The line's sales without VAT, as calculateTurnover() counts them.
+            $amount = $order['pris'] * $order['antal'];
+            $price = $amount - ($amount * $order['rabat'] / 100);
+            if (!isset($vatArray[$vat])) {
+                $vatArray[$vat] = array('vat' => $vat, 'price' => 0);
+            }
             $vatArray[$vat]['price'] += $price;
             $total += $price;
         }
