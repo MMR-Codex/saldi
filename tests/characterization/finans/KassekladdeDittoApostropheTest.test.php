@@ -19,6 +19,7 @@
 // History:
 // 20261225 CL/MMR SST-1291 Created.
 // 20261225 CL/MMR SST-1291 Codex round 1: a typed line with the text of the line above and no accounts is kept.
+// 20261225 CL/MMR SST-1291 Codex round 2: a typed line after a copied one is kept, also when its text is the copy's escaped form.
 
 require_once __DIR__ . '/../support/CharacterizationEnv.php';
 
@@ -86,7 +87,7 @@ final class KassekladdeDittoApostropheTest extends TestCase
 				"bila$n" => $line['bilag'] ?? '=',
 				"dato$n" => $line['dato'] ?? '=',
 				"besk$n" => $line['besk'] ?? '',
-				"d_ty$n" => array_key_exists('accounts', $line) && !$line['accounts'] ? '' : 'F',
+				"d_ty$n" => $line['d_ty'] ?? (array_key_exists('accounts', $line) && !$line['accounts'] ? '' : 'F'),
 				"debe$n" => array_key_exists('accounts', $line) && !$line['accounts'] ? '' : (string)self::$accounts[0],
 				"k_ty$n" => array_key_exists('accounts', $line) && !$line['accounts'] ? '' : 'F',
 				"kred$n" => array_key_exists('accounts', $line) && !$line['accounts'] ? '' : (string)self::$accounts[1],
@@ -182,5 +183,74 @@ final class KassekladdeDittoApostropheTest extends TestCase
 			['id' => $ids[1], 'bilag' => $bilag, 'dato' => '13-06-' . self::$year, 'besk' => "O'Brien", 'fakt' => 'REF', 'belob' => '12,00', 'accounts' => false],
 		]);
 		$this->assertSame([["O'Brien", "O'Brien", '50.000'], ["O'Brien", 'REF', '12.000']], array_map('array_values', $this->lines($kladdeId)), 'both lines are kept on a second save');
+	}
+
+	/** The journal's lines as [Beskrivelse, Fakturanr., amount]. */
+	private function lineTexts(int $kladdeId): array
+	{
+		return array_map('array_values', $this->lines($kladdeId));
+	}
+
+	public function test_a_typed_line_after_a_copied_one_is_kept(): void
+	{
+		$y = self::$year;
+		$bilag = (string)++self::$voucher;
+		$typed = ['bilag' => $bilag, 'dato' => "13-06-$y", 'besk' => "O''Brien", 'fakt' => 'REF', 'belob' => '12,00', 'accounts' => false];
+
+		// "=" then a typed text that is the copy's escaped form
+		$kladdeId = $this->journal();
+		$this->save($kladdeId, [
+			['bilag' => $bilag, 'dato' => "13-06-$y", 'besk' => "O'Brien", 'fakt' => "O'Brien", 'belob' => '50,00'],
+			['besk' => '=', 'fakt' => 'other', 'belob' => '50,00'],
+			$typed,
+		]);
+		$this->assertSame([["O'Brien", "O'Brien", '50.000'], ["O'Brien", 'other', '50.000'], ["O''Brien", 'REF', '12.000']], $this->lineTexts($kladdeId), 'after "="');
+
+		// a range, then the typed line
+		$kladdeId = $this->journal();
+		$this->save($kladdeId, [
+			['bilag' => $bilag, 'dato' => "13-06-$y", 'besk' => "O'Brien", 'fakt' => 'A', 'belob' => '50,00'],
+			['besk' => '=>', 'fakt' => 'B', 'belob' => '20,00'],
+			['besk' => '', 'fakt' => 'C', 'belob' => '20,00'],
+			['besk' => '<=', 'fakt' => 'D', 'belob' => '10,00'],
+			$typed,
+		]);
+		$this->assertSame(["O''Brien", 'REF', '12.000'], $this->lineTexts($kladdeId)[4] ?? null, 'after "=>" ... "<="');
+		$this->assertCount(5, $this->lines($kladdeId));
+	}
+
+	/** @return array<string, array{string}> */
+	public static function thirdLineTypes(): array
+	{
+		return ['no account types' => [''], 'debit type F without an account' => ['F']];
+	}
+
+	#[DataProvider('thirdLineTypes')]
+	public function test_a_saved_line_after_a_line_changed_to_equals_is_kept(string $dType): void
+	{
+		$y = self::$year;
+		$bilag = (string)++self::$voucher;
+		$kladdeId = $this->journal();
+		$lines = [
+			['bilag' => $bilag, 'dato' => "13-06-$y", 'besk' => "O'Brien", 'fakt' => "O'Brien", 'belob' => '50,00'],
+			['bilag' => $bilag, 'dato' => "13-06-$y", 'besk' => 'other', 'fakt' => 'other', 'belob' => '50,00'],
+			['bilag' => $bilag, 'dato' => "13-06-$y", 'besk' => "O''Brien", 'fakt' => 'REF', 'belob' => '12,00', 'accounts' => false, 'd_ty' => $dType],
+		];
+		$this->save($kladdeId, $lines);
+		$ids = array_column(CharacterizationEnv::rows(self::$tenant, 'SELECT id FROM kassekladde WHERE kladde_id = $1 ORDER BY id', [$kladdeId]), 'id');
+		$this->assertCount(3, $ids, 'three lines saved');
+
+		// Gem again with the ids: Beskrivelse of line 2 becomes "=", the amount of line 3 13,00
+		foreach ($ids as $i => $id) {
+			$lines[$i]['id'] = $id;
+		}
+		$lines[1]['besk'] = '=';
+		$lines[2]['belob'] = '13,00';
+		$this->save($kladdeId, $lines);
+
+		$rows = CharacterizationEnv::rows(self::$tenant, 'SELECT id, beskrivelse, faktura, amount FROM kassekladde WHERE kladde_id = $1 ORDER BY id', [$kladdeId]);
+		$this->assertSame([$ids[0], $ids[1], $ids[2]], array_column($rows, 'id'), 'the three lines are kept');
+		$this->assertSame(["O'Brien", "O'Brien", "O''Brien"], array_column($rows, 'beskrivelse'));
+		$this->assertSame(['REF', '13.000'], [$rows[2]['faktura'], $rows[2]['amount']], 'line 3 is updated');
 	}
 }

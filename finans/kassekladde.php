@@ -297,6 +297,27 @@
 require_once __DIR__ . '/kassekladde_includes/columnLayout.php';
 
 require_once __DIR__ . '/kassekladde_includes/journalHistory.php';
+
+/**
+ * SST-1291 Whether a new line's Beskrivelse counts as the same as the line above's, for the two clean-ups of the save
+ * that drop a line repeating the line above. The line above holds its text escaped for SQL by then. They decide as
+ * before "=" copied the typed text: a copied text matches when it is the copy (compared escaped, as the line above),
+ * a typed text matches the escaped text above as it is; and when the line above was itself a copy, which before held
+ * its text escaped twice, a typed text that escaping changes (an apostrophe) never matches it.
+ *
+ * @param string $text        the line's Beskrivelse, not escaped
+ * @param bool   $copied      whether it was copied from the line above ("=", "=>", the line with "<=")
+ * @param string $above       the line above's Beskrivelse, escaped for SQL
+ * @param bool   $aboveCopied whether the line above's Beskrivelse was copied too
+ * @return bool
+ */
+function kkSameTextAsAbove($text, $copied, $above, $aboveCopied) {
+	$text = (string)$text;
+	if ($copied) {
+		return db_escape_string($text) == (string)$above;
+	}
+	return $text == (string)$above && (!$aboveCopied || db_escape_string($text) === $text);
+}
 require_once __DIR__ . '/kassekladde_includes/invoiceReuse.php';
 require_once __DIR__ . '/kassekladde_includes/saveReplay.php';
 require_once __DIR__ . '/kassekladde_includes/accountCard.php';
@@ -1254,6 +1275,7 @@ if ($_POST) {
 	(db_fetch_array(db_select("select * from grupper where ART = 'PRJ'", __FILE__ . " linje " . __LINE__))) ? $vis_projekt = 1 : $vis_projekt = 0;
 	(db_fetch_array(db_select("select * from grupper where ART = 'VK'",  __FILE__ . " linje " . __LINE__))) ? $vis_valuta = 1 : $vis_valuta = 0;
 	$kkTyped = array(); // SST-1291 each line as typed, before it is escaped (below)
+	$kkCopiedLine = array(); // SST-1291 whether a line's Beskrivelse was copied from the line above
 	for ($x = 1; $x <= $antal_ny; $x++) {
 		$dato[$x] = $beskrivelse[$x] = $d_type[$x] = $debet[$x] = $k_type[$x] = $kredit[$x] = $faktura[$x] = NULL;
 		$belob[$x] = $momsfri[$x] = $afd[$x] = $projekt[$x] = $ansat[$x] = $valuta[$x] = $forfaldsdato[$x] = $betal_id[$x] = NULL;
@@ -1404,7 +1426,7 @@ if ($_POST) {
 		if ($kredit[$x])                     $kontrolsum       = $kontrolsum - $dkkamount[$x];
 		$bilagssum[$x] = $kontrolsum;
 		# fjerner autogenererede linjer hvis bilaget er i balance
-		if (!$kontrolsum && !$d_type[$x] && !$k_type[$x] && !$debet[$x] && !$kredit[$x] && $bilag[$x] == $bilag[$x - 1] && $dato[$x] == $dato[$x - 1] && ($kkCopiedText ? db_escape_string($beskrivelse[$x]) : $beskrivelse[$x]) == $beskrivelse[$x - 1]) {
+		if (!$kontrolsum && !$d_type[$x] && !$k_type[$x] && !$debet[$x] && !$kredit[$x] && $bilag[$x] == $bilag[$x - 1] && $dato[$x] == $dato[$x - 1] && kkSameTextAsAbove($beskrivelse[$x], $kkCopiedText, $beskrivelse[$x - 1], !empty($kkCopiedLine[$x - 1]))) {
 			$bilag[$x] = "-";
 			$dato[$x] = ''; # 20251217 Clear date when row marked for deletion - fixes empty rows showing date/amount/currency
 		}
@@ -1656,7 +1678,7 @@ if ($_POST) {
 			$x >1 && $id[$x] && !$debet[$x] && !$kredit[$x]
 			&& $bilag[$x] == $bilag[$x - 1]
 			&& $dato[$x] == $dato[$x - 1]
-			&& ($kkCopiedText ? db_escape_string($beskrivelse[$x]) : $beskrivelse[$x]) == $beskrivelse[$x - 1] // SST-1291 a copied text in its escaped form, as the line above is by now
+			&& kkSameTextAsAbove($beskrivelse[$x], $kkCopiedText, $beskrivelse[$x - 1], !empty($kkCopiedLine[$x - 1]))
 		) { #20210920
 			$bilag[$x] = '-';
 		}
@@ -1756,6 +1778,7 @@ if ($_POST) {
 		}
 		if ($kladde_id) {
 			// SST-1291 the line as typed, before it is escaped: what "=" on the next line copies
+			$kkCopiedLine[$x] = $kkCopiedText;
 			$kkTyped[$x] = array(
 				'beskrivelse' => ifset($beskrivelse, $x, ''), 'd_type' => ifset($d_type, $x, ''), 'debet' => ifset($debet, $x, ''),
 				'k_type' => ifset($k_type, $x, ''), 'kredit' => ifset($kredit, $x, ''), 'faktura' => ifset($faktura, $x, ''),
