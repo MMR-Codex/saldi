@@ -288,30 +288,26 @@
 // 20261216 CL/MMR SST-1047 accountAutocomplete.js?v= bumped to 4.1.21: "Opret kreditor" stays in the lookup panel when it shows the recent postings.
 // 20261225 CL/MMR SST-1267 A new line keeps an apostrophe in Fakturanr.: opdater() inserts the escaped invoice number, as the update of a saved line does.
 // 20261225 CL/MMR SST-1291 "=" copies the line above as typed, not its values escaped for SQL, so an apostrophe is no longer saved doubled; "=>" and "<=" likewise in Beskrivelse and Fakturanr.
+//                 The clean-ups that drop a line repeating the line above compare Beskrivelse as typed and keep a line with data of its own (kkLineHasOwnData()).
 
 
 require_once __DIR__ . '/kassekladde_includes/journalHistory.php';
 
 /**
- * SST-1291 Whether a new line's Beskrivelse counts as the same as the line above's, for the two clean-ups of the save
- * that drop a line repeating the line above. The line above holds its text escaped for SQL by then. They decide as
- * before "=" copied the typed text: a copied text matches when it is the copy (compared escaped, as the line above),
- * a typed text matches the escaped text above as it is; and when the line above was itself a copy, which before held
- * its text escaped twice, a typed text that escaping changes (an apostrophe) never matches it.
+ * SST-1291 Whether a new journal line holds data of its own beyond Bilag, Dato and Beskrivelse: a Fakturanr., an
+ * amount other than 0, an Afdeling or a Projekt. The two clean-ups after "=" (an auto-generated line of a balanced
+ * voucher, and a saved line without accounts) that drop a line repeating the line above never drop such a line.
  *
- * @param string $text        the line's Beskrivelse, not escaped
- * @param bool   $copied      whether it was copied from the line above ("=", "=>", the line with "<=")
- * @param string $above       the line above's Beskrivelse, escaped for SQL
- * @param bool   $aboveCopied whether the line above's Beskrivelse was copied too
+ * @param string $faktura the line's Fakturanr.
+ * @param string $belob   the line's amount as typed (Danish or US decimals)
+ * @param string $afd     the line's Afdeling
+ * @param string $projekt the line's Projekt
  * @return bool
  */
-function kkSameTextAsAbove($text, $copied, $above, $aboveCopied) {
-	$text = (string)$text;
-	if ($copied) {
-		return db_escape_string($text) == (string)$above;
-	}
-	return $text == (string)$above && (!$aboveCopied || db_escape_string($text) === $text);
+function kkLineHasOwnData($faktura, $belob, $afd, $projekt) {
+	return (string)$faktura !== '' || afrund((float)usdecimal((string)$belob), 2) != 0 || (string)$afd !== '' || (string)$projekt !== '';
 }
+
 require_once __DIR__ . '/kassekladde_includes/invoiceReuse.php';
 require_once __DIR__ . '/kassekladde_includes/saveReplay.php';
 require_once __DIR__ . '/kassekladde_includes/accountCard.php';
@@ -1284,7 +1280,6 @@ if ($_POST) {
 	(db_fetch_array(db_select("select * from grupper where ART = 'PRJ'", __FILE__ . " linje " . __LINE__))) ? $vis_projekt = 1 : $vis_projekt = 0;
 	(db_fetch_array(db_select("select * from grupper where ART = 'VK'",  __FILE__ . " linje " . __LINE__))) ? $vis_valuta = 1 : $vis_valuta = 0;
 	$kkTyped = array(); // SST-1291 each line as typed, before it is escaped (below)
-	$kkCopiedLine = array(); // SST-1291 whether a line's Beskrivelse was copied from the line above
 	for ($x = 1; $x <= $antal_ny; $x++) {
 		$dato[$x] = $beskrivelse[$x] = $d_type[$x] = $debet[$x] = $k_type[$x] = $kredit[$x] = $faktura[$x] = NULL;
 		$belob[$x] = $momsfri[$x] = $afd[$x] = $projekt[$x] = $ansat[$x] = $valuta[$x] = $forfaldsdato[$x] = $betal_id[$x] = NULL;
@@ -1376,18 +1371,23 @@ if ($_POST) {
 		$forfaldsdato[$x] = trim(if_isset($_POST[$y], ''));
 		$y = "b_id" . $x;
 		$betal_id[$x] = trim(if_isset($_POST[$y], ''));
+		# SST-1291 the line above as typed: by now its values are escaped for SQL (where it was staged, below). "=" copies
+		# from it, and the clean-ups that drop a line repeating the line above compare Beskrivelse with it, so both sides
+		# are compared as typed. A line with an Afdeling or Projekt is not dropped here either (Fakturanr. and amount already kept it).
+		$kkAbove = if_array($kkTyped, $x - 1);
+		$kkTextAbove = ifset($kkAbove, 'beskrivelse', ifset($beskrivelse, $x - 1, ''));
 		if (is_numeric($bilag[$x])) { #20230302 - you can't subtract 1 from a string
 			if (
 				$submit != 'lookup' && (!$bilag[$x] || $bilag[$x] == $bilag[$x - 1] || $bilag[$x] - 1 == $bilag[$x - 1])
-				&& (!$dato[$x] || $dato[$x] == $dato[$x - 1]) && (!$beskrivelse[$x] || $beskrivelse[$x] == $beskrivelse[$x - 1])
-				&& !$d_type[$x] && !$k_type[$x] && !$debet[$x] && !$kredit[$x] && !$faktura[$x] && !$belob[$x]
+				&& (!$dato[$x] || $dato[$x] == $dato[$x - 1]) && (!$beskrivelse[$x] || $beskrivelse[$x] == $kkTextAbove)
+				&& !$d_type[$x] && !$k_type[$x] && !$debet[$x] && !$kredit[$x] && !$faktura[$x] && !$belob[$x] && !$afd[$x] && !$projekt[$x]
 			) {
 				$bilag[$x] = '-'; #20170418
 				$dato[$x] = ''; # 20251217 Clear date when row marked for deletion - fixes empty rows showing date/amount/currency
 			} elseif (
 				$submit != 'lookup' && (!$bilag[$x] || $bilag[$x] == $bilag[$x - 1]) && (!$dato[$x] || $dato[$x] == $dato[$x - 1])
-				&& (!$beskrivelse[$x] || $beskrivelse[$x] == $beskrivelse[$x - 1]) && !$d_type[$x] && !$k_type[$x] && !$debet[$x]
-				&& !$kredit[$x] && !$faktura[$x] && !$belob[$x]
+				&& (!$beskrivelse[$x] || $beskrivelse[$x] == $kkTextAbove) && !$d_type[$x] && !$k_type[$x] && !$debet[$x]
+				&& !$kredit[$x] && !$faktura[$x] && !$belob[$x] && !$afd[$x] && !$projekt[$x]
 			) {
 				$bilag[$x] = '-'; #20230302
 				$dato[$x] = ''; # 20251217 Clear date when row marked for deletion - fixes empty rows showing date/amount/currency
@@ -1405,8 +1405,6 @@ if ($_POST) {
 		# SST-1291 "=" (and "=>" / "<=" below) copies the line above as it was typed. By now that line's values are
 		# escaped for SQL (where the line is staged, below), and the copy was escaped once more there, so an
 		# apostrophe was saved doubled (Peter''s).
-		$kkAbove = if_array($kkTyped, $x - 1);
-		$kkCopiedText = false; // Beskrivelse was copied from the line above ("=", "=>", the line with "<=")
 		if ($bilag[$x] == "=")               $bilag[$x]        = $bilag[$x - 1];
 		if ($bilag[$x] == "+")               $bilag[$x]        = $bilag[$x - 1] + 1;
 		if (substr($bilag[$x], 0, 1) == "+") $bilag[$x]        = $bilag[$x - 1] + 1;
@@ -1414,10 +1412,7 @@ if ($_POST) {
 		# if (!$dato[$x] || $dato[$x] == '=')  $dato[$x]         = $dato[$x - 1];
 		# 20251217 NEW CODE - Don't copy date for rows marked for deletion (bilag = '-')
 		if ($bilag[$x] != '-' && (!$dato[$x] || $dato[$x] == '='))  $dato[$x] = $dato[$x - 1];
-		if ($beskrivelse[$x] == "=") {
-			$beskrivelse[$x] = ifset($kkAbove, 'beskrivelse', $beskrivelse[$x - 1]);
-			$kkCopiedText = true;
-		}
+		if ($beskrivelse[$x] == "=")         $beskrivelse[$x]  = ifset($kkAbove, 'beskrivelse', $beskrivelse[$x - 1]);
 		if ($d_type[$x] == "=")              $d_type[$x]       = ifset($kkAbove, 'd_type', $d_type[$x - 1]);
 		if ($debet[$x] == "=")               $debet[$x]        = ifset($kkAbove, 'debet', $debet[$x - 1]);
 		if ($k_type[$x] == "=")              $k_type[$x]       = ifset($kkAbove, 'k_type', $k_type[$x - 1]);
@@ -1435,7 +1430,7 @@ if ($_POST) {
 		if ($kredit[$x])                     $kontrolsum       = $kontrolsum - $dkkamount[$x];
 		$bilagssum[$x] = $kontrolsum;
 		# fjerner autogenererede linjer hvis bilaget er i balance
-		if (!$kontrolsum && !$d_type[$x] && !$k_type[$x] && !$debet[$x] && !$kredit[$x] && $bilag[$x] == $bilag[$x - 1] && $dato[$x] == $dato[$x - 1] && kkSameTextAsAbove($beskrivelse[$x], $kkCopiedText, $beskrivelse[$x - 1], !empty($kkCopiedLine[$x - 1]))) {
+		if (!$kontrolsum && !$d_type[$x] && !$k_type[$x] && !$debet[$x] && !$kredit[$x] && $bilag[$x] == $bilag[$x - 1] && $dato[$x] == $dato[$x - 1] && $beskrivelse[$x] == $kkTextAbove && !kkLineHasOwnData($faktura[$x], $belob[$x], $afd[$x], $projekt[$x])) {
 			$bilag[$x] = "-";
 			$dato[$x] = ''; # 20251217 Clear date when row marked for deletion - fixes empty rows showing date/amount/currency
 		}
@@ -1507,7 +1502,6 @@ if ($_POST) {
 		if ((!$beskrivelse_ligslut) && ($beskrivelse[$x] == "=>")) {
 			$beskrivelse_ligstart = $x;
 			$beskrivelse[$x] = ifset($kkAbove, 'beskrivelse', $beskrivelse[$x - 1]);
-			$kkCopiedText = true;
 		}
 		if ($beskrivelse[$x] == "<=") {
 			$beskrivelse[$x] == $beskrivelse[$x - 1];
@@ -1521,7 +1515,10 @@ if ($_POST) {
 			}
 			// The line with "<=" is this one, staged and escaped below: it takes the text as typed
 			$beskrivelse[$x] = ifset($kkTyped, array($beskrivelse_ligstart - 1, 'beskrivelse'), $beskrivelse[$x]);
-			$kkCopiedText = true;
+			for ($y = $beskrivelse_ligstart; $y < $x; $y++) {
+				$kkTyped[$y]['beskrivelse'] = $beskrivelse[$x]; // the range's lines now hold that text too
+			}
+			$kkTextAbove = $beskrivelse[$x];
 			$beskrivelse_ligstart = '';
 			$beskrivelse_ligslut  = '';
 		}
@@ -1687,7 +1684,7 @@ if ($_POST) {
 			$x >1 && $id[$x] && !$debet[$x] && !$kredit[$x]
 			&& $bilag[$x] == $bilag[$x - 1]
 			&& $dato[$x] == $dato[$x - 1]
-			&& kkSameTextAsAbove($beskrivelse[$x], $kkCopiedText, $beskrivelse[$x - 1], !empty($kkCopiedLine[$x - 1]))
+			&& $beskrivelse[$x] == $kkTextAbove && !kkLineHasOwnData($faktura[$x], $belob[$x], $afd[$x], $projekt[$x])
 		) { #20210920
 			$bilag[$x] = '-';
 		}
@@ -1787,7 +1784,6 @@ if ($_POST) {
 		}
 		if ($kladde_id) {
 			// SST-1291 the line as typed, before it is escaped: what "=" on the next line copies
-			$kkCopiedLine[$x] = $kkCopiedText;
 			$kkTyped[$x] = array(
 				'beskrivelse' => ifset($beskrivelse, $x, ''), 'd_type' => ifset($d_type, $x, ''), 'debet' => ifset($debet, $x, ''),
 				'k_type' => ifset($k_type, $x, ''), 'kredit' => ifset($kredit, $x, ''), 'faktura' => ifset($faktura, $x, ''),
