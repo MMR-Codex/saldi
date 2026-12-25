@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/itemImport.php --- ver 5.1.1 --- 2026-11-17 ---
+// --- includes/itemImport.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -28,6 +28,7 @@
 //                An end time on minute 59 always gets second 59, and a no-break space in an ISO-8859-1 cell is read as a space.
 //                Codex review 2: every non-blank line is a row (a quoted first cell is no longer lost), and a header label keeps its digits (SKU123 is an item).
 //                A whole number such as 123.0 or 1E+05 still finds 000123 or 100000 when only one item matches; itemImportInvalidNumberField() names the field the import's number check rejects.
+// 20261225 CL/MMR SST-1274 itemImportDecimalFields(): forhold, indhold, campaign_cost, tier_price and the colli columns are number fields too, so a text cell is listed.
 
 /**
  * One line of the import file in the page's character set, without a UTF-8 byte order mark.
@@ -207,6 +208,16 @@ function itemImportIsHeader($varenrCell) {
 }
 
 /**
+ * The other number columns of varer the import can map (all numeric in the database). A cell is read as the number
+ * fields above are: a Danish decimal comma and thousands points (89,95 or 1.234,50) or a plain number, an empty cell as 0.
+ *
+ * @return string[]
+ */
+function itemImportDecimalFields() {
+	return array('forhold', 'indhold', 'campaign_cost', 'tier_price', 'open_colli_price', 'colli', 'outer_colli', 'outer_colli_price');
+}
+
+/**
  * The number fields the import checks as it always has (a cell that is not a number skips the line), in their
  * spellings before and after the import renames them.
  *
@@ -215,8 +226,8 @@ function itemImportIsHeader($varenrCell) {
  * @return string|null The first mapped number field whose cell the import rejects, or null.
  */
 function itemImportInvalidNumberField($fieldNames, $cells) {
-	$numberFields = array('kostpris', 'salgspris_excl_moms', 'salgspris_ex_moms', 'salgspris_incl_moms', 'retail_price', 'vejl.pris', 'vejl_pris',
-		'montage', 'demontage', 'min_lager', 'max_lager', 'netweight');
+	$numberFields = array_merge(array('kostpris', 'salgspris_excl_moms', 'salgspris_ex_moms', 'salgspris_incl_moms', 'retail_price', 'vejl.pris', 'vejl_pris',
+		'montage', 'demontage', 'min_lager', 'max_lager', 'netweight'), itemImportDecimalFields());
 	foreach ((array)$fieldNames as $column => $name) {
 		$name = strtolower(trim((string)$name));
 		if (!in_array($name, $numberFields, true)) continue;
