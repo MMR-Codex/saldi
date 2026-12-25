@@ -85,4 +85,26 @@ final class PosMenuExportImportTest extends CharacterizationTestCase
             'the menus keep their placement (H/B), project and settings, and the buttons their texts, with no other buttons'
         );
     }
+
+    public function testTheMenuSizesAreExportedAsNumbersAndThePlaceAsItIs(): void
+    {
+        // The export writes columns, rows, height and width (box2-box5) as whole numbers, as before; the place stays H/B.
+        self::rows("UPDATE grupper SET box2 = '05', box3 = '04', box4 = '', box5 = '0100' WHERE art = 'POSBUT' AND kodenr = '1'");
+        $file = $this->export();
+        try {
+            $menuLines = array_values(array_filter(
+                explode("\r\n", (string) file_get_contents($file)),
+                static fn(string $line): bool => str_starts_with($line, "POS menu knapper\tPOSBUT\t")
+            ));
+            $res = $this->runChildJson('run_posmenu_import.php', [CharacterizationEnv::testDb(), $file]);
+            $this->assertTrue($res['done']);
+        } finally {
+            unlink($file);
+        }
+        $this->assertSame(['H', '1', 'Hovedmenu', '5', '4', '0', '100'], array_slice(explode("\t", $menuLines[0] ?? ''), 2, 7), 'the exported line of the main menu');
+        $this->assertSame(
+            ['kode' => 'H', 'box2' => '5', 'box3' => '4', 'box4' => '0', 'box5' => '100'],
+            self::one("SELECT kode, box2, box3, box4, box5 FROM grupper WHERE art = 'POSBUT' AND kodenr = '1'")
+        );
+    }
 }
