@@ -256,6 +256,7 @@
 // 20261225 CL/MMR SST-1336 Kreditér gives the credit note the invoice's percentage surcharge (ordrer.procenttillag), so invoicing it credits the surcharge too.
 //                 Codex round 1: only when the line copy skips the invoice's surcharge line (credit_note_invoice_header() in orderIncludes/creditNoteHeader.php).
 //                 The surcharge line the page shows passes var2str() its own values, not the last order line's.
+//                 Codex round 2: the line copy of a credit note leaves out only the invoice's own surcharge line (credit_note_surcharge_line()), and the preview escapes the item number.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -3188,9 +3189,11 @@ if ((strstr($b_submit, 'Kopi')) || (strstr($b_submit, 'Kred'))) {
 		}
 	} else {
 	}
+	// SST-1336 the invoice's own surcharge line, which a credit note leaves out (its percentage adds it again), as its header decided
+	$kredSurchargeLineId = 0;
 	if ($id && strstr($b_submit, 'Kred') && $kred_ord_id) {
 		db_modify("update ordrer set kred_ord_id='$kred_ord_id' where id='$id'", __FILE__ . " linje " . __LINE__);
-
+		$kredSurchargeLineId = credit_note_invoice_header((int)$kred_ord_id, (string)$procentvare)['surchargeLineId'];
 	}
 	for ($x = 1; $x <= $linjeantal; $x++) {
 		if (!$vare_id[$x] && $antal[$x] && $varenr[$x]) {
@@ -3213,7 +3216,8 @@ if ((strstr($b_submit, 'Kopi')) || (strstr($b_submit, 'Kred'))) {
 			if ($varemomssats[$x] > $momssats) $varemomssats[$x] = $momssats;
 			if ($momsfri[$x] || $omvbet[$x]) $varemomssats[$x] = 0;
 			if ($sourceStatus >= 3 && $incl_moms) $pris[$x] += $pris[$x] * $varemomssats[$x] / 100;
-			if ($procenttillag && $procentvare && $varenr[$x] == $procentvare) {
+			$isSurchargeLine = strstr($b_submit, 'Kred') ? ($kredSurchargeLineId && (int)$linje_id[$x] === $kredSurchargeLineId) : ($procenttillag && $procentvare && $varenr[$x] == $procentvare);
+			if ($isSurchargeLine) {
 				$tmp = NULL; # der skal bare stå et eller andet :-)
 			} elseif ((!$kdo[$x] || strstr($b_submit, 'Kred')) && (!$folgevare[$x] || $folgevare[$x] >= 0)) {
 
@@ -6806,7 +6810,8 @@ function ordreside($id, $regnskab)
 				print "</tr>\n";
 			}
 			if ($procenttillag) {
-				$r = db_fetch_array(db_select("select beskrivelse from varer where varenr = '$procentvare' or varenr_alias = '$procentvare' or stregkode = '$procentvare'", __FILE__ . " linje " . __LINE__));
+				$procentvareSql = db_escape_string((string)$procentvare); // SST-1336 the configured item number, escaped once for the lookup
+				$r = db_fetch_array(db_select("select beskrivelse from varer where varenr = '$procentvareSql' or varenr_alias = '$procentvareSql' or stregkode = '$procentvareSql'", __FILE__ . " linje " . __LINE__));
 				$tillag = $sum * $procenttillag / 100;
 				// SST-1336 the surcharge line as bogfor() writes it (1 or -1 at the surcharge), not the values of the last order line;
 				// a credit note shows it too now, and a missing surcharge item gives an empty text instead of warnings
