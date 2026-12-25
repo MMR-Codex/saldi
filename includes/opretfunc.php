@@ -5,7 +5,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/opretfunc.php --- ver 5.1.1 --- 2026-12-23 ---
+// --- includes/opretfunc.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -45,6 +45,7 @@
 // 20261117 CL/ASR kassekladde gets ompost_id, the posted line a line written by Tilbagefør reverses, as includes/betweenUpdates.php adds it on existing accounts.
 // 20261214 CL/SS MB-222 varer.lukket defaults to '0', as includes/betweenUpdates.php sets it on existing accounts.
 // 20261211 CL/MMR SST-1088 Review (PR #1275): kostpriser gets kostpriser_vare_id_transdate_idx (item and date), as includes/betweenUpdates.php adds it on existing accounts.
+// 20261225 CL/MMR SST-1327 sager gets kontonr and kunde_ref_nr, which sager/sager.php writes when a case is made, saved or gets another customer; existing accounts without them need an update.
 
 /**
  * Create a new regnskab: a master `regnskab` row plus a full dedicated tenant
@@ -432,6 +433,7 @@ if ($db_type=="mysql" or $db_type=="mysqli") {
 	$qtxt.= "udf_addr1 text,udf_addr2 text,udf_postnr text,udf_bynavn text,udf_kontakt text,status text,tidspkt text,";
 	$qtxt.= "hvem text,oprettet_af text,kunde_ref text,planfraop text,plantilop text,planfraned text,plantilned text,";
 	$qtxt.= "beregn_opret text,beregn_tilbud text,beregner text,beregn_beskrivelse text,sagsnr varchar(15),";
+	$qtxt.= "kontonr text,kunde_ref_nr text,"; // the customer number and reference sager/sager.php writes when a case is made, saved or gets another customer
 	$qtxt.= "PRIMARY KEY (id))";
 	db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 	
