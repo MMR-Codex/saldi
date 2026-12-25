@@ -64,6 +64,7 @@
 // 20261220 CL/MMR SST-1077 Merge of master (MB-158): the old address funktion=ret_kunde redirects before the list of allowed views, and ret_kunde is no longer in that list, as the page no longer declares it.
 // 20261225 CL/MMR SST-1316 vis_sag(): the customer's name, address, postcode, town and account number are copied to the case as the customer has them.
 //                 Before, the HTML-escaped text was stored («Hansen &amp; Søn», «Kim&#039;s Vej»), and every visit wrote it again.
+//                 The text is escaped without re-encoding, as it is read from the database, so a LATIN9 installation keeps its bytes.
 
 @session_start();	# Skal angives oeverst i filen??!!
 $s_id=session_id();
@@ -1317,7 +1318,8 @@ function vis_sag() {
 	if ($kundeAendret) {
 		$kundeSaet = array();
 		foreach ($kundeFelter as $felt) {
-			$kundeSaet[] = "$felt='" . db_escape_string((string)ifset($kundeRaekke, $felt, '')) . "'";
+			// read from the database in the connection's charset, so its bytes are kept (no re-encoding)
+			$kundeSaet[] = "$felt='" . db_escape_string((string)ifset($kundeRaekke, $felt, ''), false) . "'";
 		}
 		db_modify("update sager set " . implode(',', $kundeSaet) . " where id='" . (int)$id . "'",__FILE__ . " linje " . __LINE__);
 		$firmanavn = $k_firmanavn;

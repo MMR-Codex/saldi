@@ -9,24 +9,28 @@
 //       2 = session id (must match the seeded online row)
 //       3 = form-urlencoded body to POST; '' or none makes the request a GET
 //       4 = the page, from the repository root: sager/kontrol_sager.php (default) or sager/sager.php
+//       5 = optional: the installation's charset, e.g. "LATIN9", to run the page as on such an installation
+//           (support/ConnectEncodingStream.php)
 //
 // Prints one JSON line on stdout:
 //   status   - the HTTP status the page set
-//   html     - what the page printed
+//   html     - what the page printed, as UTF-8: on a LATIN9 installation it is converted from the ISO-8859-1 the page declares
 //   warnings - every PHP warning and notice the request raised, as "path:line: message"; deprecations apart.
 //
 // History:
 // 20261218 CL/MMR SST-1179 Created for KontrolskemaWithoutTasksTest, after run_debitor_order_page.php.
 // 20261225 CL/MMR SST-1316 Also runs sager/sager.php, for CaseCustomerDetailsSyncTest.
+//                 A fifth argument runs the page as on a LATIN9 installation, as run_debitor_order_page.php does.
 
 if ($argc < 3) {
-    fwrite(STDERR, "usage: php run_sager_page.php <query string> <session_id> [body] [page]\n");
+    fwrite(STDERR, "usage: php run_sager_page.php <query string> <session_id> [body] [page] [charset]\n");
     exit(2);
 }
 $chartestQuery = $argv[1];
 $chartestSessionId = $argv[2];
 $chartestBody = $argv[3] ?? '';
-$chartestPage = $argv[4] ?? 'sager/kontrol_sager.php';
+$chartestPage = ($argv[4] ?? '') !== '' ? $argv[4] : 'sager/kontrol_sager.php';
+$chartestEncode = $argv[5] ?? '';
 if (!in_array($chartestPage, ['sager/kontrol_sager.php', 'sager/sager.php'], true)) {
     fwrite(STDERR, "unknown page $chartestPage\n");
     exit(2);
@@ -72,11 +76,14 @@ chdir(dirname(__DIR__, 3) . '/' . dirname($chartestPage)); // the page uses ../i
 
 ob_start();
 $chartestLevel = ob_get_level();
-$chartestReport = static function () use ($chartestLevel, &$chartestWarnings, &$chartestDeprecations): void {
+$chartestReport = static function () use ($chartestLevel, &$chartestWarnings, &$chartestDeprecations, $chartestEncode): void {
     while (ob_get_level() > $chartestLevel) {
         ob_end_flush();
     }
     $html = (string) ob_get_clean();
+    if ($chartestEncode !== '' && $chartestEncode !== 'UTF8') {
+        $html = mb_convert_encoding($html, 'UTF-8', 'ISO-8859-1'); // includes/online.php: the charset a non-UTF8 page declares
+    }
     if (getenv('SALDI_CHAR_DEBUG')) {
         fwrite(STDERR, $html . "\n" . implode("\n", array_merge($chartestWarnings, $chartestDeprecations)) . "\n");
     }
@@ -86,4 +93,8 @@ $chartestReport = static function () use ($chartestLevel, &$chartestWarnings, &$
 register_shutdown_function(static function () use ($chartestReport): void {
     register_shutdown_function($chartestReport);
 });
+if ($chartestEncode !== '') {
+    require_once __DIR__ . '/ConnectEncodingStream.php';
+    ConnectEncodingStream::register(dirname(__DIR__, 3) . '/includes/connect.php', $chartestEncode);
+}
 include __DIR__ . '/../../../' . $chartestPage;
