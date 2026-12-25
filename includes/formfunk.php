@@ -115,6 +115,7 @@
 //                 The employee lookups ($ansat_...) escape the order's reference, so an apostrophe in it no longer gives a database error.
 // 20261225 CL/MMR SST-1329 kontoprint() picks a range of account numbers as numbers: the text comparison took 1000-1999 into a print of 100-200.
 //                 Whole account numbers are compared digit by digit, so a long number is not rounded as a float (Codex round 1).
+//                 Only a range of whole numbers is compared as numbers; other account numbers keep the text comparison (Codex round 2).
 
 require_once __DIR__ . '/formFuncIncludes/htmlStyle.php';
 require_once __DIR__ . '/formFuncIncludes/htmlLayoutVersion.php';
@@ -3033,15 +3034,12 @@ if (!function_exists('kontoprint')) {
 		$konto_id = array();
 		$x = 0;
 		$numericRange = null;
-		// Two numeric account numbers compared as numbers. Whole numbers are compared digit by digit (leading zeros
-		// dropped, the longer number is the larger), so a long account number is not rounded as a float would be.
+		// Two whole account numbers (digits only) compared as numbers, digit by digit: leading zeros dropped, the
+		// longer number is the larger. Nothing is converted to int or float, so a long number is never rounded.
 		$compareAccountNumbers = static function (string $a, string $b): int {
-			if (ctype_digit($a) && ctype_digit($b)) {
-				$a = ltrim($a, '0');
-				$b = ltrim($b, '0');
-				return strlen($a) <=> strlen($b) ?: strcmp($a, $b) <=> 0;
-			}
-			return (float)$a <=> (float)$b;
+			$a = ltrim($a, '0');
+			$b = ltrim($b, '0');
+			return strlen($a) <=> strlen($b) ?: strcmp($a, $b) <=> 0;
 		};
 		if (is_numeric($konto_fra)) {
 			#20161124
@@ -3060,9 +3058,9 @@ if (!function_exists('kontoprint')) {
 				$konto_fra_esc = db_escape_string($konto_fra);
 				$konto_til_esc = db_escape_string($konto_til);
 				$kontoart_esc  = db_escape_string($kontoart);
-				if (is_numeric($konto_til)) {
+				if (ctype_digit(trim((string)$konto_fra)) && ctype_digit(trim((string)$konto_til))) {
 					// kontonr is a text column, so kontonr >= '100' and kontonr <= '200' also took 1000-1999. A range of
-					// numbers picks the accounts whose number lies in it as a number, in the order of the account card on
+					// whole numbers picks the accounts whose whole number lies in it, in the order of the account card on
 					// the screen (rapportfunc.php kontokort()); the loop below skips the others.
 					$numericRange = array(trim((string)$konto_fra), trim((string)$konto_til));
 					$qtxt = "select id,gruppe,kontonr from adresser where art = '$kontoart_esc' and (lukket is null or lukket != 'on') order by kontonr";
@@ -3091,7 +3089,13 @@ if (!function_exists('kontoprint')) {
 		while ($r = db_fetch_array($q)) {
 			if ($numericRange) {
 				$number = trim((string)$r['kontonr']);
-				if (!is_numeric($number) || $compareAccountNumbers($number, $numericRange[0]) < 0 || $compareAccountNumbers($number, $numericRange[1]) > 0) {
+				if (ctype_digit($number)) {
+					$inRange = $compareAccountNumbers($number, $numericRange[0]) >= 0 && $compareAccountNumbers($number, $numericRange[1]) <= 0;
+				} else {
+					// an account number that is not a whole number (letters, a sign, decimals) keeps the text comparison
+					$inRange = strcmp((string)$r['kontonr'], (string)$konto_fra) >= 0 && strcmp((string)$r['kontonr'], (string)$konto_til) <= 0;
+				}
+				if (!$inRange) {
 					continue;
 				}
 			}
