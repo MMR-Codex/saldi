@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// -------------finans/budget.php ----------- ver 5.1.1 --- 2026.12.04 ---
+// -------------finans/budget.php ----------- ver 5.1.1 --- 2026.12.25 ---
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -61,6 +61,7 @@
 //                 It posts the report form the way Finans → Rapporter fills it in, built by budgetReportFields().
 // 20261204 CL/LH Merge of master into #1199: a refused fill (SST-1034) reads the posted month figures from budget_grid, which the script below the form sends in place of the grid's own fields (20261105).
 //                Before, the figures typed before a refused fill were lost on screen.
+// 20261225 CL/MMR SST-1326 budgetRowAmounts() reads an amount with thousands points (10.000, 1.234.567, -2.500) as a Danish number; 10.000 was saved as 10.
 //
 // The script below the form sends the grid as one JSON field; without the script it comes as the form's own fields.
 $budgetGrid=isset($_POST['budget_grid']) ? json_decode((string) $_POST['budget_grid'], true) : $_POST;
@@ -94,7 +95,8 @@ include_once '../includes/oldDesign/header.php';
  * The amounts Gem stores for one account row of the posted form. Gem and the redisplay after a refused fill both
  * use this, so the total and the CSV file shown then match what the next Gem stores.
  * A first month ending in «*» (fx «5000*») gives every month that amount. A comma in the last four characters,
- * but not as the first of them, is a decimal comma (usdecimal()); otherwise the text is cast to float.
+ * but not as the first of them, is a decimal comma, and points between groups of three digits (10.000, 1.234.567)
+ * are thousands points; both are read as a Danish number (usdecimal()). Otherwise the text is cast to float.
  *
  * @param mixed $row The posted amount[x] row: month number => typed text.
  * @param int $maanedantal Number of months in the fiscal year.
@@ -111,7 +113,8 @@ function budgetRowAmounts($row, $maanedantal) {
 		}
 		if ($setall || $setall=='0') $value=$setall;
 		$tmp=substr($value,-4);
-		if (strpos($tmp,",")) $value=usdecimal($value);
+		// Points between groups of three digits are thousands points (10.000, -2.500, 1.234.567,50): a Danish number.
+		if (strpos($tmp,",") || preg_match('/^-?[0-9]{1,3}(\.[0-9]{3})+(,[0-9]*)?$/', trim((string)$value))) $value=usdecimal($value);
 		$amounts[$z]=round((float)$value, 0);
 	}
 	return $amounts;
