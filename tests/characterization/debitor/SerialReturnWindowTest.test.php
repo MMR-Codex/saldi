@@ -15,6 +15,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1258 Created.
+// 20261225 CL/MMR SST-1258 A window with nothing left to return saves nothing and raises no notice; a purchase return (KO) is saved as before (Codex round 1).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -126,6 +127,67 @@ final class SerialReturnWindowTest extends CharacterizationTestCase
         $res = $this->runChildJson('run_levering_call.php', [$made['order'], CharacterizationEnv::testDb(), 'page', 'quick', 'commit']);
         self::assertSame('OK', $res['returned'], json_encode($res));
         self::assertSame(['SN-A', 'SN-B'], $this->inStock($made['item']), 'each serial number is in stock once');
+    }
+
+    /**
+     * Only one serial number was sold, and it is back: the second return's window has nothing to choose, and saving it as
+     * the browser posts it (no rows) changes nothing and raises no notice on the page.
+     */
+    #[DataProvider('returnKinds')]
+    public function testAWindowWithNothingLeftToReturnSavesNothing(string $art): void
+    {
+        $debtor = self::$fx->debtor();
+        $item = self::$fx->item(['salgspris' => 100, 'kostpris' => 50]);
+        self::rows("UPDATE varer SET serienr = 'on' WHERE id = $1", [$item['id']]);
+        $sale = self::$fx->order($debtor, [['item' => $item, 'antal' => 1]], ['status' => 3]);
+        $saleLine = self::lineIds($sale['id'])[0];
+        self::rows("UPDATE ordrelinjer SET serienr = 'on', leveret = antal WHERE id = $1", [$saleLine]);
+        self::rows('INSERT INTO serienr (vare_id, kobslinje_id, salgslinje_id, batch_kob_id, batch_salg_id, serienr) VALUES ($1, 0, $2, 0, 1, $3)', [$item['id'], $saleLine, 'SN-A']);
+        $first = $this->returnOrder($debtor, $item, $saleLine, 'DK');
+        self::rows('UPDATE serienr SET salgslinje_id = $1 WHERE vare_id = $2', [-$saleLine, $item['id']]);
+        self::assertSame('OK', $this->runChildJson('run_levering_call.php', [$first, CharacterizationEnv::testDb(), 'page', 'quick', 'commit'])['returned']);
+        $second = $this->returnOrder($debtor, $item, $saleLine, $art);
+        $line = self::lineIds($second)[0];
+        $rows = self::rows('SELECT id, kobslinje_id, salgslinje_id, serienr FROM serienr WHERE vare_id = $1 ORDER BY id', [$item['id']]);
+
+        self::assertStringContainsString("name=\"sn_antal\" value='0'", $this->window($line), 'nothing to choose');
+        $post = [
+            'antal' => '-1', 'kred_linje_id' => (string)$saleLine, 'vare_id' => (string)$item['id'], 'ordre_id' => (string)$second,
+            'sn_antal' => '0', 'leveres' => '-1', 'status' => '0', 'art' => $art, 'submit' => 'Gem',
+        ];
+        $res = self::runChild('run_serienummer_page.php', [CharacterizationEnv::sessionId(), 'linje_id=' . $line, http_build_query($post)]);
+
+        self::assertSame($rows, self::rows('SELECT id, kobslinje_id, salgslinje_id, serienr FROM serienr WHERE vare_id = $1 ORDER BY id', [$item['id']]), 'serial numbers changed');
+        self::assertSame([], self::saveNotices($res['stderr']), 'the save raised notices');
+    }
+
+    /** A purchase return (KO) is outside this fix: its window is saved as before, so an unchecked row goes to salgslinje_id 0. */
+    public function testAPurchaseReturnIsSavedAsBefore(): void
+    {
+        $made = $this->secondReturn('DO');
+        $ko = self::$fx->order(self::$fx->debtor(), [['item' => $made['item'], 'antal' => -1]], ['art' => 'KO']);
+        $koLine = self::lineIds($ko['id'])[0];
+        self::rows('UPDATE ordrelinjer SET kred_linje_id = $1 WHERE id = $2', [$made['saleLine'], $koLine]);
+        $post = [
+            'sn_antal' => '1', 'sn_id' => ['1' => (string)$made['a']], 'serienr' => ['1' => 'SN-A'],
+            'antal' => '-1', 'kred_linje_id' => (string)$made['saleLine'], 'vare_id' => (string)$made['item']['id'],
+            'ordre_id' => (string)$ko['id'], 'leveres' => '-1', 'status' => '0', 'art' => 'KO', 'submit' => 'Gem',
+        ];
+
+        $this->window($koLine, http_build_query($post));
+
+        self::assertSame(0, (int)self::one('SELECT salgslinje_id FROM serienr WHERE id = $1', [$made['a']])['salgslinje_id'], 'as before the fix');
+    }
+
+    /** @return list<string> The notices debitor/serienummer.php raised on the posted rows, from the runner's diagnostics line. */
+    private static function saveNotices(string $stderr): array
+    {
+        if (!preg_match('/CHARTEST_DIAGNOSTICS (\[.*\])\s*$/', $stderr, $m)) {
+            return ['no diagnostics line'];
+        }
+        // The page's older notices (an absent batch_kob_id in the query string) are not this test's business.
+        $own = '/"(serienr|sn_id|sn_tjek|valg|retur_linje_id)"|in_array|saveSerialReturnMarks/';
+        return array_values(array_filter((array)json_decode($m[1], true), static fn (string $d): bool => str_contains($d, 'serienummer.php') && preg_match($own, $d) === 1));
     }
 
     /** The window's HTML: a GET, or a POST of $post. */
