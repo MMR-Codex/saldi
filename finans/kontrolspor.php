@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ----------finans/kontrolspor.php------ ver 5.1.1 --- 2026.12.04 ---
+// ----------finans/kontrolspor.php------ ver 5.1.1 --- 2026.12.25 ---
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -49,6 +49,7 @@
 //                 The folder and file use the shared runtime-file helpers (sharedDirectory, sharedFileOpen), and every write is checked in full.
 //                 A link or anything but a plain file in the file's place is refused.
 // 20261204 CL/MMR SST-1073 The CSV button carries a projektnumre value from the address, so the file matches the list on screen.
+// 20261225 CL/MMR SST-1324 «Kasse» keeps the typed register only (field type HELTAL_NUM, a range still counted as numbers); 1 also showed register 10-19 and 100.
 
 
 ob_start();
@@ -386,7 +387,7 @@ function udskriv($idnumre, $bilagsnumre, $kladdenumre, $fakturanumre,$kontonumre
 		if ($kreditbelob)  	$udvaelg.=udvaelg($kreditbelob, 'transaktioner.kredit', 'BELOB');
 	}
 	if ($projektnumre) 	$udvaelg.=udvaelg($projektnumre, 'transaktioner.projekt', '');
-	if ($kassenumre) 	$udvaelg.=udvaelg($kassenumre, 'transaktioner.kasse_nr', 'NR');
+	if ($kassenumre) 	$udvaelg.=udvaelg($kassenumre, 'transaktioner.kasse_nr', 'HELTAL_NUM');
 	if ($logtid) 		$udvaelg.=udvaelg($logtid, 'transaktioner.logtime', 'TID');
 	if ($beskrivelse) $udvaelg.=udvaelg($beskrivelse, 'transaktioner.beskrivelse', 'TEXT');
 	

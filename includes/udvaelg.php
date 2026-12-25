@@ -38,6 +38,8 @@
 //                 Input that is not a whole number or range of whole numbers (1abc, 1.9, abc:3) matches nothing.
 // 20261225 CL/MMR SST-1308 Field type TEXT keeps «,» and «;» in the search text instead of turning them into «:».
 //                 Kontrolspor's «Søgetekst» missed the entry for a text with a comma, e.g. «Husleje, januar».
+// 20261225 CL/MMR SST-1324 Field type HELTAL_NUM: HELTAL for a numeric column, compared as numbers (no list, no 1000-number limit, up to 15 digits).
+//                 Kontrolspor's «Kasse» (transaktioner.kasse_nr) uses it: the text match from the start showed register 10-19 for 1.
 //
 //
 /*
@@ -63,22 +65,30 @@ if (!function_exists('udvaelg_heltal')) {
 	 * written as a list of the numbers so it also works on a text column (ordrer.felt_5 holds the register number).
 	 * Each end must be a whole number of at most 9 digits; anything else (text, a fraction, a third end) matches nothing.
 	 * A reversed range is turned around, and at most 1000 numbers from the lower end are listed.
+	 * Field type HELTAL_NUM ($numeric) is for a numeric column (transaktioner.kasse_nr): the number is compared with «=»
+	 * and a range with «>=» and «<=», so the whole range is kept, and each end may have up to 15 digits.
 	 *
 	 * @param string $tmp what the user typed, «,» and «;» already turned into «:»
 	 * @param string $key the column
-	 * @return string " and <key> in ('n', ...)", or " and 1 = 0" for input that is not a whole number or range
+	 * @param bool $numeric true for field type HELTAL_NUM (a numeric column)
+	 * @return string " and <key> in ('n', ...)" (" and <key> = n" or " and <key> >= n and <key> <= m" for HELTAL_NUM),
+	 *                or " and 1 = 0" for input that is not a whole number or range
 	 */
-	function udvaelg_heltal($tmp, $key) {
+	function udvaelg_heltal($tmp, $key, $numeric = false) {
 		$parts = explode(':', $tmp);
 		$from = trim($parts[0]);
 		$to = trim((string) ifset($parts, 1, $from));
-		if (count($parts) > 2 || !preg_match('/^[0-9]{1,9}$/', $from) || !preg_match('/^[0-9]{1,9}$/', $to)) {
+		$digits = $numeric ? '15' : '9';
+		if (count($parts) > 2 || !preg_match('/^[0-9]{1,' . $digits . '}$/', $from) || !preg_match('/^[0-9]{1,' . $digits . '}$/', $to)) {
 			return " and 1 = 0";
 		}
 		$from = (int) $from;
 		$to = (int) $to;
 		if ($to < $from) {
 			list($from, $to) = array($to, $from);
+		}
+		if ($numeric) {
+			return ($from == $to) ? " and $key = $from" : " and $key >= $from and $key <= $to";
 		}
 		$last = min($to, $from + 999);
 		$numbers = array();
@@ -110,6 +120,7 @@ if (!function_exists('udvaelg')){
 			}
 		}
 		if ($art=='HELTAL') return udvaelg_heltal($tmp, $key);
+		if ($art=='HELTAL_NUM') return udvaelg_heltal($tmp, $key, true);
 		if (strstr($tmp,':') && ($art!='TID' && $art!='TEXT')){
 			list ($tmp1, $tmp2)=explode(":", $tmp,2);
 			if ($art=="DATO"){
