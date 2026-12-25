@@ -28,6 +28,7 @@
 //                 The name is stored with its backslashes doubled, as addslashes() stored it on PostgreSQL, because the card and Kontoplan show it through stripslashes().
 //                 The account id is cast, and a Sum or Resultat account takes its til_kto from the cast account number.
 // 20261225 CL/MMR SST-1283 A new account is created in the later fiscal years with the same VAT code, Konto (fra)/(til), Lukket and Map til as in the year it is created in, not with these fields empty.
+//                 A heading, sum or result account gets no VAT code also when the form posts its letter code (H, Z, R) with the VAT code of the card it was opened on (Codex round 1).
 
 if (!function_exists('accountNameForStorage')) {
 	/**
@@ -129,10 +130,12 @@ if (!function_exists('saveAccountCard')) {
 		}
 		$types = array('Overskrift' => 'H', 'Drift' => 'D', 'Status' => 'S', 'Lukket' => 'L', 'Sum' => 'Z', 'Resultat' => 'R', 'Sideskift' => 'X');
 		if (isset($types[$kontotype])) {
-			if (in_array($kontotype, array('Overskrift', 'Sum', 'Resultat'), true)) {
-				$moms = "";
-			}
 			$kontotype = $types[$kontotype];
+		}
+		// A heading, sum or result account has no VAT code, also when the form posts the letter code (H, Z, R) and still
+		// carries the VAT code of the account the card was opened on
+		if (in_array($kontotype, array('H', 'Z', 'R'), true)) {
+			$moms = "";
 		}
 
 		if ($kontonr < 1) {

@@ -8,6 +8,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1283 Created: the later year gets the same VAT code and Konto (fra)/(til) as the selected year.
+//                 A heading or sum account made from an income account's card (new number, type H or Z, the old VAT code still posted) gets no VAT code in any year (Codex round 1).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -70,5 +71,23 @@ final class AccountCreateLaterYearsTest extends CharacterizationTestCase
 		self::save(['kontonr' => '99011', 'beskrivelse' => 'chartest new', 'kontotype' => 'D', 'moms' => $moms]);
 		$later = self::one('SELECT beskrivelse, moms FROM kontoplan WHERE kontonr = 99011 AND regnskabsaar = $1', [(string)self::$later]);
 		self::assertSame(['chartest kept', ''], [$later['beskrivelse'], $later['moms']], 'the later year\'s own account is not changed');
+	}
+
+	public function testAHeadingOrSumMadeFromAnIncomeAccountsCardGetsNoVatCode(): void
+	{
+		// the card of an income account with a VAT code: the number and the type are changed, the VAT select still posts S..
+		$source = self::one("SELECT id, kontonr, moms FROM kontoplan WHERE regnskabsaar = $1 AND kontotype = 'D' AND moms LIKE 'S%' ORDER BY kontonr LIMIT 1", [self::$regnaar]);
+		self::save(['id' => $source['id'], 'kontonr' => '99201', 'beskrivelse' => 'chartest heading', 'kontotype' => 'H', 'moms' => $source['moms']]);
+		self::save(['id' => $source['id'], 'kontonr' => '99202', 'beskrivelse' => 'chartest sum', 'kontotype' => 'Z', 'moms' => $source['moms'], 'fra_kto' => '1000']);
+		foreach ([99201, 99202] as $nr) {
+			$rows = self::byYear($nr);
+			self::assertSame([self::$regnaar, self::$later], array_keys($rows), "$nr created in both years");
+			foreach ($rows as $year => $row) {
+				self::assertSame('', (string)$row['moms'], "$nr has no VAT code in year $year");
+			}
+		}
+		$sum = self::byYear(99202);
+		self::assertSame(['1000', '99202'], [$sum[self::$later]['fra_kto'], $sum[self::$later]['til_kto']], 'the sum range is kept');
+		self::assertSame($source['moms'], self::one('SELECT moms FROM kontoplan WHERE id = $1', [$source['id']])['moms'], 'the income account is unchanged');
 	}
 }
