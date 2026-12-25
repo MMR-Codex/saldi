@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- kreditor/orderIncludes/openOrderData.php --- ver 5.1.1 --- 2026-11-26 ---
+// --- kreditor/orderIncludes/openOrderData.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -50,6 +50,7 @@
 //                 The mail subject and text placeholders follow the order's language instead of always Dansk.
 // 20261120 CL/SZ MB-139 The header fields (address, e-mail, CVR-nr., delivery address and Rekv. nr.) escape their values, so O'Brien Trading shows in full and Gem no longer saves it back as O.
 // 20261126 CL/SZ MB-139 The escaping keeps ENT_SUBSTITUTE, so a value with a byte the charset can't read shows with a replacement character instead of an empty field that Gem would save.
+// 20261225 CL/MMR SST-1314 «Leveringsadresse» is shown once the order is saved: on a new order the picked address was lost.
 //
 /*
 $attachId    = null;
@@ -282,7 +283,9 @@ else {
 }
 print "</tbody></table></td>";
 print "<td align=center><table border = '0' cellpadding= '0' cellspacing= '0'>";
-print "<tr><td colspan='2' ><button type='button' class='button gray medium' style='width:100%; cursor: pointer; $buttonStyle' onclick=\"window.location.href='orderIncludes/dropshipping.php?id=$id'\">".findtekst('554|Leveringsadresse', $sprog_id)."</button></td></tr>\n";
+if ($id) { // a new order gets its delivery address picked once it is saved: before that it has no id to put it on
+	print "<tr><td colspan='2' ><button type='button' class='button gray medium' style='width:100%; cursor: pointer; $buttonStyle' onclick=\"window.location.href='orderIncludes/dropshipping.php?id=$id'\">".findtekst('554|Leveringsadresse', $sprog_id)."</button></td></tr>\n";
+}
 print "<tr><td colspan='2' align=center><hr></td></tr>\n";
 print "<tr><td>".findtekst('360|Firmanavn', $sprog_id)."</td><td colspan='2'><input class='inputbox' type='text' style='width:250px' name=lev_navn value='" . htmlspecialchars($lev_navn ?? '', ENT_QUOTES | ENT_SUBSTITUTE, $charset) . "' onchange='javascript:docChange = true;'></td></tr>\n";
 print "<tr><td>".findtekst('648|Adresse', $sprog_id)."</td><td colspan='2'><input class='inputbox' type='text' style='width:250px' name=lev_addr1 value='" . htmlspecialchars($lev_addr1 ?? '', ENT_QUOTES | ENT_SUBSTITUTE, $charset) . "' onchange='javascript:docChange = true;'></td></tr>\n";

@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- kreditor/orderIncludes/dropshipping.php ---patch 4.0.9 --2025-05-03--
+// --- kreditor/orderIncludes/dropshipping.php --- ver 5.1.1 --- 2026-12-25 ---
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -21,22 +21,24 @@
 // See GNU General Public License for more details.
 // http://www.saldi.dk/dok/GNU_GPL_v2.html
 //
-// Copyright (c) 2003-2025 Saldi.dk ApS
+// Copyright (c) 2003-2026 Danosoft ApS
 // ----------------------------------------------------------------------
+// 20261225 CL/MMR SST-1314 The order id and the address id are read as numbers, and without an order (a new order is not saved yet) nothing is written.
+//                 The pick updated «where id=», a database error, or no order, and the address was lost.
 
 @session_start();
 $s_id = session_id();
 $title = "Dropshipping";
 $css = "../../css/standard.css";
 $modulnr = 7;
-include("../../includes/connect.php");
-include("../../includes/online.php");
-include("../../includes/std_func.php");
-include("../../includes/grid.php");
+include(__DIR__ . '/../../includes/connect.php');
+include(__DIR__ . '/../../includes/online.php');
+include(__DIR__ . '/../../includes/std_func.php');
+include(__DIR__ . '/../../includes/grid.php');
 
 // Get parameters
-$id = $_GET["id"];
-$adresse = if_isset($_GET["adresse"], null);
+$id = (int)ifset($_GET, 'id', 0); // the purchase order; 0 while a new order is not saved yet
+$adresse = ifset($_GET, 'adresse', null);
 $search = if_isset($_GET["search"], "");
 
 // Handle the table display
@@ -208,8 +210,13 @@ if ($adresse === null) {
         ?>
     <?php
 } else {
-    $adresse = db_escape_string($adresse);
-	$q = db_select("select firmanavn, addr1, addr2, bynavn, postnr from adresser where id=$adresse",__FILE__ . " linje " . __LINE__);
+	if (!$id) {
+		// No order to put the address on: the button waits until the order is saved (openOrderData.php).
+		header("Location: ../ordre.php");
+		exit;
+	}
+	$adresse = (int)$adresse;
+	$q = db_select("select firmanavn, addr1, addr2, bynavn, postnr from adresser where id='$adresse'",__FILE__ . " linje " . __LINE__);
 	if ($row = db_fetch_array($q)) {
         $qtxt = "update ordrer set 
             lev_navn='".db_escape_string($row["firmanavn"])."',
@@ -217,7 +224,7 @@ if ($adresse === null) {
             lev_addr2='".db_escape_string($row["addr2"])."',
             lev_postnr='".db_escape_string($row["postnr"])."',
             lev_bynavn='".db_escape_string($row["bynavn"])."'
-        where id=".db_escape_string($id);
+        where id='$id'";
         db_modify($qtxt, __FILE__ . " linje " . __LINE__);
         header("Location: ../ordre.php?id=$id");
         exit;
