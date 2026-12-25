@@ -21,6 +21,7 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  *   is offered.
  * - a post in a third currency (USD on a EUR account) counts its DKK value from its own amount and rate, and is offered
  *   no regulation; a rate of 0 or below is not used, and without a usable EUR rate the amount stays in USD and says so;
+ * - a third-currency post stored at rate 100 (the posting's fallback) gets its own rate, or is kept and labelled without one;
  * - the link for a settled account from an earlier year needs a balance of 0, not a balance that shows as 0 in text;
  * also with the top menu (T).
  * The page runs as a child process (support/run_openpost_report.php).
@@ -30,6 +31,7 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  * 20261225 CL/MMR SST-1318 The regulation link per account, a rate of 0 and a missing rate (Codex round 1).
  * 20261225 CL/MMR SST-1318 A post in a third currency, the settled-account link from an earlier year, and the top menu (Codex round 2).
  * 20261225 CL/MMR SST-1318 A third-currency post with the account's rate at 0 or below, or with no usable rate (Codex round 3).
+ * 20261225 CL/MMR SST-1318 A third-currency post stored at rate 100 (Codex round 4).
  */
 final class AccountCardForeignCurrencyTest extends CharacterizationTestCase
 {
@@ -240,5 +242,43 @@ final class AccountCardForeignCurrencyTest extends CharacterizationTestCase
 			$got,
 			'only the settled account (balance 0) is offered the regulation of its DKK value'
 		);
+	}
+	#[\PHPUnit\Framework\Attributes\DataProvider('menus')]
+	public function test_a_third_currency_post_stored_at_100_gets_its_own_rate(string $menu): void
+	{
+		$today = date('Y-m-d');
+		$group = $this->euroDebtorGroup(['2020-01-01' => 745], "EUJ$menu");
+		// the post's own currency and its rate today (none: no usable rate); the post is stored at 100, the posting's fallback
+		$setups = [
+			'USA' => ['rate' => 100, 'balance' => '20,00', 'dkk' => '149,00', 'norate' => false],
+			'USB' => ['rate' => 700, 'balance' => '140,00', 'dkk' => '1.043,00', 'norate' => false],
+			'USC' => ['rate' => null, 'balance' => '149,00', 'dkk' => '0,00', 'norate' => true],
+		];
+		$insert = "INSERT INTO openpost (konto_id, konto_nr, faktnr, amount, beskrivelse, udlignet, transdate, forfaldsdate, valuta, valutakurs, projekt, kladde_id, refnr)
+			VALUES ($1, $2, $3, $4, $5, '0', $6, $6, $7, 100, '', 0, 0)";
+		$got = [];
+		$expected = [];
+		$n = 20;
+		foreach ($setups as $prefix => $setup) {
+			$code = $prefix . $menu;
+			$vk = (int)self::one("SELECT coalesce(max(kodenr::int), 0) + 1 AS k FROM grupper WHERE art = 'VK'")['k'];
+			self::one("INSERT INTO grupper (beskrivelse, kodenr, kode, art, box1, box2, fiscal_year) VALUES ($1, $2, '', 'VK', $1, '', 0) RETURNING id", [$code, (string)$vk]);
+			if ($setup['rate'] !== null) {
+				self::rows('INSERT INTO valuta (gruppe, valdate, kurs) VALUES ($1, $2, $3)', [$vk, $today, $setup['rate']]);
+			}
+			foreach (['-' => -149, '+' => 149] as $sign => $amount) {
+				$tag = 'F' . (++$n) . '0';
+				$debtor = self::$fx->debtor();
+				self::rows('UPDATE adresser SET gruppe = $1 WHERE id = $2', [$group, $debtor['id']]);
+				self::rows($insert, [$debtor['id'], $debtor['kontonr'], $tag, $amount, "Faktura $tag", $today, $code]);
+				$rows = $this->accountCard($debtor['kontonr'], $debtor['kontonr'], $menu);
+				$row = $rows["Faktura $tag"] ?? null;
+				$this->assertNotNull($row, "the post $tag is on the account card");
+				$minus = $sign === '-' ? '-' : '';
+				$got["$prefix$sign"] = [$row['saldo'], $row['title'], $row['link'], str_contains($row['tekst'], 'ingen kurs')];
+				$expected["$prefix$sign"] = [$minus . $setup['balance'], 'DKK: ' . ($setup['dkk'] === '0,00' ? '' : $minus) . $setup['dkk'], null, $setup['norate']];
+			}
+		}
+		$this->assertSame($expected, $got, 'converted with its own rate into EUR at 745, or kept and labelled without one; never a regulation link');
 	}
 }
