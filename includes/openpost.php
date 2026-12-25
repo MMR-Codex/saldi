@@ -23,6 +23,7 @@
 // 20260706 MJ Paginated open item account rendering to avoid loading every account row at once.
 // 20260723 sawaneh Fixed $rbox8->$box8 in bogfor_rykker so a stock-tracked item used as a fee is blocked; removed dead commented-out code.
 // 20261225 CL/MMR SST-1295 bogfor_nu() escapes the dunning's Vor ref. in the department lookup: a new dunning now carries the employee's name, and an apostrophe stopped the booking.
+//                 The account lines' loop body is indented inside its if (Codex round 2).
 function openpost($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $art) {
 	?>
 	<script LANGUAGE="JavaScript">
@@ -854,8 +855,8 @@ function bogfor_nu($id)
 		$q = db_select("select * from ordrelinjer where ordre_id=$id;",__FILE__ . " linje " . __LINE__);
 		while ($r = db_fetch_array($q)) {
 			if (!in_array($r['bogf_konto'], $bogf_konto)) {
-			$y++;
-			$bogf_konto[$y]=$r['bogf_konto'];
+				$y++;
+				$bogf_konto[$y]=$r['bogf_konto'];
 				$pris[$y]=$r['pris']*$r['antal']-round(($r['pris']*$r['antal']*$r['rabat']/100),2);
 			}
 			else {
