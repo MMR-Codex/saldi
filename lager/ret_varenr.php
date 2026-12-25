@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// ----------lager/ret_varenr.php-------------ver 5.1.0 -- 2026-10-30 ----------
+// ----------lager/ret_varenr.php-------------ver 5.1.1 -- 2026-12-25 ----------
 // LICENS
 //
 // This program is free software. You can redistribute it and / or
@@ -26,6 +26,7 @@
 // 2018.05.15 Kontrol mod flet af styklister og vares som indgår.
 // 2020.06.12 PHR Added pattern match on item no (varenr).
 // 20261030 LOE MB-62 A read-only user may not rename or merge items.
+// 20261225 CL/MMR SST-1287 Merging into a variant («=<variant barcode>») passes the target item's id and item number, so the order lines keep an item number (they were emptied).
 
 @session_start();
 $s_id=session_id();
@@ -100,7 +101,7 @@ if (($nyt_varenr) && ($nyt_varenr!=$varenr)) {
 			$r2=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
 			$txt="Varenummer:$varenr sammenlægges med variant $fletvnr under varenr $r2[varenr]";#
 			alert($txt);
-			flet($id,$varenr,$r['id'],$r['varenr'],$fletvnr);
+			flet($id,$varenr,$r['vare_id'],$r2['varenr'],$fletvnr);
 			exit;
 		} else {
 			$txt="Varenr $fletvnr ikke fundet";
