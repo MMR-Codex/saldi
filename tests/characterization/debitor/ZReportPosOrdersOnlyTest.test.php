@@ -11,6 +11,7 @@ require_once __DIR__ . '/../support/CharacterizationEnv.php';
 //                 the report used to add it to turnover, VAT, payments and item groups (Phone 2 Fix: 249 became
 //                 12.249). The legacy report functions run in a child process (support/run_zreport_pos_orders.php)
 //                 against an isolated schema, because they define global helpers the PHPUnit process must not share.
+// 20261225 CL/MMR SST-1306 vatPayments() no longer raises the legacy 'Undefined array key "price"' warning: the check expects 0 times.
 final class ZReportPosOrdersOnlyTest extends TestCase
 {
     private const RUNNER = __DIR__ . '/../support/run_zreport_pos_orders.php';
@@ -81,10 +82,11 @@ final class ZReportPosOrdersOnlyTest extends TestCase
         self::assertSame(count(self::EXPECTED), substr_count($stdout, 'PASS: '), 'unexpected number of checks');
     }
 
-    public function testTheKnownLegacyWarningIsReported(): void
+    // 20261225 CL/MMR SST-1306 vatPayments() now starts each rate's line before adding to it, so the legacy warning is gone.
+    public function testVatPaymentsNoLongerRaisesTheLegacyWarning(): void
     {
         self::assertMatchesRegularExpression(
-            '/^NOTE: vatPayments\(\) raised the known legacy warning .* at rapportData\.php:\d+ 1 time\(s\)$/m',
+            '/^NOTE: vatPayments\(\) raised the known legacy warning .* at rapportData\.php:\d+ 0 time\(s\)$/m',
             (string)(self::$run['stdout'] ?? '')
         );
     }
