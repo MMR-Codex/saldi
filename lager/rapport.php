@@ -4,7 +4,7 @@
 //               \__ \/ ^ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- lager/rapport.php --- ver 5.1.1 --- 2026-11-13---
+// --- lager/rapport.php --- ver 5.1.1 --- 2026-12-25---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -115,6 +115,7 @@
 // 20261105 CL/LH Kun salg / DB lists the items sold on an order in the period; it took only the last day's sales and added items with only a receipt.
 //                Items with only a stock regulation in the period are left out too.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
+// 20261225 CL/MMR SST-1290 The per-item summary and the Detaljeret rows escape the seller (Sælger) and department filter like the first sales query, so a seller whose name has an apostrophe no longer gives a database error.
 ini_set('max_execution_time', '300');
 @session_start();
 $s_id=session_id();
@@ -1156,8 +1157,8 @@ $luk= "<a class='button red small' accesskey=L href=\"rapport.php?varegruppe=$va
 		$qtxt.= "where batch_salg.vare_id in (".lagerRapportIntList($v_id).") ";
 		$qtxt.= "and batch_salg.fakturadate <= '$date_to' and batch_salg.fakturadate >= '$date_from' ";
 		$qtxt.= "and batch_salg.antal != '0' and batch_salg.fakturadate is not null ";
-		if ($afd) $qtxt.="and ordrer.afd=$afd ";
-		if ($ref) $qtxt.="and (ordrer.ref='$ref_navn' or ordrer.ref='$ref_brugernavn') ";
+		if ($afd) $qtxt.="and ordrer.afd='".db_escape_string($afd)."' ";
+		if ($ref) $qtxt.="and (ordrer.ref='".db_escape_string($ref_navn)."' or ordrer.ref='".db_escape_string($ref_brugernavn)."') ";
 		$qtxt.= "group by batch_salg.vare_id";
 		$q = db_select($qtxt,__FILE__ . " linje " . __LINE__);
 		while ($r = db_fetch_array($q)) {
@@ -1323,8 +1324,8 @@ $luk= "<a class='button red small' accesskey=L href=\"rapport.php?varegruppe=$va
 		$qtxt="select * from batch_salg";
 		if ($afd || $ref) $qtxt.=",ordrer";
 		$qtxt.=" where batch_salg.vare_id='$v_id[$x]'";
-		if ($afd) $qtxt.=" and batch_salg.ordre_id=ordrer.id and ordrer.afd=$afd";
-		if ($ref) $qtxt.=" and batch_salg.ordre_id = ordrer.id and (ordrer.ref='$ref_navn' or ordrer.ref='$ref_brugernavn')";
+		if ($afd) $qtxt.=" and batch_salg.ordre_id=ordrer.id and ordrer.afd='".db_escape_string($afd)."'";
+		if ($ref) $qtxt.=" and batch_salg.ordre_id = ordrer.id and (ordrer.ref='".db_escape_string($ref_navn)."' or ordrer.ref='".db_escape_string($ref_brugernavn)."')";
 		$qtxt.=" order by batch_salg.fakturadate,batch_salg.id"; #20170114
 		$q=db_select($qtxt,__FILE__ . " linje " . __LINE__);
 		while ($r = db_fetch_array($q)) {
