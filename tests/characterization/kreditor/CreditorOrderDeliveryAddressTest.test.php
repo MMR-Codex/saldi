@@ -11,20 +11,48 @@
 //
 // History:
 // 20261225 CL/MMR SST-1314 Created.
+//                 The page runs with E_ALL; a fatal error fails every test, and a separate test wants no diagnostic raised in the page (Codex round 1).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
 final class CreditorOrderDeliveryAddressTest extends CharacterizationTestCase
 {
-    /** One GET request to the delivery address page; the page redirects (header + exit) after a pick. */
+    /**
+     * One GET request to the delivery address page; the page redirects (header + exit) after a pick. Fails when the
+     * page stops with a fatal error; the diagnostics raised in the page itself (not in the includes, which keep their
+     * own legacy floor) are returned for test_a_pick_raises_no_diagnostic_in_the_page().
+     *
+     * @return array{stdout:string, stderr:string, page:string, pageDiagnostics:list<string>}
+     */
     private static function pick(array $get): array
     {
         $file = tempnam(sys_get_temp_dir(), 'dsaddr');
         $res = self::runChild('run_dropshipping_page.php', [json_encode(['get' => $get]), CharacterizationEnv::sessionId(), $file]);
         $page = (string)file_get_contents($file);
-        unlink($file);
+        $diagnostics = json_decode((string)file_get_contents("$file.diagnostics.json"), true);
+        foreach ([$file, "$file.diagnostics.json"] as $f) {
+            self::assertTrue(unlink($f), "could not remove $f");
+        }
         self::assertStringContainsString('CHARTEST_PAGE_DONE', $res['stdout'], $res['stderr']);
-        return $res + ['page' => $page];
+        self::assertIsArray($diagnostics, 'the runner wrote no diagnostics');
+        $pageDiagnostics = [];
+        foreach ($diagnostics as $d) {
+            self::assertNotSame(E_ERROR, $d['type'] ?? null, 'the page stopped: ' . ($d['message'] ?? ''));
+            if (str_ends_with((string)($d['file'] ?? ''), '/kreditor/orderIncludes/dropshipping.php')) {
+                $pageDiagnostics[] = ($d['message'] ?? '') . ' line ' . ($d['line'] ?? '');
+            }
+        }
+        return $res + ['page' => $page, 'pageDiagnostics' => $pageDiagnostics];
+    }
+
+    public function test_a_pick_raises_no_diagnostic_in_the_page(): void
+    {
+        $address = self::$fx->creditor(['firmanavn' => 'Lager Midt']);
+        $order = self::$fx->creditorOrder(self::$fx->creditor(), [['item' => self::$fx->item(), 'antal' => 1, 'pris' => 10.0]], ['status' => 0]);
+
+        // The address list and a pick from it, with the parameters its links send (no search)
+        $this->assertSame([], self::pick(['id' => (string)$order['id']])['pageDiagnostics'], 'the address list');
+        $this->assertSame([], self::pick(['id' => (string)$order['id'], 'adresse' => (string)$address['id']])['pageDiagnostics'], 'the pick');
     }
 
     /** The open order page as kreditor/ordre.php renders it. */
