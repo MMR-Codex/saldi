@@ -26,7 +26,7 @@
 // 2018.05.15 Kontrol mod flet af styklister og vares som indgår.
 // 2020.06.12 PHR Added pattern match on item no (varenr).
 // 20261030 LOE MB-62 A read-only user may not rename or merge items.
-// 20261225 CL/MMR SST-1287 Merging into a variant («=<variant barcode>») passes the target item's id and item number, so the order lines keep an item number (they were emptied).
+// 20261225 CL/MMR SST-1287 Merging into a variant («=<variant barcode>») passes the target item's id and item number, so the order lines keep an item number (they were emptied); the target item number is escaped in the order-line updates and the ids are cast.
 
 @session_start();
 $s_id=session_id();
@@ -169,6 +169,10 @@ function flet($id,$varenr,$flet_id,$flet_vnr,$stregkode){
 // $stregkode: Stregkode for den variant som denne vare skal indgå i.
 
 $fletbeholdning=0;
+# the ids are numbers; the target item number is stored text and may hold an apostrophe, so it is escaped where it goes into SQL
+$id = (int)$id;
+$flet_id = (int)$flet_id;
+$flet_vnr_sql = db_escape_string((string)$flet_vnr);
 
 	$qtxt="update varer set beholdning = 0 where beholdning is NULL";
 echo "$qtxt<br>";
@@ -205,7 +209,7 @@ echo "$qtxt<br>";
 	$qtxt="update batch_kob set vare_id = '$flet_vare_id',variant_id = '$flet_variant_id' where vare_id = '$id'";
 echo "$qtxt<br>";
 	db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-	$qtxt="update ordrelinjer set vare_id = '$flet_vare_id', varenr = '$flet_vnr' where vare_id = '$id' and variant_id='0'";
+	$qtxt="update ordrelinjer set vare_id = '$flet_vare_id', varenr = '$flet_vnr_sql' where vare_id = '$id' and variant_id='0'";
 echo "$qtxt<br>";
 	db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 	$qtxt="update vare_lev set vare_id = '$flet_vare_id' where vare_id = '$id'";
@@ -283,7 +287,7 @@ echo $url;
 	}
 	db_modify("update batch_salg set vare_id = '$flet_id' where vare_id = '$id'",__FILE__ . " linje " . __LINE__);
 	db_modify("update batch_kob set vare_id = '$flet_id' where vare_id = '$id'",__FILE__ . " linje " . __LINE__);
-	db_modify("update ordrelinjer set vare_id = '$flet_id', varenr = '$flet_vnr' where vare_id = '$id'",__FILE__ . " linje " . __LINE__);
+	db_modify("update ordrelinjer set vare_id = '$flet_id', varenr = '$flet_vnr_sql' where vare_id = '$id'",__FILE__ . " linje " . __LINE__);
 	db_modify("update vare_lev set vare_id = '$flet_id' where vare_id = '$id'",__FILE__ . " linje " . __LINE__);
 	$r=db_fetch_array(db_select("select id from shop_varer where saldi_id = '$flet_id'",__FILE__ . " linje " . __LINE__));
 	if (!$r['saldi_id']) db_modify("update shop_varer set saldi_id = '$flet_id' where saldi_id = '$id'",__FILE__ . " linje " . __LINE__);
