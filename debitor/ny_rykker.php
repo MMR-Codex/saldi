@@ -47,6 +47,7 @@
 // 20261225 CL/MMR SST-1295 Vor ref. on a new dunning is the account manager's name (ansatte), as on an order; it was read from the customer row, which has no name column, so it was always empty.
 //                 A customer without an account manager gets an empty Vor ref., not '0'.
 // 20261225 CL/MMR SST-1297 An open post without refnr is no reminder's fee: the lookup ran «id = ''», a database error (Saldi's error box and an error mail).
+// 20261225 CL/MMR SST-1311 A customer without a debtor group is dunned in DKK: the group lookup ran «kodenr = ''», a database error (Saldi's error box and an error mail).
 // --------------------- Bekrivelse ------------------------
 // Ved generering af en rykker oprettes en ordre med art = R1. Hver ordre der indgår i rykkeren oprettes som en ordrelinje
 // hvor feltet enhed indeholder id fra openpost tabellen og serienr indeholder forfaldsdatoen,.Beskrivelse indeholde beskrivelse.
@@ -204,7 +205,8 @@ for ($i=0; $i<=$konto_antal; $i++) {
 			$cvrnr=db_escape_string($r['cvrnr']);
 			$ean=db_escape_string($r['ean']);
 			$institution=db_escape_string($r['institution']);
-			$r2 = db_fetch_array(db_select("select box1, box3, box4, box6 from grupper where art='DG' and kodenr='$r[gruppe]'",__FILE__ . " linje " . __LINE__));
+			# A customer without a debtor group (gruppe empty) reads no group: the dunning is in DKK, as for a group without a currency.
+			$r2 = db_fetch_array(db_select("select box1, box3, box4, box6 from grupper where art='DG' and kodenr='" . (int)$r['gruppe'] . "'",__FILE__ . " linje " . __LINE__));
 			$valuta=$r2['box3'];
 			$sprog=$r2['box4'];
 			if ($valuta && $valuta!='DKK') {
