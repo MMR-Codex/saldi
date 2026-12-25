@@ -254,6 +254,7 @@
 // 20261218 CL/MMR SD-665 An empty, blank or text Pos. on an order line counts as 0 again (PHP 7 behaviour), so Gem and Opslag no longer stop with «Unsupported operand types: string * int»; the minus hint is read where it is shown, so it also appears for the first line.
 // 20261221 CL/MMR SD-665 The discount alert «Intet varenummer til kontering af øredifferencer ved rabat» reads its text where it is shown, so it is no longer empty (review of PR #1487).
 // 20261225 CL/MMR SST-1337 Del ordre: the remainder line of a partly delivered line keeps its variant and warehouse, so a variant item's remainder can be delivered and invoiced.
+//                 Codex round 1: the remainder also keeps the line's unit and supplier item number (the form does not post them); its insert casts its numbers and escapes its texts; the line id is a number.
 
 /**
  * Injected by ../includes/online.php, included below:
@@ -3721,10 +3722,11 @@ if ($b_submit == 'del_ordre') {
 	if ($r = db_fetch_array($q)) $ny_id = $r['id'];
 	for ($x = 1; $x <= $linjeantal; $x++) {
 		if ($vare_id[$x]) {
+			$linje_id[$x] = (int)$linje_id[$x]; // SST-1337 the posted line id, as a number in every statement below
 			#        if ($r1=db_fetch_array(db_select("select gruppe from varer where id = '$vare_id[$x]'"))) {
 			#          if ($r2=db_fetch_array(db_select("select box7 from grupper where art = 'VG' and kodenr = '$r1[gruppe]'"))) {$momsfri[$x] = $r2['box7'];}
 			#        }
-			$r3 = db_fetch_array(db_select("select momsfri,leveret,samlevare,kostpris,rabatart,omvbet,variant_id,lager from ordrelinjer where id = '$linje_id[$x]'", __FILE__ . " linje " . __LINE__));
+			$r3 = db_fetch_array(db_select("select momsfri,leveret,samlevare,kostpris,rabatart,omvbet,variant_id,lager,enhed,lev_varenr from ordrelinjer where id = '$linje_id[$x]'", __FILE__ . " linje " . __LINE__));
 			$ny_antal = $antal[$x] - $r3['leveret'];
 			$antal[$x] = $r3['leveret'];
 			// the unit price after discount and procent, as momsupdat() counts it
@@ -3743,11 +3745,12 @@ if ($b_submit == 'del_ordre') {
 					$qtxt .= "(ordre_id,posnr,varenr,vare_id,beskrivelse,enhed,antal,pris,kostpris,rabat,rabatart,procent,";
 					$qtxt .= "lev_varenr,serienr,kred_linje_id,momsfri,omvbet,samlevare,projekt,variant_id,lager) ";
 					$qtxt .= "values ";
-					$qtxt .= "('$ny_id','$posnr_ny[$x]','$varenr[$x]','$vare_id[$x]','$beskrivelse[$x]','$enhed[$x]',";
-					$qtxt .= "$ny_antal,'$pris[$x]','$kostpris[$x]','$rabat[$x]','" . db_escape_string($r3['rabatart']) . "','$procent[$x]',";
-					$qtxt .= "'$lev_varenr[$x]','$serienr[$x]','$linje_id[$x]','$momsfri[$x]','" . db_escape_string($r3['omvbet']) . "',";
-					// SST-1337 the remainder keeps the line's variant and warehouse: without the variant it could not be delivered or invoiced, without the warehouse it drew on warehouse 1
-					$qtxt .= "'$r3[samlevare]','$projekt[$x]','" . (int)$r3['variant_id'] . "','" . (int)$r3['lager'] . "')";
+					// SST-1337 the remainder keeps the line's variant and warehouse (without the variant it could not be delivered or invoiced, without the warehouse it drew on warehouse 1),
+					// and its unit and supplier item number, which the form does not post. $varenr and $beskrivelse are escaped where the form is read; the other texts are escaped here and the numbers cast.
+					$qtxt .= "('" . (int)$ny_id . "','" . (int)$posnr_ny[$x] . "','$varenr[$x]','" . (int)$vare_id[$x] . "','$beskrivelse[$x]','" . db_escape_string((string)$r3['enhed']) . "',";
+					$qtxt .= (float)$ny_antal . ",'" . (float)$pris[$x] . "','" . (float)$kostpris[$x] . "','" . (float)$rabat[$x] . "','" . db_escape_string($r3['rabatart']) . "','" . (float)$procent[$x] . "',";
+					$qtxt .= "'" . db_escape_string((string)$r3['lev_varenr']) . "','" . db_escape_string((string)$serienr[$x]) . "','$linje_id[$x]','" . db_escape_string((string)$momsfri[$x]) . "','" . db_escape_string($r3['omvbet']) . "',";
+					$qtxt .= "'" . db_escape_string($r3['samlevare']) . "','" . db_escape_string((string)$projekt[$x]) . "','" . (int)$r3['variant_id'] . "','" . (int)$r3['lager'] . "')";
 					db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 					$ny_linje = db_fetch_array(db_select("select id from ordrelinjer where ordre_id='$ny_id' order by id desc limit 1", __FILE__ . " linje " . __LINE__));
 					if ($ny_linje['id'] && $serienr[$x]) {
