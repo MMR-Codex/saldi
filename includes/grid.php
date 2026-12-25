@@ -49,6 +49,7 @@ Regards:) 20260220 LOE
 //                The user's saved search, page size, offset and sorting stay as they are.
 //                A print view also ignores clear_grid, menu and search requests and saves or resets no scroll position.
 // 20261218 CL/MJ SST-1166 The print rules come from grid/printStyle.php, so a printed list has all the rows of the page shown.
+// 20261225 CL/MMR SST-1271 DEFAULT_GENERATE_SEARCH(): a text search with an apostrophe or a double quote finds its rows again; the term is stripslashes()'d before the LIKE and SQL escaping.
 ######################### >>>>>>>EndNotice<<<<<<<<<<<<##############################
 include_once(__DIR__ . '/grid/text.php');
 include_once(__DIR__ . '/grid/printStyle.php');
@@ -138,7 +139,9 @@ function DEFAULT_GENERATE_SEARCH($column, $term) {
             // and the '%...%' wrap, so a lone wildcard character in a text-column search no longer acts
             // as a SQL wildcard and matches (almost) every row - see db_escape_like_pattern()'s own
             // comment in includes/db_query.php.
-            $likeTerm = db_escape_string(db_escape_like_pattern($term));
+            // create_datagrid() hands the term over addslashes()-escaped; stripslashes() gives back what the user typed,
+            // or an apostrophe or a double quote was looked for with a backslash in front of it, and nothing was found.
+            $likeTerm = db_escape_string(db_escape_like_pattern(stripslashes($term)));
             return "{$field} ILIKE '%$likeTerm%'";
         case 'number':
             # Check for number range
