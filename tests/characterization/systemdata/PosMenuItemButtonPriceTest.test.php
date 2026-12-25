@@ -12,8 +12,8 @@
 // Requires the docker-compose stack - skips cleanly otherwise.
 //
 // The button's item is looked up once per save, escaped (an item number with an apostrophe), for both the item's fields
-// and the button; an item number no open item has (mistyped, or the item is closed) leaves the button and the items as
-// they are, with a message. The item list (Vælg) fills Pris with VAT like the field itself.
+// and the button; an item number no open item has (mistyped, or the item is closed) leaves the buttons and the items as
+// they are, with a message, also when Byt med or Kopier fra is filled in. The item list (Vælg) fills Pris with VAT like the field itself.
 //
 // History:
 // 20261225 CL/MMR Created.
@@ -178,6 +178,60 @@ final class PosMenuItemButtonPriceTest extends CharacterizationTestCase
         $this->assertSame('-7', (string) self::one('SELECT folgevare FROM varer WHERE id = $1', [$item['id']])['folgevare']);
         $this->assertSame(40.00, $this->price($other['id']));
         $this->assertSame([], array_values(array_filter($res['warnings'], static fn(string $w): bool => str_contains($w, 'posmenuer.php') && str_contains($w, 'offset on false'))), 'no read of a missing item');
+        $this->assertStringNotContainsString('Uforudset h', $res['html'], 'no database error box');
+    }
+
+    /** @return list<array<string, string|null>> every button of the menu, by place */
+    private function buttons(): array
+    {
+        return self::rows('SELECT id, row, col, beskrivelse, funktion, vare_id, color FROM pos_buttons WHERE menu_id = $1 ORDER BY row, col', [self::MENU]);
+    }
+
+    /** @return array<int, array{0:float, 1:string}> price and follow-up per item id */
+    private function items(array $ids): array
+    {
+        $out = [];
+        foreach ($ids as $id) {
+            $r = self::one('SELECT salgspris, folgevare FROM varer WHERE id = $1', [$id]);
+            $out[$id] = [(float) $r['salgspris'], (string) $r['folgevare']];
+        }
+        return $out;
+    }
+
+    /** @return list<array{0:string, 1:array<string, string>, 2:bool}> */
+    public static function rejectedWithOtherActions(): array
+    {
+        return [
+            'apostrophe, Byt med' => ["O'Nei", ['byt' => 'b5'], true],
+            'plain, Byt med' => ['Gone', ['byt' => 'b5'], true],
+            'apostrophe, Byt med from an empty place' => ["O'Nei", ['byt' => 'b5'], false],
+            'plain, Byt med from an empty place' => ['Gone', ['byt' => 'b5'], false],
+            'apostrophe, Kopier fra' => ["O'Nei", ['copyFromMenu' => (string) self::MENU, 'copyFromCol' => 'b', 'copyFromRow' => '5'], true],
+            'plain, Kopier fra' => ['Gone', ['copyFromMenu' => (string) self::MENU, 'copyFromCol' => 'b', 'copyFromRow' => '5'], true],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('rejectedWithOtherActions')]
+    public function testAnItemNumberNoItemHasWritesNoButtonAlsoWithBytOrKopier(string $number, array $action, bool $occupied): void
+    {
+        $a = self::$fx->item(['salgspris' => 100.00]);
+        $b = self::$fx->item(['salgspris' => 40.00]);
+        $this->saveButton(2, 5, ['buttxt' => 'B', 'butfunc' => '1', 'butvnr' => $b['varenr']]);
+        if ($occupied) {
+            $this->saveButton(1, 5, ['buttxt' => 'A', 'butfunc' => '1', 'butvnr' => $a['varenr']]);
+            $fields = ['butvnr' => $number];
+        } else {
+            $fields = ['buttxt' => 'A', 'butfunc' => '1', 'butvnr' => $number];
+        }
+        self::rows('UPDATE varer SET salgspris = 100, folgevare = -7 WHERE id = $1', [$a['id']]);
+        $buttons = $this->buttons();
+        $items = $this->items([$a['id'], $b['id']]);
+        $res = $this->saveButton(1, 5, $fields + $action);
+        $this->assertSame($buttons, $this->buttons(), 'no button written, swapped or copied');
+        $this->assertSame($items, $this->items([$a['id'], $b['id']]));
+        $this->assertContains("Varenummer $number findes ikke eller er udgået. Knappen er ikke ændret.", $res['alerts']);
+        $this->assertSame([], array_values(array_filter($res['warnings'], static fn(string $w): bool => str_contains($w, 'posmenuer.php')
+            && str_contains($w, '$but_id'))), 'no swap attempted (the empty place drawn afterwards has its own legacy warnings)');
         $this->assertStringNotContainsString('Uforudset h', $res['html'], 'no database error box');
     }
 }
