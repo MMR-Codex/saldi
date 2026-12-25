@@ -102,6 +102,7 @@
 //                at the query; debitor/rapport.php now hands it the openpost GET filters unescaped.
 // 20261030 CDX/NTR Remove the duplicated reminder block from the automatic merge and escape the report flags once.
 // 20261225 CL/MMR SST-1295 bogfor_nu() escapes the dunning's Vor ref. in the department lookup: a new dunning now carries the employee's name, and an apostrophe stopped the booking.
+//                 Without a matching employee the department is 0 explicitly; braces on the edited block's one-line ifs (Codex round 2).
 
 
 include_once(__DIR__ . '/reportFunc/showOpenPosts.php');
@@ -679,8 +680,10 @@ function bogfor_nu($id)
 		}
 		$sum = $r['sum'] + $moms;
 		$ordreantal = $x;
-		if ($r = db_fetch_array(db_select("select afd from ansatte where navn = '" . db_escape_string((string)$r['ref']) . "'", __FILE__ . " linje " . __LINE__)))
+		$afd = 0; // no employee with this name: no department
+		if ($r = db_fetch_array(db_select("select afd from ansatte where navn = '" . db_escape_string((string)$r['ref']) . "'", __FILE__ . " linje " . __LINE__))) {
 			$afd = $r['afd'];
+		}
 		$afd = $afd * 1; //sikkerhed for at 'afd' har en vaerdi 
 
 		$bilag = 0;
@@ -693,8 +696,9 @@ function bogfor_nu($id)
 			}
 		}
 
-		if ($valutakurs && $valutakurs != 100)
+		if ($valutakurs && $valutakurs != 100) {
 			$sum = $sum * $valutakurs / 100; // Omregning til DKK.
+		}
 		$beskrivelse = "Gebyr mm. fra tidligere rykker";
 
 		$qtxt = "select id from openpost where konto_id = '$konto_id' and faktnr = '$fakturanr' and refnr = '$id' and amount = '$sum' ";
@@ -723,8 +727,9 @@ function bogfor_nu($id)
 		}
 		$d_kontrol = $d_kontrol + $debet;
 		$k_kontrol = $k_kontrol + $kredit;
-		if ($sum)
+		if ($sum) {
 			db_modify("insert into transaktioner (bilag, transdate, beskrivelse, kontonr, faktura, debet, kredit, kladde_id, afd, logdate, logtime, projekt, ordre_id) values ('$bilag', '$transdate', '$beskrivelse', '$kontonr', '$fakturanr', '$debet', '$kredit', '0', $afd, '$logdate', '$logtime', '$projekt', '$id')", __FILE__ . " linje " . __LINE__);
+		}
 		$y = 0;
 		$bogf_konto = array();
 		$q = db_select("select * from ordrelinjer where ordre_id='$id'", __FILE__ . " linje " . __LINE__); // 20151019
@@ -757,8 +762,9 @@ function bogfor_nu($id)
 				} // Omregning til DKR.
 				$d_kontrol = $d_kontrol + $debet;
 				$k_kontrol = $k_kontrol + $kredit;
-				if ($pris[$y])
+				if ($pris[$y]) {
 					db_modify("insert into transaktioner (bilag, transdate, beskrivelse, kontonr, faktura, debet, kredit, kladde_id, afd, logdate, logtime, projekt, ordre_id) values ('$bilag', '$transdate', '$beskrivelse', '$bogf_konto[$y]', '$fakturanr', '$debet', '$kredit', '0','$afd', '$logdate', '$logtime', '$projekt', '$id')", __FILE__ . " linje " . __LINE__);
+				}
 			}
 		}
 		db_modify("update ordrer set status=4 where id=$id", __FILE__ . " linje " . __LINE__);
