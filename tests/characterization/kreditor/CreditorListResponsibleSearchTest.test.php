@@ -9,6 +9,9 @@
 //
 // Requires the docker-compose stack (or a local PostgreSQL through SALDI_CHAR_*) - skips cleanly otherwise.
 //
+// The search uses lowercase like: includes/db_query.php turns it into ilike on PostgreSQL (case-insensitive,
+// test 1 searches «zqx» for ZQX), and MySQL/MariaDB, where the SQL goes through unchanged, has no ILIKE.
+//
 // History:
 // 20261225 CL/MMR Created.
 
@@ -66,5 +69,15 @@ final class CreditorListResponsibleSearchTest extends CharacterizationTestCase
 
         $this->assertStringNotContainsString(self::ERROR, $html, 'the list shows no «' . self::ERROR . '»');
         $this->assertStringContainsString('NOONE', $html, 'the stored search is shown in its field');
+    }
+
+    public function test_the_search_sql_is_plain_like_so_mysql_and_mariadb_accept_it(): void
+    {
+        $source = file_get_contents(dirname(__DIR__, 3) . '/kreditor/kreditor.php');
+        $start = strpos($source, "'field' => 'ansvarlig_initialer'");
+        $this->assertNotFalse($start, 'the «Ansvarlig» column is defined');
+        $block = substr($source, $start, 1500);
+        $this->assertMatchesRegularExpression("/return \"[^\"]*initialer like '%/", $block);
+        $this->assertDoesNotMatchRegularExpression('/return "[^"]*ILIKE/', $block);
     }
 }
