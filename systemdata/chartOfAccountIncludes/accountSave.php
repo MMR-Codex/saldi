@@ -27,6 +27,7 @@
 //                 Text fields are escaped with db_escape_string() instead of addslashes(), which PostgreSQL does not read as an escape, so a name with an apostrophe is saved.
 //                 The name is stored with its backslashes doubled, as addslashes() stored it on PostgreSQL, because the card and Kontoplan show it through stripslashes().
 //                 The account id is cast, and a Sum or Resultat account takes its til_kto from the cast account number.
+// 20261225 CL/MMR SST-1283 A new account is created in the later fiscal years with the same VAT code, Konto (fra)/(til), Lukket and Map til as in the year it is created in, not with these fields empty.
 
 if (!function_exists('accountNameForStorage')) {
 	/**
@@ -153,9 +154,11 @@ if (!function_exists('saveAccountCard')) {
 					$qtxt = "select id from kontoplan where kontonr = $kontonr and regnskabsaar = '$y'";
 					$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 					if (!db_fetch_array($q)) {
+						// every year gets the fields as typed; the update below only reaches the selected year's row
 						$qtxt = "insert into kontoplan (kontonr, beskrivelse, kontotype, primo, regnskabsaar,";
-						$qtxt .= "genvej,valuta,valutakurs)";
-						$qtxt .= "values ($kontonr, '$beskrivelseSql', '$kontotype', '0', '$y', '$genvej','0','100')";
+						$qtxt .= "genvej,valuta,valutakurs,moms,fra_kto,til_kto,lukket,map_to)";
+						$qtxt .= "values ($kontonr, '$beskrivelseSql', '$kontotype', '0', '$y', '$genvej','0','100',";
+						$qtxt .= "'$moms','" . (int)$fra_kto . "','" . (int)$til_kto . "','$lukket','$map_to')";
 						db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 					}
 				}
