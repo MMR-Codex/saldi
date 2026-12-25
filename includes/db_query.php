@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/db_query.php ---ver 5.1.1 ----2026-12-10--------------
+// --- includes/db_query.php ---ver 5.1.1 ----2026-12-25--------------
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -110,6 +110,7 @@
 // 20261210 CDX/NTR Keep live database error handling and route query logs and markers through the scoped logger.
 // 20261210 CDX/NTR Create tenant runtime directories independently of the application log location check.
 // 20261210 CDX/NTR Use shared runtime directory creation as a fallback for external temp storage.
+// 20261225 CL/MMR SST-1294 injecttjek(): ends the session with db_modify() on the master database, as includes/online.php does; it called $db_modify(), a variable that does not exist, so the request stopped with a fatal error and the session stayed. connect.php is included by __DIR__.
 
 require_once __DIR__ . '/sharedFile.php';
 require_once __DIR__ . '/applicationLog.php';
@@ -978,8 +979,8 @@ if (!function_exists('injecttjek')) {
 						"-- SQL injection fra ".$_SERVER["REMOTE_ADDR"]." | " .$qtext.";\n",
 					]);
 					$s_id=session_id();
-					include("../includes/connect.php");
-					$db_modify("delete from online where session_id = '$s_id'");
+					include(__DIR__ . '/connect.php');
+					db_modify("delete from online where session_id = '" . db_escape_string($s_id) . "'", __FILE__ . " linje " . __LINE__, true); # the session row is in the master database; $db_modify() did not exist (fatal error)
 					print "<meta http-equiv=\"refresh\" content=\"0;URL=../index/index.php\">";
 					exit;
 				}
