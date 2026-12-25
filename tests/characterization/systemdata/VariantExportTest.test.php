@@ -14,16 +14,18 @@
 // SQL error, writes the variant line with its prices and with each of its variant types in its own column (types
 // joined by a tab), and leaves the table's columns as they were.
 //
+// temp/ is left as it was found (support/RepoTempSnapshot.php); an export file that was there is written back.
+//
 // History:
 // 20261225 CL/MMR SST-1253 Created.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
+require_once __DIR__ . '/../support/RepoTempSnapshot.php';
 
 final class VariantExportTest extends CharacterizationTestCase
 {
-	/** temp/ in the repository root, where the page writes variantvarer.csv */
-	private static string $tempDir = '';
-	private static bool $madeTempDir = false;
+	/** temp/ in the repository root, where the page writes variantvarer.csv and its logs */
+	private static ?RepoTempSnapshot $temp = null;
 	/** what temp/variantvarer.csv held before this class, or null for no file */
 	private static ?string $previousExport = null;
 
@@ -33,11 +35,7 @@ final class VariantExportTest extends CharacterizationTestCase
 	public static function setUpBeforeClass(): void
 	{
 		parent::setUpBeforeClass();
-		self::$tempDir = CharacterizationEnv::repoRoot() . '/temp';
-		if (!is_dir(self::$tempDir)) {
-			mkdir(self::$tempDir, 0700);
-			self::$madeTempDir = true;
-		}
+		self::$temp = RepoTempSnapshot::take(array(CharacterizationEnv::testDb()));
 		$file = self::exportFile();
 		self::$previousExport = is_file($file) ? (string) file_get_contents($file) : null;
 
@@ -70,23 +68,16 @@ final class VariantExportTest extends CharacterizationTestCase
 		} else {
 			file_put_contents($file, self::$previousExport);
 		}
-		if (self::$madeTempDir) {
-			// Only what a run leaves here: the export and the database's own log folder, both made by this class.
-			$dbDir = self::$tempDir . '/' . CharacterizationEnv::testDb();
-			if (is_dir($dbDir)) {
-				foreach (array_diff((array) scandir($dbDir), array('.', '..')) as $name) {
-					unlink($dbDir . '/' . $name);
-				}
-				rmdir($dbDir);
-			}
-			@rmdir(self::$tempDir);
+		if (self::$temp !== null) {
+			self::$temp->restore(); // what the page made under temp/: logs, navigation file, folders
+			self::$temp = null;
 		}
 		parent::tearDownAfterClass();
 	}
 
 	private static function exportFile(): string
 	{
-		return self::$tempDir . '/variantvarer.csv';
+		return CharacterizationEnv::repoRoot() . '/temp/variantvarer.csv';
 	}
 
 	/** @return list<string> the table's live columns */

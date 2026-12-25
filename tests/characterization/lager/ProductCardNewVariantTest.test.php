@@ -11,11 +11,14 @@
 // The page runs in a child process (support/run_product_card_page.php) against the class's own tenant: the card is
 // opened, its form is posted back with Gem the way a browser posts it, and variant_varer is read afterwards.
 //
+// temp/ is left as it was found (support/RepoTempSnapshot.php).
+//
 // History:
 // 20261225 CL/MMR SST-1253 Created.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
+require_once __DIR__ . '/../support/RepoTempSnapshot.php';
 
 final class ProductCardNewVariantTest extends CharacterizationTestCase
 {
@@ -24,12 +27,24 @@ final class ProductCardNewVariantTest extends CharacterizationTestCase
 	private array $groups = array();
 	/** @var list<int> one variant type (variant_typer) per group */
 	private array $types = array();
+	/** temp/<db>/ must exist: Gem opens temp/<db>/rest_api.log for the shop sync */
+	private static ?RepoTempSnapshot $temp = null;
 
 	public static function setUpBeforeClass(): void
 	{
 		parent::setUpBeforeClass();
+		self::$temp = RepoTempSnapshot::take(array(CharacterizationEnv::testDb()));
 		// As includes/opdat_4.0.php leaves it on an updated ledger: a variant of two types is stored as "id<TAB>id".
 		self::rows('ALTER TABLE variant_varer ALTER COLUMN variant_type TYPE VARCHAR(100)');
+	}
+
+	public static function tearDownAfterClass(): void
+	{
+		if (self::$temp !== null) {
+			self::$temp->restore(); // the logs, images and navigation file the card made under temp/
+			self::$temp = null;
+		}
+		parent::tearDownAfterClass();
 	}
 
 	protected function setUp(): void
