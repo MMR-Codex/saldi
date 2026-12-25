@@ -15,6 +15,7 @@
 // History:
 // 20261225 CL/MMR SST-1278 Created.
 // 20261225 CL/MMR SST-1278 The creditor group's currency of the active fiscal year, when the next year has another (Codex round 1).
+// 20261225 CL/MMR SST-1279 With several suppliers the form posts every supplier's e-mail, period and account, not only the last one's.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -115,5 +116,46 @@ final class CreditorStatementMailTest extends CharacterizationTestCase
 
         $this->assertStringContainsString('<td align=right>EUR</td>', $html, 'the active fiscal year\'s currency');
         $this->assertStringNotContainsString('<td align=right>USD</td>', $html);
+    }
+
+    /**
+     * Send mail(s) and Send som PDF work through the posted konto_id/email/fra/til rows. With several
+     * suppliers the form only carried the last supplier's row, so only that one was mailed.
+     */
+    public function test_the_form_posts_every_suppliers_row(): void
+    {
+        $first = self::$fx->creditor();
+        $second = self::$fx->creditor();
+        self::rows('UPDATE adresser SET email = $1 WHERE id = $2', ['first@example.invalid', $first['id']]);
+        self::rows('UPDATE adresser SET email = $1 WHERE id = $2', ['second@example.invalid', $second['id']]);
+        self::invoice($first, -300.00, date('Y') . '-02-10', '9501');
+        self::invoice($second, -400.00, date('Y') . '-03-10', '9502');
+
+        $html = self::open('kontoliste=' . $first['id'] . ';' . $second['id'] . '&kontoantal=2&dato_fra=01-01-' . date('Y') . '&dato_til=31-12-' . date('Y'));
+
+        preg_match_all('#<input[^>]*name="(konto_id|email|fra|til)\[(\d+)\]"[^>]*value="([^"]*)"#', $html, $m, PREG_SET_ORDER);
+        $posted = array();
+        foreach ($m as $field) {
+            $posted[$field[1]][(int)$field[2]] = $field[3];
+        }
+        $this->assertSame([1 => (string)$first['id'], 2 => (string)$second['id']], $posted['konto_id'] ?? null, 'both suppliers are posted');
+        $this->assertSame([1 => 'first@example.invalid', 2 => 'second@example.invalid'], $posted['email'] ?? null, 'each with its own e-mail');
+        $this->assertSame([1 => date('Y') . '-01-01', 2 => date('Y') . '-01-01'], $posted['fra'] ?? null, 'each with its period start');
+        $this->assertSame([1 => date('Y') . '-12-31', 2 => date('Y') . '-12-31'], $posted['til'] ?? null, 'each with its period end');
+    }
+
+    /** One supplier keeps its fields in the footer, as before. */
+    public function test_a_single_supplier_keeps_its_fields_in_the_footer(): void
+    {
+        $creditor = self::$fx->creditor();
+        self::rows('UPDATE adresser SET email = $1 WHERE id = $2', ['only@example.invalid', $creditor['id']]);
+        self::invoice($creditor, -250.00, date('Y') . '-02-10', '9503');
+
+        $html = self::open('kontoliste=' . $creditor['id'] . '&kontoantal=1&dato_fra=01-01-' . date('Y') . '&dato_til=31-12-' . date('Y'));
+
+        $footer = substr($html, (int)strpos($html, 'id="fixedFooter"'));
+        $this->assertStringContainsString('name="konto_id[1]" value="' . $creditor['id'] . '"', $footer);
+        $this->assertStringContainsString('name="email[1]" value="only@example.invalid"', $footer);
+        $this->assertSame(1, substr_count($html, 'name="konto_id['), 'one account field');
     }
 }
