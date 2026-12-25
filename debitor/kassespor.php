@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/kassespor.php --- ver 5.1.1 --- 2026-12-24 ---
+// --- debitor/kassespor.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -68,6 +68,7 @@
 // 20261224 CL/MMR SST-1149: The filter fields get their width in the old layout too (selectors without thead).
 //                 Tidspkt sorts on the last five characters of tidspkt, the HH:MM the page shows.
 //                 The last sale time of receipts without a time comes from one grouped lookup, reused by the repair.
+// 20261225 CL/MMR SST-1305: «Kasse» keeps the typed register only (field type HELTAL); 1 also showed register 10-19, and 1:3 compared text.
 
 ob_start();
 @session_start();
@@ -626,7 +627,7 @@ function udskriv($fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fa
 #	if ($modtagelser2) $udvaelg=$udvaelg.udvaelg($modtagelser2, 'ordrer.felt_4', 'TEXT');
 	if ($summer) $udvaelg=$udvaelg.udvaelg($summer, 'ordrer.sum+ordrer.moms', 'BELOB');
 #	if ($modtagelser) $udvaelg=$udvaelg.udvaelg($modtagelser, 'ordrer.felt_5', 'TEXT');
-	if ($kasser) $udvaelg=$udvaelg.udvaelg($kasser, 'ordrer.felt_5','NR');
+	if ($kasser) $udvaelg=$udvaelg.udvaelg($kasser, 'ordrer.felt_5','HELTAL');
 	if ($borde && ($bordnr || $bordnr=='0')) $udvaelg=$udvaelg.udvaelg($bordnr, 'ordrer.nr','NR');
 	if ($refs) $udvaelg=$udvaelg.udvaelg($refs, 'ordrer.ref', '');
 	$udvaelg=trim($udvaelg);
