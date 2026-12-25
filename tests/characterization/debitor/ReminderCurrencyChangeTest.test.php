@@ -13,6 +13,7 @@
 // History:
 // 20261225 CL/MMR SST-1277 Created.
 // 20261225 CL/MMR SST-1277 Resubmitted form, booked dunning and a missing rate for an invoice date (Codex round 1).
+// 20261225 CL/MMR SST-1277 Inkasso with a refused currency change, and a stored rate of 0 (Codex round 2).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/AppTimezone.php';
@@ -195,5 +196,55 @@ final class ReminderCurrencyChangeTest extends CharacterizationTestCase
         $this->assertEqualsWithDelta(self::FEE, self::feeLinePrice((int)$dunning['id']), 0.001);
         $page = self::runChild('run_rykker_page.php', [CharacterizationEnv::sessionId(), json_encode(['get' => ['rykker_id' => (string)$dunning['id']]])]);
         $this->assertStringContainsString('CHARTEST_PAGE_DONE', $page['stdout'], 'the dunning still opens');
+    }
+
+    /** A booked EUR dunning moved to DKK with the Inkasso button: refused, and no inkasso mark is recorded (Codex round 2). */
+    public function test_inkasso_with_a_refused_currency_change_sets_no_mark(): void
+    {
+        $dunning = self::dunning();
+        self::changeCurrency((int)$dunning['id'], 'EUR');
+        $post = self::currencyForm((int)$dunning['id'], 'DKK');
+        unset($post['submit']);
+        $post['inkasso'] = 'Inkasso';
+        self::rows("UPDATE ordrer SET status = 3, felt_5 = '' WHERE id = $1", [$dunning['id']]);
+
+        $res = self::submit((int)$dunning['id'], $post);
+
+        $this->assertStringContainsString('En bogført rykker kan ikke skifte valuta', $res['stdout']);
+        $this->assertStringNotContainsString('inkassoprint.php', $res['stdout'], 'no collection print follows');
+        $after = self::one('SELECT valuta, felt_5 FROM ordrer WHERE id = $1', [$dunning['id']]);
+        $this->assertSame('EUR', $after['valuta']);
+        $this->assertSame('', (string)$after['felt_5'], 'no inkasso mark for a refused action');
+        $this->assertEqualsWithDelta(self::FEE * 100 / 750, self::feeLinePrice((int)$dunning['id']), 0.001);
+    }
+
+    /** The Inkasso button without a currency change still marks the dunning. */
+    public function test_inkasso_without_a_currency_change_sets_the_mark(): void
+    {
+        $dunning = self::dunning();
+        $post = self::currencyForm((int)$dunning['id'], 'DKK');
+        unset($post['submit']);
+        $post['inkasso'] = 'Inkasso';
+
+        self::submit((int)$dunning['id'], $post);
+
+        $after = self::one('SELECT valuta, felt_5 FROM ordrer WHERE id = $1', [$dunning['id']]);
+        $this->assertSame('DKK', $after['valuta']);
+        $this->assertSame('inkasso', $after['felt_5']);
+    }
+
+    /** A stored rate of 0 for an invoice's date counts as missing when the dunning is shown (Codex round 2). */
+    public function test_a_stored_zero_rate_for_an_invoice_date_does_not_stop_the_page(): void
+    {
+        $dunning = self::dunning();
+        self::changeCurrency((int)$dunning['id'], 'EUR');
+        $vk = (int)self::one("SELECT kodenr FROM grupper WHERE art = 'VK' AND box1 = 'EUR'")['kodenr'];
+        self::rows('INSERT INTO valuta (gruppe, valdate, kurs) VALUES ($1, CURRENT_DATE - 20, 0)', [$vk]);
+
+        $page = self::runChild('run_rykker_page.php', [CharacterizationEnv::sessionId(), json_encode(['get' => ['rykker_id' => (string)$dunning['id']]])]);
+
+        $this->assertStringContainsString('CHARTEST_PAGE_DONE', $page['stdout'], 'the dunning opens');
+        $this->assertStringContainsString('ingen valutakurs i EUR for faktura 7201', $page['stdout']);
+        self::rows('DELETE FROM valuta WHERE gruppe = $1 AND kurs = 0', [$vk]);
     }
 }
