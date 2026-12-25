@@ -42,6 +42,27 @@ final class itemImport extends TestCase
 		$this->assertNull(itemImportInvalidNumberField($map, ['A']), 'missing cells are the missing-column check');
 	}
 
+	/** SST-1274: forhold, indhold, campaign_cost, tier_price and the colli columns are read strictly, an empty cell as 0. */
+	public function testReadsTheOtherNumberColumnsStrictly(): void
+	{
+		$this->assertSame(0.0, itemImportDecimalCell(''), 'an empty cell is 0');
+		$this->assertSame(0.0, itemImportDecimalCell('  '));
+		$this->assertSame(89.95, itemImportDecimalCell('89,95'));
+		$this->assertSame(1234.5, itemImportDecimalCell('1.234,50'));
+		$this->assertSame(89.95, itemImportDecimalCell('89.95'));
+		$this->assertSame(12.0, itemImportDecimalCell('12'));
+		$this->assertSame(1234.5, itemImportDecimalCell('1,234.50'), 'English thousands, as the campaign price column reads them');
+		$this->assertNull(itemImportDecimalCell('12,3,4'), 'two commas are refused (usdecimal() made 0 of it)');
+		$this->assertNull(itemImportDecimalCell('1.2.3'), 'points in the wrong places are refused (usdecimal() made 123 of it)');
+		$this->assertNull(itemImportDecimalCell('fem'));
+		$this->assertNull(itemImportDecimalCell('-5'));
+
+		$map = ['varenr', 'tier_price', 'colli'];
+		$this->assertNull(itemImportInvalidNumberField($map, ['A', '89,95', '']), 'a decimal comma and an empty cell are numbers');
+		$this->assertSame('tier_price', itemImportInvalidNumberField($map, ['A', '12,3,4', '5']));
+		$this->assertSame('colli', itemImportInvalidNumberField($map, ['A', '1', 'fem']));
+	}
+
 	public function testFindsColumnsMappedTwice(): void
 	{
 		$this->assertSame([], itemImportDuplicateColumns(['varenr', 'special_price', '-', '', 'special_to_date']));

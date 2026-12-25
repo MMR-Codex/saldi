@@ -10,13 +10,15 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  * into the SQL as typed, so a Danish decimal comma (89,95) or an empty cell stopped the whole import with an SQL error
  * (invalid input syntax for type numeric), and no line of the file was imported.
  *
- * Pins: those cells are read as the import reads kostpris (a decimal comma with thousands points or a plain number,
- * an empty cell as 0) for new and existing items, and a text cell skips and lists only its own line. The page runs as
- * a child process (support/run_importer_varer_page.php) with the form its Importer button posts, against the class's
- * own tenant. The preview (Vis) shows such a line red, as it does a kostpris with text.
+ * Pins: those cells are read as the import reads the campaign price column (campaignImportAmount(): a decimal comma
+ * with thousands points, a dot decimal or English thousands; an empty cell as 0) for new and existing items; a text
+ * cell or a malformed number (12,3,4 or 1.2.3) skips and lists only its own line, keeps an existing value, and the
+ * preview (Vis) shows it red. The page runs as a child process (support/run_importer_varer_page.php) with the form its
+ * Importer or Vis button posts, against the class's own tenant.
  *
  * History:
  * 20261225 CL/MMR SST-1274 Created.
+ *                 Codex round 1: 12,3,4 and 1.2.3 are refused instead of read as 0 and 123.
  */
 final class ImporterVarerNumberColumnsTest extends CharacterizationTestCase
 {
@@ -139,5 +141,25 @@ final class ImporterVarerNumberColumnsTest extends CharacterizationTestCase
 
 		$this->assertStringContainsString('<span style="color: #000000;">5&nbsp;</span>', $this->previewRow($res['stdout'], 'NUM8'), 'a number is shown black, as a line that will be imported');
 		$this->assertStringContainsString('<span style="color: #e00000;">fem&nbsp;</span>', $this->previewRow($res['stdout'], 'NUM9'), 'text in colli is shown red, as a line that will be skipped (it was black)');
+	}
+
+	public function test_a_malformed_number_is_refused_and_keeps_the_existing_value(): void
+	{
+		$this->import(['NUM10;Eksisterende vare;65,75'], ['varenr', 'beskrivelse', 'tier_price']);
+		$lines = ['NUM10;Eksisterende vare;12,3,4', 'NUM11;To punktummer;1.2.3', 'NUM12;Engelske tusinder;1,234.50', 'NUM13;God linje;7,5'];
+		$preview = self::runChild('run_importer_varer_page.php', [self::csv($lines), self::sessionId(), 'varenr,beskrivelse,tier_price', 'all_products', 'UTF-8', '', 'preview']);
+		$this->assertStringContainsString('<span style="color: #e00000;">12,3,4&nbsp;</span>', $this->previewRow($preview['stdout'], 'NUM10'), 'two commas are shown red');
+		$this->assertStringContainsString('<span style="color: #e00000;">1.2.3&nbsp;</span>', $this->previewRow($preview['stdout'], 'NUM11'), 'two points are shown red');
+		$this->assertStringContainsString('<span style="color: #000000;">7,5&nbsp;</span>', $this->previewRow($preview['stdout'], 'NUM13'), 'a decimal comma is shown black');
+
+		$page = $this->import($lines, ['varenr', 'beskrivelse', 'tier_price']);
+
+		$this->assertSame(65.75, self::numbers('NUM10')['tier_price'] ?? null, 'the existing price is kept (it became 0)');
+		$this->assertNull(self::numbers('NUM11'), 'the line with 1.2.3 is skipped (it became 123)');
+		$this->assertSame(1234.5, self::numbers('NUM12')['tier_price'] ?? null, 'English thousands are read as the campaign price column reads them');
+		$this->assertSame(7.5, self::numbers('NUM13')['tier_price'] ?? null, 'the valid line after them is imported');
+		$this->assertMatchesRegularExpression('/1 \| NUM10 \| tier_price \| 12,3,4 \|/', $page, 'the refused lines are listed with their column and cell');
+		$this->assertMatchesRegularExpression('/2 \| NUM11 \| tier_price \| 1\.2\.3 \|/', $page);
+		$this->assertSame('2 varer importeret, 0 varer opdateret', $this->summary);
 	}
 }
