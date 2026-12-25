@@ -9,6 +9,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1313 Created.
+// 20261225 CL/MMR SST-1313 A zero or missing rate with a credit limit: Gem and the next opening render the order (Codex round 1); the page helper fails on a fatal error.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -37,6 +38,9 @@ final class CreditorOrderSaveRateTest extends CharacterizationTestCase
         $page = (string)file_get_contents($pageFile);
         $diagnostics = json_decode((string)file_get_contents("$pageFile.diagnostics.json"), true);
         self::assertIsArray($diagnostics, 'the runner wrote no diagnostics');
+        foreach ($diagnostics as $d) {
+            self::assertNotSame(E_ERROR, $d['type'] ?? null, 'the page stopped: ' . ($d['message'] ?? ''));
+        }
         foreach ([$requestFile, $pageFile, "$pageFile.diagnostics.json"] as $file) {
             self::assertTrue(unlink($file), "could not remove $file");
         }
@@ -116,11 +120,20 @@ final class CreditorOrderSaveRateTest extends CharacterizationTestCase
         return $post;
     }
 
-    public function test_save_stores_the_newest_rate_on_or_before_the_order_date(): void
+    /** A currency (grupper art 'VK') with the given rates by date; returns its code. */
+    private static function currency(string $code, array $rates): string
     {
         $vk = (int)self::one("SELECT COALESCE(MAX(kodenr::int), 0) + 1 AS k FROM grupper WHERE art = 'VK'")['k'];
-        self::rows("INSERT INTO grupper (beskrivelse, kodenr, art, box1, box2, box3) VALUES ('US dollar', $1, 'VK', 'USD', '', '')", [(string)$vk]);
-        self::rows("INSERT INTO valuta (gruppe, valdate, kurs) VALUES ($1, '2019-01-02', 520), ($1, $2, 690)", [$vk, date('Y-m-d', strtotime('-10 days'))]);
+        self::rows("INSERT INTO grupper (beskrivelse, kodenr, art, box1, box2, box3) VALUES ($1, $2, 'VK', $1, '', '')", [$code, (string)$vk]);
+        foreach ($rates as $date => $rate) {
+            self::rows('INSERT INTO valuta (gruppe, valdate, kurs) VALUES ($1, $2, $3)', [$vk, $date, $rate]);
+        }
+        return $code;
+    }
+
+    public function test_save_stores_the_newest_rate_on_or_before_the_order_date(): void
+    {
+        self::currency('USD', ['2019-01-02' => 520, date('Y-m-d', strtotime('-10 days')) => 690]);
 
         $creditor = self::$fx->creditor();
         $item = self::$fx->item();
@@ -131,5 +144,46 @@ final class CreditorOrderSaveRateTest extends CharacterizationTestCase
         $r = self::one('SELECT valuta, valutakurs FROM ordrer WHERE id = $1', [$order['id']]);
         $this->assertSame('USD', $r['valuta']);
         $this->assertSame(690.0, (float)$r['valutakurs'], 'the rate of 10 days ago, not the one from 2019');
+    }
+
+    /**
+     * The credit limit check on the order converts the DKK limit with the order's rate. A newest rate of 0 (or no
+     * rate at all) on a supplier with a credit limit stopped the page with a division by zero, on Gem and on every
+     * later opening; the check is skipped instead, and Gem still says the rate is missing.
+     */
+    public function test_a_zero_or_missing_rate_with_a_credit_limit_still_saves_and_opens_the_order(): void
+    {
+        $cases = [
+            'NOK' => ['2019-01-02' => 70, date('Y-m-d', strtotime('-10 days')) => 0],
+            'SEK' => [],
+        ];
+        foreach ($cases as $code => $rates) {
+            self::currency($code, $rates);
+            $creditor = self::$fx->creditor();
+            self::rows('UPDATE adresser SET kreditmax = 1400 WHERE id = $1', [$creditor['id']]);
+            $order = self::$fx->creditorOrder($creditor, [['item' => self::$fx->item(), 'antal' => 2, 'pris' => 100.00]], ['status' => 0, 'valuta' => $code]);
+
+            $saved = self::page([], self::submitOrderForm(self::page(['id' => $order['id']])));
+            $this->assertStringContainsString("Der er ikke nogen valutakurs for $code", $saved, "$code: Gem says the rate is missing");
+            $this->assertSame(0.0, (float)self::one('SELECT valutakurs FROM ordrer WHERE id = $1', [$order['id']])['valutakurs'], "$code: no rate stored");
+
+            $reopened = self::page(['id' => $order['id']]);
+            $this->assertStringContainsString("name='ordre'", str_replace('"', "'", $reopened), "$code: the order opens again");
+            $this->assertStringNotContainsString('Kreditmax overskrides', $reopened, "$code: no credit warning without a rate");
+        }
+    }
+
+    public function test_a_positive_rate_still_converts_the_credit_limit(): void
+    {
+        self::currency('CHF', ['2019-01-02' => 520, date('Y-m-d', strtotime('-10 days')) => 690]);
+        $creditor = self::$fx->creditor();
+        self::rows('UPDATE adresser SET kreditmax = 1000 WHERE id = $1', [$creditor['id']]);
+        $order = self::$fx->creditorOrder($creditor, [['item' => self::$fx->item(), 'antal' => 2, 'pris' => 100.00]], ['status' => 0, 'valuta' => 'CHF']);
+
+        self::page([], self::submitOrderForm(self::page(['id' => $order['id']])));
+        $reopened = self::page(['id' => $order['id']]);
+
+        // DKK 1000 at 690 is CHF 144,93, so the order's CHF 200 goes over it
+        $this->assertStringContainsString('Kreditmax overskrides med CHF', $reopened);
     }
 }

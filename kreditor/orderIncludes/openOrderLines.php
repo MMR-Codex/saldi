@@ -5,7 +5,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- kreditor/ordreIncludes/openOrerLines.php --- ver 5.1.1 --- 2026-11-17 ----
+// --- kreditor/ordreIncludes/openOrerLines.php --- ver 5.1.1 --- 2026-12-25 ----
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -45,6 +45,7 @@
 //             so a fiscal-year mismatch degrades to "not tracked" instead of a PHP warning.
 // 20261117 CL/MMR SST-1024 The line «Opslag» just added (Antal empty with the quantity as placeholder) also posts that quantity as antaDefault<n>.
 //                 kreditor/ordre.php keeps it when Antal comes back empty, so Gem or Enter no longer stores 0.
+// 20261225 CL/MMR SST-1313 The credit limit check reads the order's rate as a number: a rate of 0 (or none) on an order in a foreign currency skips the check instead of a division by zero that stopped the page.
 
 print "<!-- BEGIN orderIncludes/openOrderLines.php -->";
 
@@ -395,7 +396,14 @@ if ($konto_id) {
   if ($kreditmax < 0.01) $kreditmax = 0;
 }
 if ($kreditmax) {
-  if ($valutakurs) $kreditmax=$kreditmax*100/$valutakurs;
+  $kreditmaxRate = (float)$valutakurs; // «0.000» from the database is a true string, so read the rate as a number
+  if ($kreditmaxRate) {
+    $kreditmax = $kreditmax*100/$kreditmaxRate;
+  } elseif ($valuta && $valuta != 'DKK') {
+    $kreditmax = 0; // no rate for the order's currency (Gem says so): the DKK limit cannot be compared with its amounts
+  }
+}
+if ($kreditmax) {
   $q=db_select("select * from openpost where konto_id = '$konto_id' and udlignet='0'",__FILE__ . " linje " . __LINE__);
   $tilgode=0;
   while($r=db_fetch_array($q)) {
