@@ -48,6 +48,8 @@
 //                 Flyt escapes or casts every value it builds into its SQL, and every multi-line body in flyt_data() has braces (Codex round 1).
 // 20261225 CL/MMR SST-1293 A line that starts with an empty cell keeps it: Vis no longer moves the line a column left, and Vis and Flyt keep a tab that starts a line, so the line is shown and imported.
 //                 Spaces before the first cell still go, a quoted cell right after the empty one is read in quotes, Vis saves the column choice escaped, braces in the edited blocks (Codex round 1).
+// 20261225 CL/MMR SST-1310 A cell in quotes after a cell without quotes keeps a separator in it, e.g. "Husleje, marts" or "1.250,50" in a comma file.
+//                 Vis split it, so the later cells moved one column right and the line was left out or imported with a wrong amount and date.
 @session_start();
 $s_id = session_id();
 $css = "../css/standard.css";
@@ -436,6 +438,8 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 						$z++;
 						$felt[$z] = '';
 						if (substr($linje, $x + 1, 1) == '"') {
+							// The next cell is in quotes: a separator in it belongs to the cell until the closing quote
+							$anftegn = 1;
 							$x++;
 						}
 					} else {
