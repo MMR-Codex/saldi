@@ -11,6 +11,9 @@
 //
 // Requires the docker-compose stack - skips cleanly otherwise.
 //
+// The button's item is found once, escaped (an item number with an apostrophe), and only an open item is changed;
+// the item list (Vælg) fills Pris with VAT like the field itself.
+//
 // History:
 // 20261225 CL/MMR Created.
 
@@ -43,7 +46,7 @@ final class PosMenuItemButtonPriceTest extends CharacterizationTestCase
         $get = $this->page('menu_id=' . self::MENU . "&ret_col=$col&ret_row=$row", '');
         $fields = PageForm::fields($get['html'], 'posmenuer');
         $fields = array_merge($fields, $changes, ['OK' => 'OK']);
-        return $this->page('menu_id=' . self::MENU . "&ret_col=$col&ret_row=$row", http_build_query($fields));
+        return $this->page('', http_build_query($fields)); // the form posts to posmenuer.php without a query string
     }
 
     private function price(int $id): float
@@ -119,5 +122,41 @@ final class PosMenuItemButtonPriceTest extends CharacterizationTestCase
         $this->saveButton(2, 2, ['folgevarer' => '-']);
         $this->assertSame('0', (string) self::one('SELECT folgevare FROM varer WHERE id = $1', [$item['id']])['folgevare']);
         $this->assertSame(100.00, $this->price($item['id']), 'the price is untouched');
+    }
+
+    /** @return array{vare_id:string, funktion:string}|null the button's row */
+    private function button(int $col, int $row): ?array
+    {
+        return self::one('SELECT vare_id, funktion FROM pos_buttons WHERE menu_id = $1 AND col = $2 AND row = $3', [self::MENU, $col, $row]);
+    }
+
+    public function testAnItemNumberWithAnApostropheKeepsItsButtonAndTakesATypedPrice(): void
+    {
+        $item = self::$fx->item(['varenr' => "O'Neil " . uniqid(), 'salgspris' => 100.00]);
+        $res = $this->saveButton(3, 2, ['buttxt' => 'Neil', 'butfunc' => '1', 'butvnr' => $item['varenr']]);
+        $this->assertSame(['vare_id' => (string) $item['id'], 'funktion' => '1'], $this->button(3, 2), 'the button holds the item: ' . json_encode($res['warnings']));
+        $this->assertSame(100.00, $this->price($item['id']));
+        $res = $this->saveButton(3, 2, ['localPrice' => '150,00']);
+        $this->assertSame(['vare_id' => (string) $item['id'], 'funktion' => '1'], $this->button(3, 2), 'the button still holds the item: ' . json_encode($res['warnings']));
+        $this->assertSame(120.00, $this->price($item['id']), 'the typed price is saved on the item');
+        $this->assertStringNotContainsString('Uforudset h', $res['html'], 'no database error box');
+    }
+
+    public function testAClosedItemIsNotChanged(): void
+    {
+        $item = self::$fx->item(['salgspris' => 100.00]);
+        $this->saveButton(4, 2, ['buttxt' => 'Kage', 'butfunc' => '1', 'butvnr' => $item['varenr']]);
+        self::rows("UPDATE varer SET salgspris = 100, folgevare = -7, lukket = 'on' WHERE id = $1", [$item['id']]);
+        $this->saveButton(4, 2, ['butvnr' => $item['varenr'], 'localPrice' => '0,00', 'folgevarer' => '-']);
+        $row = self::one('SELECT salgspris, folgevare FROM varer WHERE id = $1', [$item['id']]);
+        $this->assertSame(['salgspris' => 100.0, 'folgevare' => '-7'], ['salgspris' => (float) $row['salgspris'], 'folgevare' => (string) $row['folgevare']]);
+    }
+
+    public function testTheItemListFillsPrisWithVatAndWorksOnANewButton(): void
+    {
+        $item = self::$fx->item(['salgspris' => 100.00, 'beskrivelse' => 'Listevare ' . uniqid()]);
+        $html = $this->page('menu_id=' . self::MENU . '&ret_col=1&ret_row=3', '')['html'];
+        $this->assertSame(1, preg_match('/<tr[^>]*onclick=\'([^\']*' . preg_quote($item['varenr'], '/') . '[^\']*)\'/s', $html, $m), 'the list has the item');
+        $this->assertStringContainsString('if (document.getElementsByName("localPrice")[0]) document.getElementsByName("localPrice")[0].value="125,00"', $m[1], 'Pris is filled with VAT, and only when the field is there (a new button has none)');
     }
 }
