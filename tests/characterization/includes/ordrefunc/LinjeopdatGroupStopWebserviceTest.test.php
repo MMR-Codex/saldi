@@ -15,6 +15,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1257 Created.
+// 20261225 CL/MMR SST-1257 A missing item group with a line account answers OK without notices; the runner's stderr is read too (Codex round 1).
 
 require_once __DIR__ . '/../../support/CharacterizationTestCase.php';
 
@@ -55,6 +56,11 @@ final class LinjeopdatGroupStopWebserviceTest extends CharacterizationTestCase
                 'purchase',
                 'OK',
                 "alert('Varegruppe {g} mangler kontonummer for varek&oslash;b og/eller varesalg (Indstillinger -> Varegrp)')",
+            ],
+            'no item group, but the line has an account of its own' => [
+                'missinglineaccount',
+                'OK',
+                "alert('Varegruppe ikke opsat korrekt, pos nr 2')",
             ],
             'no accounts, but the line has an account of its own' => [
                 'lineaccount',
@@ -101,10 +107,10 @@ final class LinjeopdatGroupStopWebserviceTest extends CharacterizationTestCase
         $plain = self::$fx->item(['salgspris' => 100]);
         $item = self::$fx->item(['salgspris' => 100]);
         $group = 9600 + random_int(0, 99);
-        if ($case !== 'missing') {
+        $account = (string)self::one("SELECT box4 FROM grupper WHERE art = 'VG' AND kodenr::text = $1 AND fiscal_year = $2", [(string)$item['gruppe'], self::$regnaar])['box4'];
+        if ($case !== 'missing' && $case !== 'missinglineaccount') {
             // A copy of the fixture's item group (no stock, so no cost posting) without its accounts.
             $from = self::one("SELECT * FROM grupper WHERE art = 'VG' AND kodenr::text = $1 AND fiscal_year = $2", [(string)$item['gruppe'], self::$regnaar]);
-            $account = (string)$from['box4'];
             unset($from['id']);
             $from['kodenr'] = (string)$group;
             $from['beskrivelse'] = 'Uden konti (test)';
@@ -119,7 +125,7 @@ final class LinjeopdatGroupStopWebserviceTest extends CharacterizationTestCase
         $order = self::$fx->order(self::$fx->debtor(), [['item' => $plain, 'antal' => 1], ['item' => $item, 'antal' => 1]]);
         // The item and its line point at the group only now, so the fixture's order lines were made as for any item.
         self::rows('UPDATE varer SET gruppe = $1 WHERE id = $2', [$group, $item['id']]);
-        if ($case === 'lineaccount') {
+        if ($case === 'lineaccount' || $case === 'missinglineaccount') {
             self::rows('UPDATE ordrelinjer SET bogf_konto = $1 WHERE ordre_id = $2 AND vare_id = $3', [(int)$account, $order['id'], $item['id']]);
         }
         return [$order['id'], $group, [$plain['id'], $item['id']]];
@@ -146,6 +152,10 @@ final class LinjeopdatGroupStopWebserviceTest extends CharacterizationTestCase
     {
         // As the API callers do before levering(): every line is set to be delivered in full.
         self::rows('UPDATE ordrelinjer SET leveres = antal WHERE ordre_id = $1', [$orderId]);
-        return $this->runChildJson('run_levering_call.php', [$orderId, CharacterizationEnv::testDb(), $mode, 'quick', 'rollback']);
+        $res = self::runChild('run_levering_call.php', [$orderId, CharacterizationEnv::testDb(), $mode, 'quick', 'rollback']);
+        $lines = array_values(array_filter(explode("\n", trim($res['stdout'])), 'strlen'));
+        // linjeopdat()'s item group fields: an undefined one is a notice on stderr (or in the answer with display_errors).
+        self::assertDoesNotMatchRegularExpression('/Undefined variable \$box\d/', $res['stdout'] . $res['stderr'], 'an item group field is read before it is set');
+        return json_decode((string)end($lines), true);
     }
 }
