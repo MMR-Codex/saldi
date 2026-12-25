@@ -12,7 +12,7 @@
 // All data is made up. Requires the docker-compose stack - skips cleanly otherwise.
 //
 // History:
-// 20261225 CL/MMR SST-xxxx Created.
+// 20261225 CL/MMR SST-1288 Created.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/AppTimezone.php';
