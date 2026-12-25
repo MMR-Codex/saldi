@@ -58,7 +58,11 @@
 // 20261004 SS Shown inside the settings frame (top.php) with the Kasse tab list and breadcrumb, instead of its own Close header.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261225 CL/MMR SST-1296 Saving an item button writes the Pris field and Til-/fravalg back to the item only when the button already held that item and the clerk changed them; a new button no longer sets the price to 0.
-//                 The button's item is looked up once per save (findOpenItemByNumber(), escaped, letter case ignored) for the item's fields and the button; an item number no open item has leaves the button as it is, with a message; the item list fills Pris with VAT like the field.
+//                 The button's item is looked up once per save (findOpenItemByNumber(), escaped, letter case ignored) for the item's fields and the button; an item number no open item has writes, swaps and copies no button, with a message; the save branch casts row, column and function and escapes the colours; the item list fills Pris with VAT like the field.
+/**
+ * Injected by ../includes/online.php, included below:
+ * @var int $sprog_id
+ */
 @session_start();
 $s_id = session_id();
 $title = "POS menuer";
@@ -157,6 +161,9 @@ $copyFromRow = if_isset($_POST['copyFromRow']);
 $folgevarer = if_isset($_POST['folgevarer']);
 // A Varenr button's item, looked up once for the item's fields and the button: false when no open item has the number.
 $buttonItem = ($butfunc == 1 && (string) $butvnr !== '') ? findOpenItemByNumber((string) $butvnr) : false;
+// A Varenr button saved with a number no open item has (mistyped, or the item is closed): no button is written, swapped
+// or copied, and the form says so.
+$itemRejected = ($butfunc == 1 && (string) $butvnr !== '' && !$buttonItem);
 
 setcookie("pos_menu_location", "$_GET[menu_id]-$_GET[ret_row]-$_GET[ret_col]", time() + (86400 * 30), "/");
 
@@ -264,6 +271,8 @@ if ($menuvalg == 'ny') {
 		box12='$afd' where art='POSBUT' and kodenr='$m_id'";
 		db_modify($qtxt, __FILE__ . " linje " . __LINE__);
 
+	} elseif ($itemRejected && $ret_col && $ret_row) {
+		print "<script type='text/javascript'>alert(" . jsString(array(sprintf(findtekst('pos.menu.item_not_found|Varenummer %s findes ikke eller er udgået. Knappen er ikke ændret.', $sprog_id), $butvnr))) . ");</script>\n";
 	} elseif (is_numeric($copyFromMenu) && $copyFromCol && $copyFromCol != '*' && is_numeric($copyFromRow)) {
 		$copyFromCol = ord($copyFromCol) - 96;
 		$qtxt = "select * from pos_buttons where menu_id='$copyFromMenu' and col = '$copyFromCol' and row = '$copyFromRow'";
@@ -299,13 +308,12 @@ if ($menuvalg == 'ny') {
 	} elseif ($menu_id && $ret_col && $ret_row && $butfunc) { #20150107
 		$buttxt = db_escape_string($buttxt);
 		$buttxt = str_replace("<br>", "\n", $buttxt);
-		$itemNotFound = false;
+		$butfunc = (int) $butfunc;
+		$ret_row = (int) $ret_row;
+		$ret_col = (int) $ret_col;
 		if ($butfunc == 1) {
-			if ((string) $butvnr !== '' && !$buttonItem) {
-				// A mistyped or discontinued item number: the button keeps what it has.
-				$itemNotFound = true;
-				print "<script type='text/javascript'>alert(" . jsString(array(sprintf(findtekst('pos.menu.item_not_found|Varenummer %s findes ikke eller er udgået. Knappen er ikke ændret.', $sprog_id), $butvnr))) . ");</script>\n";
-			} elseif (!$buttxt && $buttonItem) {
+			// $itemRejected is handled above: here the number is blank (Funktion chosen first) or names an open item.
+			if (!$buttxt && $buttonItem) {
 				$buttxt = db_escape_string($buttonItem['beskrivelse']);
 			}
 			$butvnr = $buttonItem ? (int) $buttonItem['id'] : 0;
@@ -331,9 +339,9 @@ if ($menuvalg == 'ny') {
 		if (strlen($butexttcolor) > 6) {
 			$butexttcolor = substr($butexttcolor, -6); #20160218
 		}
-		if ($itemNotFound) {
-			// nothing saved on the button
-		} elseif ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
+		$butcolor = db_escape_string((string) $butcolor);
+		$butexttcolor = db_escape_string((string) $butexttcolor);
+		if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
 			$but_id = $r['id'];
 			if ($buttxt == '-' && $butfunc != '5') {
 				$qtxt = "delete from pos_buttons where id='$but_id'"; # 20160307
