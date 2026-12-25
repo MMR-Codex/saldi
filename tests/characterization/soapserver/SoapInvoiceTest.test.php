@@ -19,6 +19,7 @@ use PHPUnit\Framework\TestCase;
 // 20261224 CL/MMR SST-1239 Leading zeros are still taken, and the answer repeats the id as sent (Codex round 2).
 // 20261225 CL/MMR SST-1260 invoice() takes calls for the same order one at a time (pg_advisory_xact_lock) and reads the order's status and invoice number again before it writes; an invoiced order is refused.
 //                 The stub answers that read with an open order unless a test sets another.
+// 20261225 CL/MMR SST-1265 invoice() checks the order date with checkOpenFiscalYear() before it writes; the stub answers the date read and the check.
 final class SoapInvoiceTest extends TestCase
 {
     private const ROOT = __DIR__ . '/../../..';
@@ -31,6 +32,7 @@ final class SoapInvoiceTest extends TestCase
     public static function setUpBeforeClass(): void
     {
         require_once self::ROOT . '/includes/std_func.php'; // afrund()
+        require_once self::ROOT . '/includes/stdFunc/checkOpenFiscalYear.php'; // defined, so invoice() does not include it from the stand-in folder; the fixture's stub answers
         self::$tmp = sys_get_temp_dir() . '/soap_invoice_' . bin2hex(random_bytes(4));
         mkdir(self::$tmp . '/soapserver', 0700, true);
         mkdir(self::$tmp . '/includes', 0700);
@@ -108,6 +110,7 @@ final class SoapInvoiceTest extends TestCase
         self::assertSame('0' . chr(9) . $answered, $this->invoice($sent, 'OK'));
         self::assertSame(array('transaktion begin', 'levering', 'bogfor', 'transaktion commit', 'drain', 'formularprint'), SoapInvoiceFixture\Db::$calls);
         self::assertContains("select status,fakturanr from ordrer where id = '$id'", SoapInvoiceFixture\Db::$selects, "the order's status is read before it is written");
+        self::assertSame(array('2026-12-01'), SoapInvoiceFixture\Db::$checkedDates, 'the order date is checked against the open fiscal year');
         foreach (array_merge(SoapInvoiceFixture\Db::$selects, SoapInvoiceFixture\Db::$writes) as $sql) {
             self::assertMatchesRegularExpression("/( where (ordre_)?id ?= ?'$id'( and vare_id>'0')?|^select pg_advisory_xact_lock\\(1260, $id\\))$/", $sql);
         }
@@ -124,6 +127,20 @@ final class SoapInvoiceTest extends TestCase
         }
     }
 
+    /** An order dated outside the open fiscal year (or in a year closed for posting) is refused before anything is written. */
+    public function testAnOrderDateOutsideTheOpenFiscalYearIsRefusedBeforeAnythingIsWritten(): void
+    {
+        SoapInvoiceFixture\Db::$openYear = false;
+        try {
+            self::assertSame('1' . chr(9) . 'Invoicedate (2026-12-01) is outside the open fiscal year', $this->invoice('4711', 'OK'));
+        } finally {
+            SoapInvoiceFixture\Db::$openYear = true;
+        }
+        self::assertSame(array('2026-12-01'), SoapInvoiceFixture\Db::$checkedDates, 'the order date is the date checked');
+        self::assertSame(array(), SoapInvoiceFixture\Db::$writes, 'nothing is written');
+        self::assertSame(array('transaktion begin', 'transaktion rollback'), SoapInvoiceFixture\Db::$calls, 'the transaction is rolled back, nothing delivered or posted');
+    }
+
     /**
      * Calls invoice() with "<session><tab><order id>", levering() answering $delivery, for an order whose status and
      * invoice number are $header (an open order when null).
@@ -136,6 +153,7 @@ final class SoapInvoiceTest extends TestCase
         SoapInvoiceFixture\Db::$selects = array();
         SoapInvoiceFixture\Db::$writes = array();
         SoapInvoiceFixture\Db::$calls = array();
+        SoapInvoiceFixture\Db::$checkedDates = array();
         SoapInvoiceFixture\Db::$delivery = $delivery;
         return SoapInvoiceFixture\invoice(self::SESSION . chr(9) . $id);
     }
@@ -193,6 +211,14 @@ final class SoapInvoiceTest extends TestCase
             public static $delivery = 'OK';
             /** @var array<string, string> The order's status and invoice number, as invoice() reads them in its transaction. */
             public static $header = array('status' => '1', 'fakturanr' => '');
+            /** @var bool What checkOpenFiscalYear() answers. */
+            public static $openYear = true;
+            /** @var list<string> The dates checkOpenFiscalYear() was asked about. */
+            public static $checkedDates = array();
+        }
+        function checkOpenFiscalYear($date) {
+            Db::$checkedDates[] = $date;
+            return Db::$openYear ? 1 : 0;
         }
         function db_select($sql, $where = '') {
             Db::$selects[] = $sql;
@@ -201,6 +227,9 @@ final class SoapInvoiceTest extends TestCase
             }
             if (stripos($sql, 'select status,fakturanr from ordrer') !== false) {
                 return new \ArrayIterator(array(Db::$header));
+            }
+            if (stripos($sql, 'select ordredate from ordrer') !== false) {
+                return new \ArrayIterator(array(array('ordredate' => '2026-12-01')));
             }
             if (stripos($sql, 'from ordrelinjer') !== false) {
                 return new \ArrayIterator(array(array('vare_id' => '1', 'antal' => '1.000', 'pris' => '100.000', 'rabat' => '0.000', 'momssats' => '25.000', 'momsfri' => '', 'kostpris' => '60.000')));

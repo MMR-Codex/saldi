@@ -28,6 +28,8 @@
 //                 levering(), bogfor() and formularprint() read them as globals and found them empty, so the item group lookup failed in SQL and the order was not invoiced.
 //                 An order that is already invoiced is refused before anything is written, with calls for the same order taken one at a time, so a repeated or simultaneous call does not deliver and post it again.
 //                 bogfor()'s bare OK is read without an undefined-index warning.
+// 20261225 CL/MMR SST-1265 invoice() refuses an order whose date (the invoice date) lies outside the session's fiscal year or in a year closed for posting, before it writes anything, as the order page does.
+//                 bogfor() skips its "Fakturadato udenfor regnskabsår" check for webservice callers, so the order was invoiced and posted on any date.
 ini_set("soap.wsdl_cache_enabled", "0");
 
 function invoice($string) {
@@ -98,6 +100,21 @@ function invoice($string) {
 		transaktion('rollback');
 		fclose($fp);
 		return('1'.chr(9)."Order already invoiced");
+	}
+	// The order is invoiced on its order date. bogfor() skips its fiscal year check for webservice callers, so the date
+	// must lie in the session's fiscal year, open for posting, as on the order page; checked before anything is written.
+	$r=db_fetch_array(db_select("select ordredate from ordrer where id = '$ordre_id'",__FILE__ . " linje " . __LINE__));
+	$invoiceDate=substr(trim((string)ifset($r, 'ordredate', '')), 0, 10);
+	if ($invoiceDate) {
+		if (!function_exists('checkOpenFiscalYear')) {
+			include_once(__DIR__ . '/../includes/stdFunc/checkOpenFiscalYear.php');
+		}
+		if (!checkOpenFiscalYear($invoiceDate)) {
+			transaktion('rollback');
+			fwrite($fp,"Invoicedate ($invoiceDate) is outside the open fiscal year\n");
+			fclose($fp);
+			return('1'.chr(9)."Invoicedate ($invoiceDate) is outside the open fiscal year");
+		}
 	}
 	$linje="update ordrer set status = '2',levdate = ordredate,fakturadate = ordredate,sum='$ordresum',moms='$momssum',udskriv_til='email',mail_fakt='on',momssats='$momssats',kostpris='$kostsum',projekt='' where id = '$ordre_id'";
 	fwrite($fp,$linje."\n");
