@@ -24,6 +24,7 @@
 // Copyright (c) 2026 Danosoft ApS
 // ----------------------------------------------------------------------
 // 20261225 CL/MMR SST-1276 Created: the payment split from includes/udlign_openpost.php, with the copied text, account number, currency, dates and project escaped, so a text with an apostrophe no longer stops the split.
+//                 They are escaped as they come from the database, without converting them again (Codex round 1).
 
 if (!function_exists('alignSplitPayment')) {
 	/**
@@ -57,9 +58,10 @@ if (!function_exists('alignSplitPayment')) {
 		if (!$r) {
 			return "Fakturanummer ikke gyldigt, postering ikke opsplittet";
 		}
-		// A column the post has no value in stays empty on the rest, as on the post itself.
+		// A column the post has no value in stays empty on the rest, as on the post itself. The values come from the
+		// database in the connection's encoding, so they are escaped without a second conversion (false).
 		$text = static function ($value): string {
-			return $value === null ? 'NULL' : "'" . db_escape_string((string)$value) . "'";
+			return $value === null ? 'NULL' : "'" . db_escape_string((string)$value, false) . "'";
 		};
 		$number = static function ($value): string {
 			return ($value === null || $value === '') ? 'NULL' : (string)(float)$value;
