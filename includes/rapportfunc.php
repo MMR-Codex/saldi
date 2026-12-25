@@ -103,6 +103,9 @@
 // 20261030 CDX/NTR Remove the duplicated reminder block from the automatic merge and escape the report flags once.
 // 20261225 CL/MMR SST-1318 kontokort() keeps the currency group of an account in a foreign currency, so a post in DKK is converted with its rate.
 //                 The group was set back to 0 after it was found, and a DKK payment showed as the same amount in the account's currency.
+//                 A rate of 0 is not used (it divided by zero); a DKK post with no usable rate says so in its text.
+//                 The DKK regulation link is worked out per account, with no amount left from the row or account before, and is not offered for a regulation of 0.
+//                 The GET lookups at the top of kontokort() use ifset().
 
 
 include_once(__DIR__ . '/reportFunc/showOpenPosts.php');
@@ -1008,9 +1011,9 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 
 	$difflink = 0;
 	$kontoart = trim($kontoart);
-	$kilde = if_isset($_GET, NULL, 'kilde');
-	$kilde_kto_fra = if_isset($_GET, NULL, 'kilde_kto_fra');
-	$kilde_kto_til = if_isset($_GET, NULL, 'kilde_kto_til');
+	$kilde = ifset($_GET, 'kilde', NULL);
+	$kilde_kto_fra = ifset($_GET, 'kilde_kto_fra', NULL);
+	$kilde_kto_til = ifset($_GET, 'kilde_kto_til', NULL);
 
 	if ($kontoart == 'K')
 		$returnpath = "../kreditor/";
@@ -1136,10 +1139,10 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 		// in detail/printed; accounts entirely before the requested page are skipped using a
 		// cheap COUNT(*) instead of a full fetch.
 		$kkValidPageSizes = array(50, 100, 250, 500, 100000);
-		$kkPerPage = (int) if_isset($_GET, 50, 'kk_per_page');
+		$kkPerPage = (int) ifset($_GET, 'kk_per_page', 50);
 		if (!in_array($kkPerPage, $kkValidPageSizes))
 			$kkPerPage = 50;
-		$kkPage = (int) if_isset($_GET, 1, 'kk_page');
+		$kkPage = (int) ifset($_GET, 'kk_page', 1);
 		if ($kkPage < 1)
 			$kkPage = 1;
 
@@ -1150,7 +1153,7 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 		$kkValKurs = array();
 		$kkValDate = array();
 		$kkVy = 0;
-		$kkVq = db_select("select * from valuta order by gruppe,valdate desc", __FILE__ . " linje " . __LINE__);
+		$kkVq = db_select("select * from valuta where kurs > 0 order by gruppe,valdate desc", __FILE__ . " linje " . __LINE__);
 		while ($kkVr = db_fetch_array($kkVq)) {
 			$kkValGruppe[$kkVy] = $kkVr['gruppe'];
 			$kkValKurs[$kkVy] = $kkVr['kurs'];
@@ -1346,6 +1349,8 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 		$baggrund = $bgcolor;
 		$dkksum = 0;
 		$dkktmp = '';
+		$difflink = 0; // one DKK regulation link per account
+		$diff = 0;
 		$firstdate = date("Y-m-d");
 		$lastdate = '1970-01-01';
 
@@ -1411,14 +1416,22 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 						$dkkamount[$y] = $amount[$y];
 						$amount[$y] = $amount[$y] * 100 / $kkKurs;
 						$beskrivelse[$y] = $r2['beskrivelse'] . " - (Omregnet til $valuta fra DKK " . dkdecimal($dkkamount[$y], 2) . ", kurs " . dkdecimal($kkKurs, 2) . ")";
+					} else {
+						// no usable rate: the amount stays in DKK, the text says so, and the account gets no regulation link
+						$beskrivelse[$y] = $r2['beskrivelse'] . " - (DKK, ingen kurs for $valuta)";
+						$difflink = 1;
 					}
-				} elseif ($r3 = db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__))) {
+				} elseif ($r3 = db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and kurs > 0 and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__))) {
 					$dkkamount[$y] = $amount[$y];
 					$amount[$y] = $amount[$y] * 100 / $r3['kurs'];
 					$beskrivelse[$y] = $r2['beskrivelse'] . " - (Omregnet til $valuta fra DKK " . dkdecimal($dkkamount[$y], 2) . ", kurs " . dkdecimal($r3['kurs'], 2) . ")";
-				} elseif ($r3 = db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' order by valdate", __FILE__ . " linje " . __LINE__))) {
+				} elseif ($r3 = db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and kurs > 0 order by valdate", __FILE__ . " linje " . __LINE__))) {
 					$amount[$y] = $amount[$y] * 100 / $r3['kurs'];
 					$beskrivelse[$y] = $r2['beskrivelse'] . " - (Omregnet til $valuta fra DKK " . dkdecimal($dkkamount[$y], 2) . ", kurs " . dkdecimal($r3['kurs'], 2) . ")";
+				} else {
+					// no usable rate: the amount stays in DKK, the text says so, and the account gets no regulation link
+					$beskrivelse[$y] = $r2['beskrivelse'] . " - (DKK, ingen kurs for $valuta)";
+					$difflink = 1;
 				}
 			} elseif (($oppvaluta[$y] != 'DKK' && $valuta == "DKK" && $valutakurs[$y] != 100)) {
 				$beskrivelse[$y] = $r2['beskrivelse'] . " - (Omregnet til DKK fra " . $oppvaluta[$y] . " " . dkdecimal($amount[$y], 2) . ", kurs " . dkdecimal($valutakurs[$y], 2) . ")";
@@ -1662,8 +1675,9 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 						$title = "DKK: $dkktmp";
 					else
 						$title = "";
+					$diff = 0;
 					if ($valuta != 'DKK' && !$difflink) {
-						if ($r = db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__))) {
+						if ($r = db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and kurs > 0 and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__))) {
 							$dagskurs = $r['kurs'];
 							$chkamount = $kontosum * $dagskurs / 100;
 							$diff = afrund($chkamount - $dkksum, 2);
@@ -1690,7 +1704,7 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 							} else
 								$title = NULL;
 						}
-					} elseif ($y == count($oppId) && abs($tmp) < 0.01 && abs($dkksum) > 0.01 && $regnslut >= date("Y-m-d")) {
+					} elseif ($regulering && !$difflink && $y == count($oppId) && abs($tmp) < 0.01 && abs($dkksum) > 0.01 && $regnslut >= date("Y-m-d")) {
 						$title .= "Klik for at regulere værdien i DKK fra " . dkdecimal($dkksum, 2) . " til " . dkdecimal($dkksum + $regulering, 2) . " pr. " . date("d-m-Y");
 						$tmp2 = "<a href=\"../includes/ret_valutadiff.php?bfdate=" . date("Y-m-d") . "&";
 						$tmp2 .= "valuta=$valuta&diff=$regulering&post_id=$oppId[$y]&dato_fra=$dato_fra&dato_til=$dato_til&";
@@ -1795,6 +1809,7 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 						$title = "DKK: $dkktmp";
 					else
 						$title = "";
+					$diff = 0;
 					if ($valuta != 'DKK' && !$difflink) {
 						$kkR2xKurs = kk_lookup_kurs($valutakode, $transdate[$y]);
 						if ($kkR2xKurs !== null) {
@@ -1824,7 +1839,7 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 							} else
 								$title = NULL;
 						}
-					} elseif ($y == count($oppId) && abs(intval($tmp)) < 0.01 && abs($dkksum) > 0.01 && $regnslut >= date("Y-m-d")) {
+					} elseif ($regulering && !$difflink && $y == count($oppId) && abs(intval($tmp)) < 0.01 && abs($dkksum) > 0.01 && $regnslut >= date("Y-m-d")) {
 						$title .= "Klik for at regulere værdien i DKK fra " . dkdecimal($dkksum, 2) . " til " . dkdecimal($dkksum + $regulering, 2) . " pr. " . date("d-m-Y");
 						$tmp2 = "<a href=\"../includes/ret_valutadiff.php?bfdate=" . date("Y-m-d") . "&";
 						$tmp2 .= "valuta=$valuta&diff=$regulering&post_id=$oppId[$y]&dato_fra=$dato_fra&dato_til=$dato_til&";
@@ -1938,8 +1953,9 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 						$title = "DKK: $dkktmp";
 					else
 						$title = "";
+					$diff = 0;
 					if ($valuta != 'DKK' && !$difflink) {
-						if ($r = db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__))) {
+						if ($r = db_fetch_array(db_select("select kurs from valuta where gruppe ='$valutakode' and kurs > 0 and valdate <= '$transdate[$y]' order by valdate desc", __FILE__ . " linje " . __LINE__))) {
 							$dagskurs = $r['kurs'];
 							$chkamount = $kontosum * $dagskurs / 100;
 							$diff = afrund($chkamount - $dkksum, 2);
@@ -1971,7 +1987,7 @@ function kontokort($dato_fra, $dato_til, $konto_fra, $konto_til, $rapportart, $k
 							} else
 								$title = NULL;
 						}
-					} elseif ($y == count($oppId) && abs(intval($tmp)) < 0.01 && abs($dkksum) > 0.01 && $regnslut >= date("Y-m-d")) {
+					} elseif ($regulering && !$difflink && $y == count($oppId) && abs(intval($tmp)) < 0.01 && abs($dkksum) > 0.01 && $regnslut >= date("Y-m-d")) {
 						$title .= "Klik for at regulere værdien i DKK fra " . dkdecimal($dkksum, 2) . " til " . dkdecimal($dkksum + $regulering, 2) . " pr. " . date("d-m-Y");
 						$tmp2 = "<a href=\"../includes/ret_valutadiff.php?bfdate=" . date("Y-m-d") . "&";
 						$tmp2 .= "valuta=$valuta&diff=$regulering&post_id=$oppId[$y]&dato_fra=$dato_fra&dato_til=$dato_til&";
