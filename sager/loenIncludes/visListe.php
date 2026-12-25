@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/loenIncludes/visListe.php --- ver 5.1.0 --- 2026-11-05 ---
+// --- sager/loenIncludes/visListe.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -29,6 +29,8 @@
 // 20260319 LOE Added $categorySum to calculate sum per category for use in ret_loen.php
 // 20261104 CL/MMR SST-943 The empty transport line is not deleted while a save that was stopped for a missing date is shown (new parameter $datoMangler, default false).
 // 20261105 CL/MMR SST-943 The item category clean-up (update varer) is also skipped while a stopped save is shown.
+// 20261225 CL/MMR SST-1315 The saved quantities of the piecework lines are shown with their decimals («2,5»), not cut to whole numbers.
+//                 So the next Gem no longer overwrites them with the cut value.
 
 /**
  * Prints the piecework (akkord) lines of a wage slip for the chosen list type and works out their total.
@@ -97,24 +99,24 @@ function vis_liste($id,$listevalg,$afsluttet,$godkendt,$telt_antal,$datoMangler 
 			$l_id[$x]=$r['id'];
 			$l_vare_id[$x]  = (int)$r['vare_id'];
 			$l_vare_nr[$x]  = $r['varenr'];
-			$l_op[$x]       = (int)$r['op'];
-			$l_ned[$x]      = (int)$r['ned'];
-			$l_op_25[$x]    = (int)$r['op_25'];
-			$l_ned_25[$x]   = (int)$r['ned_25'];
-			$l_op_30[$x]    = (int)$r['op_30'];
-			$l_ned_30[$x]   = (int)$r['ned_30'];
-			$l_op_40[$x]    = (int)$r['op_40'];
-			$l_ned_40[$x]   = (int)$r['ned_40'];
-			$l_op_60[$x]    = (int)$r['op_60'];
-			$l_ned_60[$x]   = (int)$r['ned_60'];
-			$l_op_70[$x]    = (int)$r['op_70'];
-			$l_ned_70[$x]   = (int)$r['ned_70'];
-			$l_op_100[$x]   = (int)$r['op_100'];
-			$l_ned_100[$x]  = (int)$r['ned_100'];
-			$l_op_160[$x]   = (int)$r['op_160'];
-			$l_ned_160[$x]  = (int)$r['ned_160'];
-			$l_op_30m[$x]   = (int)$r['op_30m'];
-			$l_ned_30m[$x]  = (int)$r['ned_30m'];
+			$l_op[$x]       = (float)$r['op'];
+			$l_ned[$x]      = (float)$r['ned'];
+			$l_op_25[$x]    = (float)$r['op_25'];
+			$l_ned_25[$x]   = (float)$r['ned_25'];
+			$l_op_30[$x]    = (float)$r['op_30'];
+			$l_ned_30[$x]   = (float)$r['ned_30'];
+			$l_op_40[$x]    = (float)$r['op_40'];
+			$l_ned_40[$x]   = (float)$r['ned_40'];
+			$l_op_60[$x]    = (float)$r['op_60'];
+			$l_ned_60[$x]   = (float)$r['ned_60'];
+			$l_op_70[$x]    = (float)$r['op_70'];
+			$l_ned_70[$x]   = (float)$r['ned_70'];
+			$l_op_100[$x]   = (float)$r['op_100'];
+			$l_ned_100[$x]  = (float)$r['ned_100'];
+			$l_op_160[$x]   = (float)$r['op_160'];
+			$l_ned_160[$x]  = (float)$r['ned_160'];
+			$l_op_30m[$x]   = (float)$r['op_30m'];
+			$l_ned_30m[$x]  = (float)$r['ned_30m'];
 			$l_pris_op[$x]  = (float)$r['pris_op'];
 			$l_pris_ned[$x] = (float)$r['pris_ned'];
 

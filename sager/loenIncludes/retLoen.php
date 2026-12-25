@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- sager/loenIncludes/retLoen.php --- ver 5.1.1 --- 2026-12-18 ---
+// --- sager/loenIncludes/retLoen.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -53,6 +53,8 @@
 // 20261218 LOE SST-937 The created/transferred/approved/rejected dates go through datotidTilDatoOgTid(), so a text value cannot stop the slip page with a date() TypeError.
 // 20261218 LOE SST-937 (review) The four slip dates are trimmed before the date rows are drawn, so a space-only value omits the row and does not hide the approved date.
 // 20261218 LOE SST-937 (review) The trimmed dates are display-only ($visOprettet, $visAfsluttet, $visGodkendt, $visAfvist), so the rest of the page still uses the stored values.
+// 20261225 CL/MMR SST-1315 Gem keeps decimal quantities on the piecework lines (Op, Ned and the surcharge columns), as the columns hold three decimals.
+//                 Before, an (int) cast cut «2,5» to 2, so the slip paid for less than was typed.
 
 function ret_loen() {
 	global $brugernavn;
@@ -521,24 +523,24 @@ function ret_loen() {
 				}
 			}
 			for ($x=0;$x<count($vare_id);$x++) {
-				$op[$x]      = (int)str_replace(",",".",if_isset($op[$x],0));
-				$ned[$x]     = (int)str_replace(",",".",if_isset($ned[$x],0));
-				$op_25[$x]   = (int)str_replace(",",".",if_isset($op_25[$x],0));
-				$ned_25[$x]  = (int)str_replace(",",".",if_isset($ned_25[$x],0));
-				$op_30[$x]   = (int)str_replace(",",".",if_isset($op_30[$x],0));
-				$ned_30[$x]  = (int)str_replace(",",".",if_isset($ned_30[$x],0));
-				$op_40[$x]   = (int)str_replace(",",".",if_isset($op_40[$x],0));
-				$ned_40[$x]  = (int)str_replace(",",".",if_isset($ned_40[$x],0));
-				$op_60[$x]   = (int)str_replace(",",".",if_isset($op_60[$x],0));
-				$ned_60[$x]  = (int)str_replace(",",".",if_isset($ned_60[$x],0));
-				$op_70[$x]   = (int)str_replace(",",".",if_isset($op_70[$x],0));
-				$ned_70[$x]  = (int)str_replace(",",".",if_isset($ned_70[$x],0));
-				$op_100[$x]  = (int)str_replace(",",".",if_isset($op_100[$x],0));
-				$ned_100[$x] = (int)str_replace(",",".",if_isset($ned_100[$x],0));
-				$op_160[$x]  = (int)str_replace(",",".",if_isset($op_160[$x],0));
-				$ned_160[$x] = (int)str_replace(",",".",if_isset($ned_160[$x],0));
-				$op_30m[$x]  = (int)str_replace(",",".",if_isset($op_30m[$x],0));
-				$ned_30m[$x] = (int)str_replace(",",".",if_isset($ned_30m[$x],0));
+				$op[$x]      = (float)str_replace(",",".",if_isset($op[$x],0));
+				$ned[$x]     = (float)str_replace(",",".",if_isset($ned[$x],0));
+				$op_25[$x]   = (float)str_replace(",",".",if_isset($op_25[$x],0));
+				$ned_25[$x]  = (float)str_replace(",",".",if_isset($ned_25[$x],0));
+				$op_30[$x]   = (float)str_replace(",",".",if_isset($op_30[$x],0));
+				$ned_30[$x]  = (float)str_replace(",",".",if_isset($ned_30[$x],0));
+				$op_40[$x]   = (float)str_replace(",",".",if_isset($op_40[$x],0));
+				$ned_40[$x]  = (float)str_replace(",",".",if_isset($ned_40[$x],0));
+				$op_60[$x]   = (float)str_replace(",",".",if_isset($op_60[$x],0));
+				$ned_60[$x]  = (float)str_replace(",",".",if_isset($ned_60[$x],0));
+				$op_70[$x]   = (float)str_replace(",",".",if_isset($op_70[$x],0));
+				$ned_70[$x]  = (float)str_replace(",",".",if_isset($ned_70[$x],0));
+				$op_100[$x]  = (float)str_replace(",",".",if_isset($op_100[$x],0));
+				$ned_100[$x] = (float)str_replace(",",".",if_isset($ned_100[$x],0));
+				$op_160[$x]  = (float)str_replace(",",".",if_isset($op_160[$x],0));
+				$ned_160[$x] = (float)str_replace(",",".",if_isset($ned_160[$x],0));
+				$op_30m[$x]  = (float)str_replace(",",".",if_isset($op_30m[$x],0));
+				$ned_30m[$x] = (float)str_replace(",",".",if_isset($ned_30m[$x],0));
 
 #cho "$enhed_id[$x] Op $op[$x] Ned $ned[$x]<br>";
 
