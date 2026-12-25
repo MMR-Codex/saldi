@@ -50,8 +50,8 @@
 // 20261113 CL/LH SST-1012 The refusal alerts for a delete are translated and shown correctly on a LATIN9 regnskab.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261119 CL/LH SST-1012 An edited refusal text with two %s or a stray % no longer stops the page: sprintf() falls back to str_replace().
-// 20261225 CL/MMR SST-1268 An account name (and the other text fields) with an apostrophe is saved: db_escape_string() instead of addslashes(), which PostgreSQL does not read as an escape.
-//                 A refused save shows the name as typed.
+// 20261225 CL/MMR SST-1268 Gem moved into saveAccountCard() (chartOfAccountIncludes/accountSave.php), which escapes with db_escape_string(), so an account name with an apostrophe is saved.
+//                 A refused save shows what was typed, the name HTML-encoded.
 @session_start();
 $s_id = session_id();
 $title = "Kontokort";
@@ -82,6 +82,11 @@ $fromSettings = settings_opened_from_settings(); // opened from Indstillinger: t
 $settingsMarker = $fromSettings ? '&settings=1' : ''; // on the page's own links
 
 require_once __DIR__ . '/chartOfAccountIncludes/accountDelete.php';
+require_once __DIR__ . '/chartOfAccountIncludes/accountSave.php';
+/**
+ * @var string $charset The page's charset, from includes/online.php
+ * @var string $regnaar The fiscal year in use (grupper RA kodenr), from includes/online.php
+ */
 
 $genvej = $kontotype = NULL; # ellers hentes typen fra connect.php  
 /*
@@ -136,164 +141,41 @@ if (isset($_POST['slet'])) {
 	$deleteResult = deleteAccountAction((int)$_POST['id'], $kontonr, $regnaar);
 	$id = $deleteResult['nextId'];
 } elseif (isset($_POST['gem'])) {
-	$id = $_POST['id'];
-	$kontonr = (int) $_POST['kontonr'];
-	if ($id > 0) {
-		$orig = db_fetch_array(db_select("select kontonr from kontoplan where id = '$id'", __FILE__ . " linje " . __LINE__));
-		if ($orig && (int)$orig['kontonr'] !== $kontonr) {
-			$id = '';
-		}
+	$saved = saveAccountCard($_POST, $regnaar, $settingsMarker);
+	if ($saved['refusal'] && $saved['refusal']['kind'] === 'body') {
+		print "<BODY onLoad=\"javascript:alert('" . $saved['refusal']['text'] . "')\">";
+	} elseif ($saved['refusal']) {
+		alert($saved['refusal']['text']);
 	}
-	$map_to = (int) $_POST['map_to'];
-	$beskrivelse = (string)if_isset($_POST['beskrivelse'], '');
-	$beskrivelseSql = db_escape_string($beskrivelse);
-	$kontotype = db_escape_string(if_isset($_POST['kontotype']));
-	#	$katagori=if_isset($_POST['katagori']);
-	$moms = db_escape_string(if_isset($_POST['moms']));
-	$fra_kto = if_isset($_POST['fra_kto']) * 1;
-	$til_kto = if_isset($_POST['kontonr']);
-	$saldo = if_isset($_POST['saldo']);
-	$valuta = db_escape_string(if_isset($_POST['valuta']));
-	$ny_valuta = db_escape_string(if_isset($_POST['ny_valuta']));
-	$genvej = db_escape_string(if_isset($_POST['genvej']));
-	$lukket = db_escape_string(if_isset($_POST['lukket']));
-
-	$regnaar_return = if_isset($_POST['regnaar']);
-	$maaned_fra = if_isset($_POST['maaned_fra']);
-	$maaned_til = if_isset($_POST['maaned_til']);
-	$aar_fra = if_isset($_POST['aar_fra']);
-	$aar_til = if_isset($_POST['aar_til']);
-	$dato_fra = if_isset($_POST['dato_fra']);
-	$dato_til = if_isset($_POST['dato_til']);
-	$konto_fra = if_isset($_POST['konto_fra']);
-	$konto_til = if_isset($_POST['konto_til']);
-	$rapportart = if_isset($_POST['rapportart']);
-
-	if ($kontotype != 'Z' && $kontotype != 'R') {
-		$fra_kto = 0;
-		$til_kto = 0;
-	}
-	if (!$valuta)
-		$valuta = 'DKK';
-	if (!$ny_valuta)
-		$ny_valuta = 'DKK';
-	if ($ny_valuta != $valuta) {
-		$dd = date("Y-m-d");
-		#		if ($saldo) {
-		if ($valuta == 'DKK') {
-			$valutakode = 0;
-			$kurs = 100;
-		} else {
-			$qtxt = "select kodenr from grupper where art='VK' and box1 = '$valuta'";
-			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-			$valutakode = $r['kodenr'];
-			$qtxt = "select kurs from valuta where gruppe='$valutakode' and valdate <= '$dd' ";
-			$qtxt .= "order by valuta.valdate desc limit 1";
-			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-			if ($r['kurs']) {
-				$kurs = $r['kurs'];
-			}
-		}
-		if ($ny_valuta == 'DKK') {
-			$ny_valutakode = 0;
-			$ny_kurs = 100;
-		} else {
-			$qtxt = "select kodenr from grupper where art='VK' and box1 = '$ny_valuta'";
-			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-			$ny_valutakode = $r['kodenr'] * 1;
-			$qtxt = "select kurs from valuta where gruppe='$ny_valutakode' and valdate <= '$dd' ";
-			$qtxt .= "order by valuta.valdate desc limit 1";
-			$r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__));
-			if ($r['kurs']) {
-				$ny_kurs = $r['kurs'];
-			}
-		}
-		$qtxt = "update kontoplan set valuta ='$ny_valutakode', valutakurs='$ny_kurs' where id = '$id'";
-		db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-		#		}
-	}
-	if ($kontotype == 'Overskrift') {
-		$kontotype = 'H';
-		$moms = "";
-	} elseif ($kontotype == 'Drift')
-		$kontotype = 'D';
-	elseif ($kontotype == 'Status')
-		$kontotype = 'S';
-	elseif ($kontotype == 'Lukket')
-		$kontotype = 'L';
-	elseif ($kontotype == 'Sum') {
-		$kontotype = 'Z';
-		$moms = "";
-	} elseif ($kontotype == 'Resultat') {
-		$kontotype = 'R';
-		$moms = "";
-	} elseif ($kontotype == 'Sideskift')
-		$kontotype = 'X';
-
-	if ($kontonr < 1)
-		print "<BODY onLoad=\"javascript:alert('Kontonummer skal v&aelig;re et positivt heltal')\">";
-	elseif (!$id) {
-		$qtxt = "select id from kontoplan where kontonr = $kontonr and regnskabsaar = '$regnaar'";
-		if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-			print "<BODY onLoad=\"javascript:alert('Der findes allerede en konto med nr: $kontonr')\">";
-			$id = 0;
-		} else {
-			$x = 0;
-			$q = db_select("select kodenr from grupper where art = 'RA' order by kodenr", __FILE__ . " linje " . __LINE__);
-			while ($r = db_fetch_array($q)) {
-				if ($r['kodenr'] >= $x)
-					$x = $r['kodenr'];
-			}
-			for ($y = $regnaar; $y <= $x; $y++) {
-				$qtxt = "select id from kontoplan where kontonr = $kontonr and regnskabsaar = '$y'";
-				$q = db_select($qtxt, __FILE__ . " linje " . __LINE__);
-				if (!$r = db_fetch_array($q)) {
-					$qtxt = "insert into kontoplan (kontonr, beskrivelse, kontotype, primo, regnskabsaar,";
-					$qtxt .= "genvej,valuta,valutakurs)";
-					$qtxt .= "values ($kontonr, '$beskrivelseSql', '$kontotype', '0', '$y', '$genvej','0','100')";
-					db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-				}
-			}
-			$qtxt = "select id from kontoplan where kontonr = $kontonr and regnskabsaar = '$regnaar'";
-			($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) ? $id = $r['id'] : $id = 0;
-		}
-	}
-	if ($id > 0) {
-		if (!$fra_kto)
-			$fra_kto = 0;
-		if (!$til_kto)
-			$til_kto = 0;
-		$qtxt = "select id from kontoplan where kontonr = $kontonr and regnskabsaar = '$regnaar' and id!='$id'";
-		if ($r = db_fetch_array(db_select($qtxt, __FILE__ . " linje " . __LINE__))) {
-			alert("Der findes allerede en konto med nr: $kontonr");
-		} else {
-			$qtxt = "update kontoplan set kontonr = $kontonr, beskrivelse = '$beskrivelseSql', kontotype = '$kontotype', ";
-			$qtxt .= "moms = '$moms', fra_kto = '$fra_kto', til_kto = '$til_kto', genvej='$genvej', lukket = '$lukket', ";
-			$qtxt .= "map_to = '$map_to' where id = '$id'";
-			db_modify($qtxt, __FILE__ . " linje " . __LINE__);
-		}
-	}
-	genberegn($regnaar);
-
-	if ($id > 0) {
-		$redirect_url = "kontokort.php?id=" . intval($id) . $settingsMarker;
-		if ($regnaar_return) $redirect_url .= "&regnaar="    . urlencode($regnaar_return);
-		if ($maaned_fra)     $redirect_url .= "&maaned_fra=" . urlencode($maaned_fra);
-		if ($maaned_til)     $redirect_url .= "&maaned_til=" . urlencode($maaned_til);
-		if ($aar_fra)        $redirect_url .= "&aar_fra="    . urlencode($aar_fra);
-		if ($aar_til)        $redirect_url .= "&aar_til="    . urlencode($aar_til);
-		if ($dato_fra)       $redirect_url .= "&dato_fra="   . urlencode($dato_fra);
-		if ($dato_til)       $redirect_url .= "&dato_til="   . urlencode($dato_til);
-		if ($konto_fra)      $redirect_url .= "&konto_fra="  . urlencode($konto_fra);
-		if ($konto_til)      $redirect_url .= "&konto_til="  . urlencode($konto_til);
-		if ($rapportart)     $redirect_url .= "&rapportart=" . urlencode($rapportart);
-		print "<meta http-equiv='refresh' content='0; URL=$redirect_url'>";
+	if ($saved['redirect'] !== null) {
+		print "<meta http-equiv='refresh' content='0; URL=" . $saved['redirect'] . "'>";
 		exit;
 	}
+	// a refused save draws the form again with what was typed (the name as typed, for the value attribute)
+	$id = $saved['id'];
+	$kontonr = $saved['kontonr'];
+	$map_to = $saved['map_to'];
+	$beskrivelse = htmlentities($saved['beskrivelse'], ENT_COMPAT, $charset);
+	$kontotype = $saved['kontotype'];
+	$moms = $saved['moms'];
+	$fra_kto = $saved['fra_kto'];
+	$til_kto = $saved['til_kto'];
+	$saldo = $saved['saldo'];
+	$valuta = $saved['valuta'];
+	$genvej = $saved['genvej'];
+	$lukket = $saved['lukket'];
+	$regnaar_return = $saved['back']['regnaar'];
+	$maaned_fra = $saved['back']['maaned_fra'];
+	$maaned_til = $saved['back']['maaned_til'];
+	$aar_fra = $saved['back']['aar_fra'];
+	$aar_til = $saved['back']['aar_til'];
+	$dato_fra = $saved['back']['dato_fra'];
+	$dato_til = $saved['back']['dato_til'];
+	$konto_fra = $saved['back']['konto_fra'];
+	$konto_til = $saved['back']['konto_til'];
+	$rapportart = $saved['back']['rapportart'];
 }
 // Only the account load below sets these, and a refused save (number below 1 or taken) draws the form without it:
-// a refused save draws the form again with the name as typed; a saved account reads it below.
-if (isset($_POST['gem'])) $beskrivelse = htmlentities((string)$beskrivelse, ENT_COMPAT, $charset);
 // an account that is not saved has no neighbours, no Slet and no balance (a rate of 0 leaves the Saldo row empty).
 $previousPage = $nextPage = $slet = $valutakurs = 0;
 if ($id > 0) {

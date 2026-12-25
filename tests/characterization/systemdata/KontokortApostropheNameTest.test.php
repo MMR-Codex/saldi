@@ -5,18 +5,22 @@
 //
 // The card escaped its text fields with addslashes(). PostgreSQL reads a backslash in an ordinary string literally
 // (standard_conforming_strings, on by default), so the apostrophe in "Peter\'s" still ended the string: Gem on a new
-// account or on a renamed one showed "Uforudset hændelse" and nothing was saved. The fields are now escaped with
-// db_escape_string(), the escape of the connected database, and a refused save draws the form again with the name
-// as it was typed.
+// account or on a renamed one showed "Uforudset hændelse" and nothing was saved. The save (saveAccountCard(),
+// systemdata/chartOfAccountIncludes/accountSave.php) now escapes with db_escape_string(), the escape of the connected
+// database, and a refused save draws the form again with the name as it was typed. The name is stored with its
+// backslashes doubled, as addslashes() stored it on PostgreSQL, because the card shows it through stripslashes().
 //
 // Pins: a new account and a renamed account are saved with an apostrophe (and a double quote and an ampersand) in
 // the name exactly as typed, and the card shows that name again; a refused save (number taken) shows the name as
-// typed, without a backslash or a doubled apostrophe, and creates nothing.
+// typed, without a backslash or a doubled apostrophe, and creates nothing; a backslash (one, two, next to quotes)
+// survives create, reopen and an unchanged Gem, also on an account stored by the old code; a normal Gem raises no
+// warning from the save.
 //
 // Requires the docker-compose stack - skips cleanly otherwise.
 //
 // History:
 // 20261225 CL/MMR SST-1268 Created.
+// 20261225 CL/MMR SST-1268 Backslashes, an account stored by the old code, and no warnings from the save (Codex round 1).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -96,5 +100,68 @@ final class KontokortApostropheNameTest extends CharacterizationTestCase
             (int)self::one('SELECT count(*) AS n FROM kontoplan WHERE beskrivelse LIKE $1', ['%Peter%s konto'])['n'],
             'nothing is created'
         );
+    }
+
+    /** The name the card shows in Kontonavn, decoded as the browser posts it back. */
+    private function shownName(string $id): string
+    {
+        $card = $this->page('id=' . $id);
+        $this->assertSame(1, preg_match('/name=beskrivelse value="([^"]*)"/', $card['html'], $m), 'the card shows Kontonavn');
+        return html_entity_decode($m[1], ENT_QUOTES, 'UTF-8');
+    }
+
+    /** @return array<string, array{string}> */
+    public static function backslashNames(): array
+    {
+        return [
+            'one backslash' => ['Nord\\Syd'],
+            'two backslashes' => ['Nord\\\\Syd'],
+            'backslash, apostrophe and quotes' => ['A\\\'B "C" \\'],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('backslashNames')]
+    public function test_a_backslash_survives_create_reopen_and_an_unchanged_save(string $typed): void
+    {
+        $kontonr = $this->nextNumber();
+        $name = Fixtures::TAG . ' ' . $typed;
+
+        $out = $this->save('', $kontonr, $name);
+
+        $this->assertStringNotContainsString('Uforudset h', $out['html'], 'no database error');
+        $row = self::one('SELECT id, beskrivelse FROM kontoplan WHERE kontonr = $1 AND regnskabsaar = $2', [$kontonr, self::$regnaar]);
+        $this->assertSame(str_replace('\\', '\\\\', $name), $row['beskrivelse'], 'stored with its backslashes doubled, as addslashes() stored it');
+        $this->assertSame($name, $this->shownName((string)$row['id']), 'the card shows the name as typed');
+
+        $this->save((string)$row['id'], $kontonr, $this->shownName((string)$row['id'])); // Gem without changing anything
+
+        $this->assertSame($row['beskrivelse'], self::one('SELECT beskrivelse FROM kontoplan WHERE id = $1', [$row['id']])['beskrivelse'], 'an unchanged Gem keeps it');
+        $this->assertSame($name, $this->shownName((string)$row['id']));
+    }
+
+    public function test_an_account_stored_by_the_old_code_keeps_its_backslash(): void
+    {
+        $kontonr = $this->nextNumber();
+        $this->save('', $kontonr, Fixtures::TAG . ' old');
+        $id = (string)self::one('SELECT id FROM kontoplan WHERE kontonr = $1 AND regnskabsaar = $2', [$kontonr, self::$regnaar])['id'];
+        $stored = Fixtures::TAG . ' Gl\\\\Syd'; // what addslashes() wrote on PostgreSQL for "Gl\Syd"
+        self::rows('UPDATE kontoplan SET beskrivelse = $1 WHERE id = $2', [$stored, $id]);
+
+        $this->assertSame(Fixtures::TAG . ' Gl\\Syd', $this->shownName($id));
+        $this->save($id, $kontonr, $this->shownName($id));
+        $this->assertSame($stored, self::one('SELECT beskrivelse FROM kontoplan WHERE id = $1', [$id])['beskrivelse']);
+    }
+
+    public function test_a_normal_save_raises_no_warning_from_the_save(): void
+    {
+        $out = $this->save('', $this->nextNumber(), Fixtures::TAG . ' plain warnings');
+
+        $own = array_values(array_filter(
+            $out['warnings'],
+            // the save's own fields; the page's legacy reads before it (GET id, includes/online.php) are not part of the save
+            static fn(string $w): bool => str_contains($w, 'accountSave.php') || str_contains($w, 'addslashes')
+                || (str_starts_with($w, 'includes/db_query.php:') && str_contains($w, 'Passing null'))
+        ));
+        $this->assertSame([], $own);
     }
 }
