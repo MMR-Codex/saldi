@@ -289,6 +289,7 @@
 // 20261225 CL/MMR SST-1267 A new line keeps an apostrophe in Fakturanr.: opdater() inserts the escaped invoice number, as the update of a saved line does.
 // 20261225 CL/MMR SST-1291 "=" copies the line above as typed, not its values escaped for SQL, so an apostrophe is no longer saved doubled; "=>" and "<=" likewise in Beskrivelse and Fakturanr.
 //                 The clean-ups that drop a line repeating the line above compare Beskrivelse as typed and keep a line with data of its own (kkLineHasOwnData()).
+//                 A staged line shown for correction reads no balance it does not have.
 
 
 require_once __DIR__ . '/kassekladde_includes/journalHistory.php';
@@ -3758,7 +3759,7 @@ if ($kladde_id) {
 		$stored_kreditvat = get_saved_vat_code($row, 'kreditvat');
 		$kreditvat[$x] = normalize_vat_code($stored_kreditvat, $vat_codes);
 		$faktura[$x] = htmlentities($row['faktura'], ENT_QUOTES, $charset);
-		$saldo[$x] = $row['saldo'];
+		$saldo[$x] = ifset($row, 'saldo', 0); // SST-1291 a staged line (tmpkassekl) has no balance
 		$momsfri[$x] = $row['momsfri'];
 		$afd[$x] = $row['afd'];
 		if ($fejl)

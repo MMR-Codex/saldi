@@ -16,6 +16,11 @@
 //
 // Prints CHARTEST_SAVE_DONE on stdout if the include ran to completion.
 // (Some page branches exit() before that - the test asserts on DB state.)
+//
+// With CHARTEST_ALL_WARNINGS=1 in the environment every PHP warning and notice is written to stderr.
+//
+// History:
+// 20261225 CL/MMR SST-1291 CHARTEST_ALL_WARNINGS: all warnings to stderr, for a test that checks the page raises none.
 
 if ($argc < 4) {
     fwrite(STDERR, "usage: php run_kassekladde_save.php <session_id> <kladde_id> <json post>\n");
@@ -30,6 +35,10 @@ if (!is_array($post)) {
 }
 
 error_reporting(E_ERROR | E_PARSE); // the legacy page is warning-noisy; keep child output usable
+if (getenv('CHARTEST_ALL_WARNINGS') === '1') {
+    error_reporting(E_ALL);
+    ini_set('display_errors', 'stderr');
+}
 
 $_SERVER['REQUEST_URI'] = '/saldi/finans/kassekladde.php';
 $_SERVER['PHP_SELF'] = '/saldi/finans/kassekladde.php';
