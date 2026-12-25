@@ -14,6 +14,7 @@
 // History:
 // 20261225 CL/MMR SST-1304 Created.
 // 20261225 CL/MMR SST-1304 A year switch between drawing and saving the form (review round 1).
+// 20261225 CL/MMR SST-1304 A form drawn before the update (no localPriceYear, Pris always with 25 %) saved after it (review round 2).
 
 declare(strict_types=1);
 
@@ -226,5 +227,41 @@ final class PosMenuItemButtonVatTest extends CharacterizationTestCase
         $fields['localPrice'] = '150,00';
         $this->inYear($other, fn() => $this->page('', http_build_query($fields)));
         $this->assertSame(120.00, $this->price($item['id']), '150,00 typed with the 25 % the form showed');
+    }
+
+    /**
+     * A form drawn before the update has no localPriceYear and showed Pris with 25 % for every item; saved unchanged
+     * after the update it keeps the price, also for a VAT-free item or one with 12 %.
+     *
+     * @return array<string, array{0: bool, 1: float}>
+     */
+    public static function itemsOfEachRate(): array
+    {
+        return ['VAT-free' => [true, 25.0], '12 %' => [false, 12.0], '25 %' => [false, 25.0]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('itemsOfEachRate')]
+    public function testAnUnchangedFormDrawnBeforeTheUpdateKeepsThePrice(bool $vatFree, float $rate): void
+    {
+        [$salesAccount] = self::$fx->vatSalesAccountAt($rate);
+        $item = $this->itemInGroup($salesAccount, $vatFree);
+        $this->button(2, 3, $item);
+        $fields = $this->form(2, 3);
+        unset($fields['localPriceYear']); // the form as the page drew it before the update
+        $fields['localPrice'] = '125,00';  // and with 25 % for every item
+        $this->page('', http_build_query($fields));
+        $this->assertSame(100.00, $this->price($item['id']), 'OK on the old form keeps the price');
+    }
+
+    public function testAPriceTypedInAFormDrawnBeforeTheUpdateIsSavedWithTheOld25Percent(): void
+    {
+        [$salesAccount] = self::$fx->vatSalesAccountAt(25);
+        $item = $this->itemInGroup($salesAccount, true);
+        $this->button(3, 3, $item);
+        $fields = $this->form(3, 3);
+        unset($fields['localPriceYear']);
+        $fields['localPrice'] = '150,00';
+        $this->page('', http_build_query($fields));
+        $this->assertSame(120.00, $this->price($item['id']), 'the old form showed 25 %, so 150,00 typed there is saved as before');
     }
 }
