@@ -12,12 +12,15 @@
 //
 // argv: 1 = session id (must match the seeded online row)
 //       2 = JSON object {"get": {...}, "post": {...}}
+//       3 = optional: the installation's charset, e.g. "LATIN9", to run the
+//           page as on such an installation (support/ConnectEncodingStream.php)
 //
 // The page's output goes to stdout, followed by CHARTEST_PAGE_DONE if the
 // include ran to completion.
 //
 // History:
 // 20261225 CL/MMR SST-1276 Created for OpenpostSplitPaymentTest.
+// 20261225 CL/MMR SST-1276 A third argument runs the page as on a LATIN9 installation (Codex round 1).
 
 if ($argc < 3) {
     fwrite(STDERR, "usage: php run_udlign_openpost_page.php <session_id> <request json>\n");
@@ -41,6 +44,11 @@ $_SERVER['HTTP_USER_AGENT'] = 'chartest';
 $_GET = isset($request['get']) && is_array($request['get']) ? $request['get'] : array();
 $_POST = isset($request['post']) && is_array($request['post']) ? $request['post'] : array();
 $_REQUEST = array_merge($_GET, $_POST);
+
+if (($argv[3] ?? '') !== '') {
+    require_once __DIR__ . '/ConnectEncodingStream.php';
+    ConnectEncodingStream::register(dirname(__DIR__, 3) . '/includes/connect.php', $argv[3]);
+}
 
 ini_set('session.save_path', sys_get_temp_dir());
 session_id($sessionId); // the page's @session_start() picks this id up -> online row matches

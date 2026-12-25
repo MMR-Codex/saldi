@@ -10,8 +10,13 @@
 //
 // Requires the docker-compose stack - skips cleanly otherwise.
 //
+// The copied text is escaped as it comes from the database, without a second
+// conversion: on a LATIN9 installation, text whose bytes also read as UTF-8
+// ("PÃ©", "10×²") must reach the rest unchanged.
+//
 // History:
 // 20261225 CL/MMR SST-1276 Created.
+// 20261225 CL/MMR SST-1276 The rest keeps text and project byte for byte on a LATIN9 installation (Codex round 1).
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/PageForm.php';
@@ -20,22 +25,24 @@ final class OpenpostSplitPaymentTest extends CharacterizationTestCase
 {
     /**
      * Open Udlign for one post, lower the amount in its form and press Opdater, as the browser does.
+     * $charset runs the page as on an installation of that charset ('' = the stack's own).
      *
      * @param array<string,mixed> $post the anchor post row
      * @return array{exit:int, stdout:string, stderr:string}
      */
-    private static function splitTo(array $post, string $belob): array
+    private static function splitTo(array $post, string $belob, string $charset = ''): array
     {
         $page = self::runChild('run_udlign_openpost_page.php', [
             CharacterizationEnv::sessionId(),
             json_encode(['get' => ['post_id' => (string)$post['id']]]),
+            $charset,
         ]);
         $fields = PageForm::fields($page['stdout'], 'alignOpenpost');
         self::assertArrayHasKey('belob', $fields, 'the form offers the amount to split');
         $fields['belob'] = $belob;
         $fields['submit'] = 'Opdater';
         parse_str(http_build_query($fields), $form);
-        return self::runChild('run_udlign_openpost_page.php', [CharacterizationEnv::sessionId(), json_encode(['post' => $form])]);
+        return self::runChild('run_udlign_openpost_page.php', [CharacterizationEnv::sessionId(), json_encode(['post' => $form]), $charset]);
     }
 
     /** A payment of 1000,00 on a debtor, with the given text and project. */
@@ -88,5 +95,21 @@ final class OpenpostSplitPaymentTest extends CharacterizationTestCase
         $this->assertEqualsWithDelta(-750.00, (float)$posts[1]['amount'], 0.001);
         $this->assertSame('Indbetaling 42', $posts[1]['beskrivelse']);
         $this->assertEqualsWithDelta(-1000.00, self::sumOf($posts, 'amount'), 0.001, 'the split keeps the total');
+    }
+
+    public function test_the_rest_keeps_text_and_project_unchanged_on_a_latin9_installation(): void
+    {
+        $post = self::payment("10×² O'Brien", 'PÃ©');
+
+        $res = self::splitTo($post, '-600,00', 'LATIN9');
+
+        $this->assertStringContainsString('CHARTEST_PAGE_DONE', $res['stdout'], "the page stopped:\n" . substr($res['stdout'], 0, 2000));
+        $posts = self::postsOf($post);
+        $this->assertCount(2, $posts, 'the rest is written as a new open post');
+        foreach ($posts as $i => $row) {
+            $this->assertSame(bin2hex("10×² O'Brien"), bin2hex($row['beskrivelse']), "post $i keeps the text byte for byte");
+            $this->assertSame(bin2hex('PÃ©'), bin2hex($row['projekt']), "post $i keeps the project byte for byte");
+        }
+        $this->assertEqualsWithDelta(-400.00, (float)$posts[1]['amount'], 0.001);
     }
 }
