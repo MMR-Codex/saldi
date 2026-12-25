@@ -377,12 +377,14 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 
 	$fp = fopen("$filnavn", "r");
 	if ($fp) {
-		if ($splitter == 'Komma')
+		$splittegn = ''; // SST-1293 no separator found in the file: set, as the line reading below uses it
+		if ($splitter == 'Komma') {
 			$splittegn = ",";
-		elseif ($splitter == 'Semikolon')
+		} elseif ($splitter == 'Semikolon') {
 			$splittegn = ";";
-		elseif ($splitter == 'Tabulator')
+		} elseif ($splitter == 'Tabulator') {
 			$splittegn = chr(9);
+		}
 
 		$y = 0;
 		$feltantal = 0;
@@ -512,23 +514,30 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 	if (!in_array('bilag', $feltnavn))
 		print "<td><span title='" . findtekst(1404, $sprog_id) . "'><input class=\"inputbox\" type=text size=4 name=bilag value=$bilag></span></td>";
 	for ($y = 0; $y <= $feltantal; $y++) {
-		if ($feltnavn[$y] == 'bilag' || $feltnavn[$y] == 'afd' || strstr($feltnavn[$y], 'beløb')) {
+		// SST-1293 a column without a choice yet (e.g. one more column than the saved choice) is empty
+		$navn = (string)ifset($feltnavn, $y, '');
+		if ($navn == 'bilag' || $navn == 'afd' || strstr($navn, 'beløb')) {
 			print "<td align=right><select name=\"feltnavn[$y]\">\n";
 			#	elseif (!$feltnavn[$y]) print "<td><select>\n";
-		} else
+		} else {
 			print "<td align=center><select name=\"feltnavn[$y]\">\n";
-		if (!$feltnavn[$y])
+		}
+		if (!$navn) {
 			print "<option></option>\n";
-		for ($f = 0; $f < count($fieldnames); $f++) {
-			if ($feltnavn[$y] == $fieldnames[$f])
-				print "<option \"align=right\" value='$fieldnames[$f]'>$fieldnames[$f]</option>\n";
 		}
 		for ($f = 0; $f < count($fieldnames); $f++) {
-			if ($feltnavn[$y] != $fieldnames[$f])
+			if ($navn == $fieldnames[$f]) {
 				print "<option \"align=right\" value='$fieldnames[$f]'>$fieldnames[$f]</option>\n";
+			}
 		}
-		if ($feltnavn[$y])
+		for ($f = 0; $f < count($fieldnames); $f++) {
+			if ($navn != $fieldnames[$f]) {
+				print "<option \"align=right\" value='$fieldnames[$f]'>$fieldnames[$f]</option>\n";
+			}
+		}
+		if ($navn) {
 			print "<option></option>\n";
+		}
 		print "</select></td>";
 	}
 	if (!in_array('beløb', $feltnavn) && !in_array('debet(beløb)', $feltnavn) && !in_array('kredit(beløb)', $feltnavn)) {
@@ -543,8 +552,12 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 		while ($linje = fgets($fp)) {
 			#	while (!feof($fp)) {
 			$skriv_linje = 0;
-			// SST-1293 keep a tab that starts the line (an empty first cell); spaces and the line end go as before
+			// SST-1293 keep a tab that starts the line (an empty first cell); spaces and the line end go as before.
+			// A line of only separators has no cells: it is not shown (Flyt skips it too)
 			$linje = ltrim(rtrim($linje), " \0\x0B");
+			if ($linje === '') {
+				continue;
+			}
 			if ($linje !== '') {
 				$x++;
 				$skriv_linje = 1;

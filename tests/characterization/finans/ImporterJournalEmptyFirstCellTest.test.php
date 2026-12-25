@@ -17,6 +17,7 @@
 // 20261225 CL/MMR SST-1293 Created.
 // 20261225 CL/MMR SST-1293 Codex round 1: spaces before a quoted first cell, a quoted cell with a separator after the empty one, adjacent quoted cells.
 //                 Every Vis cell and every stored value are checked.
+// 20261225 CL/MMR SST-1293 Codex round 2: lines of only separators, alone and between lines, are skipped and shown once at most.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -145,5 +146,20 @@ final class ImporterJournalEmptyFirstCellTest extends CharacterizationTestCase
 		$cells = self::visRow($result['shown'], $needle);
 		self::assertNotNull($cells, 'Vis shows the line');
 		self::assertSame($shown, array_slice($cells, 1), 'Vis shows every cell in its own column');
+	}
+
+	public function testLinesOfOnlySeparatorsAreSkipped(): void
+	{
+		$file = ";;;;;\n"
+			. "F-1;" . self::day(1) . ";med fakturanr;1010;1020;100,00\n"
+			. ";;;;;\n"
+			. ";" . self::day(2) . ";uden fakturanr;1010;1020;50,00\n";
+		$result = self::import($file, 'Semikolon');
+		$this->assertBothLines($result, 'uden fakturanr');
+		self::assertSame(1, substr_count($result['shown'], '>med fakturanr&nbsp;<'), 'Vis shows the first line once');
+		self::assertSame(1, substr_count($result['shown'], '>uden fakturanr&nbsp;<'), 'Vis shows the second line once');
+
+		$only = self::import(";;;;;\n", 'Semikolon');
+		self::assertSame([], $only['lines'], 'a file of only separators imports nothing');
 	}
 }
