@@ -28,7 +28,7 @@
 //                An end time on minute 59 always gets second 59, and a no-break space in an ISO-8859-1 cell is read as a space.
 //                Codex review 2: every non-blank line is a row (a quoted first cell is no longer lost), and a header label keeps its digits (SKU123 is an item).
 //                A whole number such as 123.0 or 1E+05 still finds 000123 or 100000 when only one item matches; itemImportInvalidNumberField() names the field the import's number check rejects.
-// 20261225 CL/MMR SST-1274 itemImportDecimalFields(): forhold, indhold, campaign_cost, tier_price and the colli columns are number fields too, so a text cell is listed.
+// 20261225 CL/MMR SST-1274 itemImportDecimalFields() and itemImportDecimalCell(): forhold, indhold, campaign_cost, tier_price and the colli columns are read as campaignImportAmount() reads a price (an empty cell as 0); a cell it refuses is named by itemImportInvalidNumberField().
 
 /**
  * One line of the import file in the page's character set, without a UTF-8 byte order mark.
@@ -208,13 +208,25 @@ function itemImportIsHeader($varenrCell) {
 }
 
 /**
- * The other number columns of varer the import can map (all numeric in the database). A cell is read as the number
- * fields above are: a Danish decimal comma and thousands points (89,95 or 1.234,50) or a plain number, an empty cell as 0.
+ * The other number columns of varer the import can map (all numeric in the database), read by itemImportDecimalCell().
  *
  * @return string[]
  */
 function itemImportDecimalFields() {
 	return array('forhold', 'indhold', 'campaign_cost', 'tier_price', 'open_colli_price', 'colli', 'outer_colli', 'outer_colli_price');
+}
+
+/**
+ * Reads a cell of one of itemImportDecimalFields(). An empty cell is 0; otherwise the cell must be a number as
+ * campaignImportAmount() reads a price ("89,95", "1.234,50", "1.299", "89.95", "1,234.50"), so "12,3,4", "1.2.3",
+ * a negative number or text is refused instead of guessed.
+ *
+ * @param string|null $text The cell text.
+ * @return float|null The number, or null when the cell is not one.
+ */
+function itemImportDecimalCell($text) {
+	if (campaignImportCell($text) === '') return 0.0;
+	return campaignImportAmount($text);
 }
 
 /**
@@ -226,10 +238,14 @@ function itemImportDecimalFields() {
  * @return string|null The first mapped number field whose cell the import rejects, or null.
  */
 function itemImportInvalidNumberField($fieldNames, $cells) {
-	$numberFields = array_merge(array('kostpris', 'salgspris_excl_moms', 'salgspris_ex_moms', 'salgspris_incl_moms', 'retail_price', 'vejl.pris', 'vejl_pris',
-		'montage', 'demontage', 'min_lager', 'max_lager', 'netweight'), itemImportDecimalFields());
+	$numberFields = array('kostpris', 'salgspris_excl_moms', 'salgspris_ex_moms', 'salgspris_incl_moms', 'retail_price', 'vejl.pris', 'vejl_pris',
+		'montage', 'demontage', 'min_lager', 'max_lager', 'netweight');
 	foreach ((array)$fieldNames as $column => $name) {
 		$name = strtolower(trim((string)$name));
+		if (in_array($name, itemImportDecimalFields(), true)) {
+			if (itemImportDecimalCell(trim((string)($cells[$column] ?? ''), " \t\r\n\"")) === null) return $name;
+			continue;
+		}
 		if (!in_array($name, $numberFields, true)) continue;
 		$digits = str_replace(array(',', '.'), '', trim((string)($cells[$column] ?? ''), " \t\r\n\""));
 		if ($digits && !is_numeric($digits)) return $name;

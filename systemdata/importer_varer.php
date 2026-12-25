@@ -78,7 +78,7 @@
 // 20261204 CL/MMR SST-1087 Sets follow their parts after an import: kostpris is recalculated from the parts and vejl. pris gets the change (Havemøbelland, sets kept old cost prices).
 // 20261214 CL/SS MB-222 A new item is stored open as '0' (ItemClosed::OPEN), not '', the value the item card showed as Udgået.
 // 20261216 CL/MMR SST-1059 The preview escapes every cell from the file (htmlspecialchars with the page's charset, as the list of skipped lines does), so HTML in a supplier's file shows as text.
-// 20261225 CL/MMR SST-1274 forhold, indhold, campaign_cost, tier_price and the colli columns are read as numbers (89,95, 1.234,50, an empty cell as 0): they went into the SQL as typed, and a decimal comma or an empty cell stopped the whole import with an SQL error. A text cell skips and lists the line, as for kostpris.
+// 20261225 CL/MMR SST-1274 forhold, indhold, campaign_cost, tier_price and the colli columns are read as numbers by itemImportDecimalCell() (89,95, 1.234,50, 89.95, an empty cell as 0): they went into the SQL as typed, and a decimal comma or an empty cell stopped the whole import with an SQL error. A cell it refuses (text, 12,3,4, 1.2.3) shows red in the preview and skips and lists the line, as for kostpris.
 @session_start();
 $s_id=session_id();
 ini_set('max_execution_time', 120);
@@ -487,9 +487,8 @@ if ($fp) {
 					$tmp=str_replace(".","",$tmp);
 					if ($tmp && !is_numeric($tmp)) $skriv_linje=2;
 				}
-				if (in_array($feltnavn[$y], itemImportDecimalFields(), true)) { # 20261225 a text cell in these number columns is shown as rejected too
-					$digits = str_replace(array(",", "."), "", $felt[$y]);
-					if ($digits && !is_numeric($digits)) $skriv_linje=2;
+				if (in_array($feltnavn[$y], itemImportDecimalFields(), true) && itemImportDecimalCell($felt[$y]) === null) { # 20261225 a cell these number columns refuse is shown as rejected too
+					$skriv_linje=2;
 				}
 				if ($feltnavn[$y]=='gruppe')	{
 					if (!$tmp=find_varegrp($felt[$y])) $feltfejl[$y]=1;
@@ -783,9 +782,9 @@ if ($fp) {
 					else $felt[$y]=usdecimal($felt[$y]);
 				}
 				if (in_array($feltnavn[$y], itemImportDecimalFields(), true)) { # 20261225 written as numbers: 89,95 or an empty cell stopped the whole import with an SQL error
-					$digits = str_replace(array(",", "."), "", $felt[$y]);
-					if ($digits && !is_numeric($digits)) $skriv_linje=0;
-					elseif (!is_numeric($felt[$y])) $felt[$y]=usdecimal($felt[$y]);
+					$decimalCell = itemImportDecimalCell($felt[$y]);
+					if ($decimalCell === NULL) $skriv_linje=0; // skipped and listed (itemImportInvalidNumberField()), nothing written
+					else $felt[$y] = (string)$decimalCell;
 				}
  				if ($feltnavn[$y]=='gruppe')	{
 					if ($tmp=find_varegrp($felt[$y])) $felt[$y]=$tmp;
