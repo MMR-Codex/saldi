@@ -292,6 +292,7 @@
 // 20261217 CL/MMR SST-1055 The "Balance Diff", "u/m" and "Position" headers get padding and do not wrap, so they no longer run together in a narrow window.
 //                 The drag handle is centred under "Position".
 // 20261225 CL/MMR SST-1267 A new line keeps an apostrophe in Fakturanr.: opdater() inserts the escaped invoice number, as the update of a saved line does.
+// 20261225 CL/MMR SST-1291 "=" copies the line above as typed, not its values escaped for SQL, so an apostrophe is no longer saved doubled; "=>" and "<=" likewise in Beskrivelse and Fakturanr.
 
 require_once __DIR__ . '/kassekladde_includes/columnLayout.php';
 
@@ -1252,6 +1253,7 @@ if ($_POST) {
 	(db_fetch_array(db_select("select * from grupper where ART = 'AFD'", __FILE__ . " linje " . __LINE__))) ? $vis_afd = 1 : $vis_afd = 0;
 	(db_fetch_array(db_select("select * from grupper where ART = 'PRJ'", __FILE__ . " linje " . __LINE__))) ? $vis_projekt = 1 : $vis_projekt = 0;
 	(db_fetch_array(db_select("select * from grupper where ART = 'VK'",  __FILE__ . " linje " . __LINE__))) ? $vis_valuta = 1 : $vis_valuta = 0;
+	$kkTyped = array(); // SST-1291 each line as typed, before it is escaped (below)
 	for ($x = 1; $x <= $antal_ny; $x++) {
 		$dato[$x] = $beskrivelse[$x] = $d_type[$x] = $debet[$x] = $k_type[$x] = $kredit[$x] = $faktura[$x] = NULL;
 		$belob[$x] = $momsfri[$x] = $afd[$x] = $projekt[$x] = $ansat[$x] = $valuta[$x] = $forfaldsdato[$x] = $betal_id[$x] = NULL;
@@ -1369,6 +1371,10 @@ if ($_POST) {
 		if ($sletrest) $bilag[$x] = '-';
 		if (($bilag[$x] == "=*")) $restlig = 1;
 		if ($restlig)  $bilag[$x] = '=';
+		# SST-1291 "=" (and "=>" / "<=" below) copies the line above as it was typed. By now that line's values are
+		# escaped for SQL (where the line is staged, below), and the copy was escaped once more there, so an
+		# apostrophe was saved doubled (Peter''s).
+		$kkAbove = ifset($kkTyped, $x - 1, array());
 		if ($bilag[$x] == "=")               $bilag[$x]        = $bilag[$x - 1];
 		if ($bilag[$x] == "+")               $bilag[$x]        = $bilag[$x - 1] + 1;
 		if (substr($bilag[$x], 0, 1) == "+") $bilag[$x]        = $bilag[$x - 1] + 1;
@@ -1376,17 +1382,17 @@ if ($_POST) {
 		# if (!$dato[$x] || $dato[$x] == '=')  $dato[$x]         = $dato[$x - 1];
 		# 20251217 NEW CODE - Don't copy date for rows marked for deletion (bilag = '-')
 		if ($bilag[$x] != '-' && (!$dato[$x] || $dato[$x] == '='))  $dato[$x] = $dato[$x - 1];
-		if ($beskrivelse[$x] == "=")         $beskrivelse[$x]  = $beskrivelse[$x - 1];
-		if ($d_type[$x] == "=")              $d_type[$x]       = $d_type[$x - 1];
-		if ($debet[$x] == "=")               $debet[$x]        = $debet[$x - 1];
-		if ($k_type[$x] == "=")              $k_type[$x]       = $k_type[$x - 1];
-		if ($kredit[$x] == "=")              $kredit[$x]       = $kredit[$x - 1];
-		if ($faktura[$x] == "=")             $faktura[$x]      = $faktura[$x - 1];
-		if ($belob[$x] == "=")               $belob[$x]        = $belob[$x - 1];
-		if ($afd[$x] == "=")                 $afd[$x]          = $afd[$x - 1];
-		if ($ansat[$x] == "=")               $ansat[$x]        = $ansat[$x - 1];
-		if ($projekt[$x] == "=")             $projekt[$x]      = $projekt[$x - 1];
-		if ($forfaldsdato[$x] == "=")        $forfaldsdato[$x] = $forfaldsdato[$x - 1];
+		if ($beskrivelse[$x] == "=")         $beskrivelse[$x]  = ifset($kkAbove, 'beskrivelse', $beskrivelse[$x - 1]);
+		if ($d_type[$x] == "=")              $d_type[$x]       = ifset($kkAbove, 'd_type', $d_type[$x - 1]);
+		if ($debet[$x] == "=")               $debet[$x]        = ifset($kkAbove, 'debet', $debet[$x - 1]);
+		if ($k_type[$x] == "=")              $k_type[$x]       = ifset($kkAbove, 'k_type', $k_type[$x - 1]);
+		if ($kredit[$x] == "=")              $kredit[$x]       = ifset($kkAbove, 'kredit', $kredit[$x - 1]);
+		if ($faktura[$x] == "=")             $faktura[$x]      = ifset($kkAbove, 'faktura', $faktura[$x - 1]);
+		if ($belob[$x] == "=")               $belob[$x]        = ifset($kkAbove, 'belob', $belob[$x - 1]);
+		if ($afd[$x] == "=")                 $afd[$x]          = ifset($kkAbove, 'afd', $afd[$x - 1]);
+		if ($ansat[$x] == "=")               $ansat[$x]        = ifset($kkAbove, 'ansat', $ansat[$x - 1]);
+		if ($projekt[$x] == "=")             $projekt[$x]      = ifset($kkAbove, 'projekt', $projekt[$x - 1]);
+		if ($forfaldsdato[$x] == "=")        $forfaldsdato[$x] = ifset($kkAbove, 'forfaldsdato', $forfaldsdato[$x - 1]);
 		if ($betal_id[$x] == "=")            $betal_id[$x]     = $betal_id[$x - 1];
 		if ((!$dato[$x]) && (($beskrivelse[$x]) || ($debet[$x]) || ($kredit[$x]))) $dato[$x] = date("d-m-Y");
 		if ($bilag[$x] != $bilag[$x - 1])    $kontrolsum       = 0;
@@ -1394,7 +1400,7 @@ if ($_POST) {
 		if ($kredit[$x])                     $kontrolsum       = $kontrolsum - $dkkamount[$x];
 		$bilagssum[$x] = $kontrolsum;
 		# fjerner autogenererede linjer hvis bilaget er i balance
-		if (!$kontrolsum && !$d_type[$x] && !$k_type[$x] && !$debet[$x] && !$kredit[$x] && $bilag[$x] == $bilag[$x - 1] && $dato[$x] == $dato[$x - 1] && $beskrivelse[$x] == $beskrivelse[$x - 1]) {
+		if (!$kontrolsum && !$d_type[$x] && !$k_type[$x] && !$debet[$x] && !$kredit[$x] && $bilag[$x] == $bilag[$x - 1] && $dato[$x] == $dato[$x - 1] && $beskrivelse[$x] == ifset($kkAbove, 'beskrivelse', $beskrivelse[$x - 1])) {
 			$bilag[$x] = "-";
 			$dato[$x] = ''; # 20251217 Clear date when row marked for deletion - fixes empty rows showing date/amount/currency
 		}
@@ -1465,7 +1471,7 @@ if ($_POST) {
 		# beskrivelse
 		if ((!$beskrivelse_ligslut) && ($beskrivelse[$x] == "=>")) {
 			$beskrivelse_ligstart = $x;
-			$beskrivelse[$x] = $beskrivelse[$x - 1];
+			$beskrivelse[$x] = ifset($kkAbove, 'beskrivelse', $beskrivelse[$x - 1]);
 		}
 		if ($beskrivelse[$x] == "<=") {
 			$beskrivelse[$x] == $beskrivelse[$x - 1];
@@ -1477,6 +1483,8 @@ if ($_POST) {
 				$beskrivelse[$y] = $beskrivelse[$y - 1];
 				db_modify("update tmpkassekl set beskrivelse= '$beskrivelse[$y]' where lobenr='$y' and kladde_id='$kladde_id'", __FILE__ . " linje " . __LINE__);
 			}
+			// The line with "<=" is this one, staged and escaped below: it takes the text as typed
+			$beskrivelse[$x] = ifset(ifset($kkTyped, $beskrivelse_ligstart - 1, array()), 'beskrivelse', $beskrivelse[$x]);
 			$beskrivelse_ligstart = '';
 			$beskrivelse_ligslut  = '';
 		}
@@ -1577,7 +1585,7 @@ if ($_POST) {
 		# faktura
 		if ((!$faktura_ligslut) && ($faktura[$x] == "=>")) {
 			$faktura_ligstart = $x;
-			$faktura[$x] = $faktura[$x - 1];
+			$faktura[$x] = ifset($kkAbove, 'faktura', $faktura[$x - 1]);
 		}
 		if ($faktura[$x] == "<=") {
 			$faktura[$x] == $faktura[$x - 1];
@@ -1589,6 +1597,8 @@ if ($_POST) {
 				$faktura[$y] = $faktura[$y - 1];
 				db_modify("update tmpkassekl set faktura= '$faktura[$y]' where lobenr='$y' and kladde_id='$kladde_id'", __FILE__ . " linje " . __LINE__);
 			}
+			// The line with "<=" is this one, staged and escaped below: it takes the text as typed
+			$faktura[$x] = ifset(ifset($kkTyped, $faktura_ligstart - 1, array()), 'faktura', $faktura[$x]);
 			$faktura_ligstart = '';
 			$faktura_ligslut  = '';
 		}
@@ -1640,7 +1650,7 @@ if ($_POST) {
 			$x >1 && $id[$x] && !$debet[$x] && !$kredit[$x]
 			&& $bilag[$x] == $bilag[$x - 1]
 			&& $dato[$x] == $dato[$x - 1]
-			&& $beskrivelse[$x] == $beskrivelse[$x - 1]
+			&& $beskrivelse[$x] == ifset($kkAbove, 'beskrivelse', $beskrivelse[$x - 1])
 		) { #20210920
 			$bilag[$x] = '-';
 		}
@@ -1739,6 +1749,13 @@ if ($_POST) {
 			$tidspkt = microtime();
 		}
 		if ($kladde_id) {
+			// SST-1291 the line as typed, before it is escaped: what "=" on the next line copies
+			$kkTyped[$x] = array(
+				'beskrivelse' => if_isset($beskrivelse[$x], ''), 'd_type' => if_isset($d_type[$x], ''), 'debet' => if_isset($debet[$x], ''),
+				'k_type' => if_isset($k_type[$x], ''), 'kredit' => if_isset($kredit[$x], ''), 'faktura' => if_isset($faktura[$x], ''),
+				'belob' => if_isset($belob[$x], ''), 'afd' => if_isset($afd[$x], ''), 'ansat' => if_isset($ansat[$x], ''),
+				'projekt' => if_isset($projekt[$x], ''), 'forfaldsdato' => if_isset($forfaldsdato[$x], ''),
+			);
 			$bilag[$x] = db_escape_string(if_isset($bilag[$x], ''));
 			$dato[$x] = db_escape_string(if_isset($dato[$x], ''));
 			#cho __line__." dato[$x] $dato[$x]<br>";
