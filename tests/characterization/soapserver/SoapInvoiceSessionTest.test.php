@@ -14,7 +14,9 @@
 // invoice number, the posting balances and lies in the session's fiscal year, the connection keeps
 // the installation's encoding, the invoice's PostScript goes to the configured PDF converter, and
 // invoice.php raises no warning. A repeated call for the invoiced order is refused and posts
-// nothing more; an order id that is not one is refused and changes nothing.
+// nothing more, also when two calls for the same order run at once (the second waits for the
+// first's row lock and is refused, without a deadlock); an order id that is not one is refused
+// and changes nothing.
 //
 // Runs through support/run_soap_invoice.php and skips cleanly when the database stack is not
 // reachable. The master's ps2pdf setting points at a stand-in converter for the class and is put
@@ -117,6 +119,58 @@ final class SoapInvoiceSessionTest extends CharacterizationTestCase
         $this->assertSame('1' . chr(9) . 'Order already invoiced', $again['returned'], 'a repeated call for the invoiced order is refused');
         $this->assertSame($header, self::one('SELECT status, fakturanr, fakturadate FROM ordrer WHERE id = $1', [$order['id']]), 'the invoiced order is left as it was');
         $this->assertCount(count($posted), $this->postings($header), 'nothing more is posted');
+    }
+
+    public function test_two_calls_for_the_same_order_at_once_invoice_it_once(): void
+    {
+        $order = self::$fx->order(self::$fx->debtor(), [['item' => self::$fx->item(['salgspris' => 80])]]);
+
+        // Hold the order's row, start both calls, and let go once both wait for it, so they meet at the lock
+        $lock = CharacterizationEnv::connect(CharacterizationEnv::testDb());
+        $children = [];
+        try {
+            pg_query($lock, 'BEGIN');
+            pg_query_params($lock, 'SELECT id FROM ordrer WHERE id = $1 FOR UPDATE', [$order['id']]);
+            $holder = (int) pg_fetch_result(pg_query($lock, 'SELECT pg_backend_pid()'), 0, 0);
+            for ($n = 0; $n < 2; $n++) {
+                $proc = proc_open(
+                    [PHP_BINARY, dirname(__DIR__) . '/support/run_soap_invoice.php', CharacterizationEnv::sessionId(), (string) $order['id']],
+                    [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'a']],
+                    $pipes
+                );
+                $this->assertIsResource($proc, 'a SOAP call could not be started');
+                fclose($pipes[0]);
+                $children[] = [$proc, $pipes[1]];
+            }
+            $waiting = 0;
+            for ($try = 0; $try < 200 && $waiting < 2; $try++) {
+                usleep(100000);
+                $row = pg_fetch_row(pg_query_params($lock, 'SELECT count(*) FROM pg_locks WHERE NOT granted AND pid <> $1 AND pid IN (SELECT pid FROM pg_locks WHERE granted AND locktype = $2 AND transactionid IN (SELECT transactionid FROM pg_locks WHERE pid = $1 AND locktype = $2) UNION SELECT pid FROM pg_stat_activity WHERE wait_event_type = $3 AND datname = current_database())', [$holder, 'transactionid', 'Lock']));
+                $waiting = (int) $row[0];
+            }
+            $this->assertGreaterThanOrEqual(2, $waiting, 'both calls wait for the locked order');
+        } finally {
+            pg_query($lock, 'COMMIT');
+            pg_close($lock);
+        }
+        $answers = [];
+        foreach ($children as [$proc, $out]) {
+            $stdout = (string) stream_get_contents($out);
+            fclose($out);
+            proc_close($proc);
+            $lines = array_values(array_filter(explode("\n", trim($stdout)), 'strlen'));
+            $json = $lines !== [] ? json_decode(end($lines), true) : null;
+            $this->assertIsArray($json, "a SOAP call reported nothing:\n$stdout");
+            $this->assertStringNotContainsString('Uforudset', $json['output'], 'no error box (a deadlock) on the way');
+            foreach ($json['warnings'] as $warning) {
+                $this->assertStringNotContainsString('deadlock', $warning, 'no deadlock');
+            }
+            $answers[] = $json['returned'];
+        }
+        sort($answers);
+        $this->assertSame(['0' . chr(9) . $order['id'], '1' . chr(9) . 'Order already invoiced'], $answers, 'one call invoices the order, the other is refused');
+        $header = self::one('SELECT status, fakturanr, fakturadate FROM ordrer WHERE id = $1', [$order['id']]);
+        $this->assertEqualsWithDelta(100.0, self::sumOf($this->postings($header), 'debet'), 0.001, 'the order is posted once (80 + 25 %)');
     }
 
     public function test_an_order_id_that_is_not_one_changes_nothing(): void
