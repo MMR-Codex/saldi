@@ -12,6 +12,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1275 Created.
+// 20261225 CL/MMR SST-1289 No rate on or before the dunning date: the account gets no dunning, and does not take the previous account's rate.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 require_once __DIR__ . '/../support/AppTimezone.php';
@@ -124,5 +125,54 @@ final class DunningExchangeRateTest extends CharacterizationTestCase
     {
         $src = (string)file_get_contents(__DIR__ . '/../../../debitor/ny_rykker.php');
         $this->assertSame(0, substr_count($src, 'kodenr::INT'), 'the rate lookup still casts with ::INT');
+    }
+
+    /** The automatic run: a currency with only a later rate gets no dunning, and not the rate of the account before it. */
+    public function test_a_currency_without_a_rate_up_to_the_dunning_date_gets_no_dunning(): void
+    {
+        self::currency('EUR', [2 => 750.00]);
+        self::currency('USD', [-5 => 690.00]);
+        $first = self::debtorInCurrency('EUR');
+        self::$fx->openPost($first, 810.00, self::FFDAGE1 + 5, '7111');
+        $second = self::debtorInCurrency('USD');
+        self::$fx->openPost($second, 820.00, self::FFDAGE1 + 5, '7112');
+
+        $out = self::runChild('run_ny_rykker.php', [CharacterizationEnv::sessionId()]);
+
+        $this->assertStringContainsString('CHARTEST_PAGE_DONE', $out['stdout'], 'the dunning run completes');
+        $eur = self::one("SELECT valuta, valutakurs FROM ordrer WHERE konto_id = $1 AND art = 'R1'", [$first['id']]);
+        $this->assertNotNull($eur, 'the EUR account is dunned');
+        $this->assertEqualsWithDelta(750.00, (float)$eur['valutakurs'], 0.001);
+        $this->assertNull(self::one("SELECT valuta, valutakurs FROM ordrer WHERE konto_id = $1 AND art LIKE 'R%'", [$second['id']]),
+            'no USD dunning without a USD rate on or before the dunning date (it took the EUR rate)');
+        $this->assertStringContainsString('Der er ikke nogen valutakurs for USD', $out['stdout'], 'the page says which currency lacks a rate');
+    }
+
+    /** Ny rykker on two reminders: the one whose currency has no rate up to today gets no new level. */
+    public function test_a_new_reminder_without_a_rate_gets_no_new_level(): void
+    {
+        self::currency('EUR', [2 => 750.00]);
+        self::currency('USD', [2 => 680.00]);
+        $first = self::debtorInCurrency('EUR');
+        self::$fx->openPost($first, 810.00, self::FFDAGE1 + 5, '7113');
+        $second = self::debtorInCurrency('USD');
+        self::$fx->openPost($second, 820.00, self::FFDAGE1 + 5, '7114');
+        self::runChild('run_ny_rykker.php', [CharacterizationEnv::sessionId()]);
+        $r1 = self::rows("SELECT id, konto_id, sum FROM ordrer WHERE konto_id IN ($1, $2) AND art = 'R1' ORDER BY konto_id", [$first['id'], $second['id']]);
+        $this->assertCount(2, $r1, 'precondition: both accounts have a level-1 dunning');
+        self::rows("UPDATE ordrer SET ordredate = $1 WHERE art = 'R1'", [date('Y-m-d', strtotime('-11 days'))]);
+        // The USD rate is replaced by a later one: none on or before today.
+        self::rows("UPDATE valuta SET valdate = CURRENT_DATE + 5 WHERE gruppe = (SELECT max(kodenr) FROM grupper WHERE art = 'VK' AND box1 = 'USD')");
+
+        $out = self::runChild('run_ny_rykker.php', [CharacterizationEnv::sessionId(), $r1[0]['id'] . ';' . $r1[1]['id']]);
+
+        $this->assertStringContainsString('CHARTEST_PAGE_DONE', $out['stdout']);
+        $eur = self::one("SELECT valutakurs FROM ordrer WHERE konto_id = $1 AND art = 'R2'", [$first['id']]);
+        $this->assertNotNull($eur, 'the EUR reminder gets its R2');
+        $this->assertEqualsWithDelta(750.00, (float)$eur['valutakurs'], 0.001);
+        $this->assertNull(self::one("SELECT valutakurs FROM ordrer WHERE konto_id = $1 AND art = 'R2'", [$second['id']]),
+            'no USD R2 without a USD rate (it took the EUR rate)');
+        $this->assertSame((string)$r1[1]['sum'], (string)self::one('SELECT sum FROM ordrer WHERE id = $1', [$r1[1]['id']])['sum'],
+            'the USD R1 is left as it was');
     }
 }
