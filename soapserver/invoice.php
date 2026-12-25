@@ -26,7 +26,7 @@
 //                 An order id that is not a positive whole number (leading zeros allowed) is refused before any query (the unused $table split of it is gone), and the includes are anchored to __DIR__ (Codex).
 // 20261225 CL/MMR SST-1260 invoice() declares the session values that includes/connect.php and includes/online.php set as globals (fiscal year, account database, base currency, user, PDF converters).
 //                 levering(), bogfor() and formularprint() read them as globals and found them empty, so the item group lookup failed in SQL and the order was not invoiced.
-//                 An order that is already invoiced is refused before anything is written, so a repeated call does not deliver and post it again.
+//                 An order that is already invoiced is refused before anything is written, with calls for the same order taken one at a time, so a repeated or simultaneous call does not deliver and post it again.
 //                 bogfor()'s bare OK is read without an undefined-index warning.
 ini_set("soap.wsdl_cache_enabled", "0");
 
@@ -62,11 +62,7 @@ function invoice($string) {
 		return('1'.chr(9)."Invalid order ID");
 	}
 	$ordre_id=(int)$ordre_id;
-	$r=db_fetch_array(db_select("select momssats,status,fakturanr from ordrer where id = '$ordre_id'",__FILE__ . " linje " . __LINE__));
-	if ($r && ((int)ifset($r, 'status', 0) >= 3 || !in_array(trim((string)ifset($r, 'fakturanr', '')), array('', '0'), true))) { # an invoiced order is not delivered and posted again, e.g. when the client repeats a call whose mail failed
-		fclose($fp);
-		return('1'.chr(9)."Order already invoiced");
-	}
+	$r=db_fetch_array(db_select("select momssats from ordrer where id = '$ordre_id'",__FILE__ . " linje " . __LINE__));
 	$momssats=$r['momssats']*1;
 	$x=0;
 	$ordresum=0;
@@ -89,6 +85,20 @@ function invoice($string) {
 	}	
 	
 	transaktion('begin');
+	// One call per order at a time, and the order read again before anything is written, so an invoiced order is not
+	// delivered and posted again: not when the client repeats a call whose mail failed, nor when two calls for it run at
+	// once. On PostgreSQL the calls queue on a transaction advisory lock, which holds no lock on ordrer, so the posting's
+	// LOCK TABLE ordrer (get_next_invoice_number()) cannot deadlock with a waiting call; MySQL and MariaDB lock the row.
+	$mysqlEngine = in_array(strtolower((string)$db_type), array('mysql', 'mysqli'), true);
+	if (!$mysqlEngine) {
+		db_select("select pg_advisory_xact_lock(1260, $ordre_id)",__FILE__ . " linje " . __LINE__);
+	}
+	$r=db_fetch_array(db_select("select status,fakturanr from ordrer where id = '$ordre_id'" . ($mysqlEngine ? " for update" : ""),__FILE__ . " linje " . __LINE__));
+	if ($r && ((int)ifset($r, 'status', 0) >= 3 || !in_array(trim((string)ifset($r, 'fakturanr', '')), array('', '0'), true))) {
+		transaktion('rollback');
+		fclose($fp);
+		return('1'.chr(9)."Order already invoiced");
+	}
 	$linje="update ordrer set status = '2',levdate = ordredate,fakturadate = ordredate,sum='$ordresum',moms='$momssum',udskriv_til='email',mail_fakt='on',momssats='$momssats',kostpris='$kostsum',projekt='' where id = '$ordre_id'";
 	fwrite($fp,$linje."\n");
 	$svar=db_modify($linje,__FILE__ . " linje " . __LINE__);
