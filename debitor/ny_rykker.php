@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/ny_rykker.php --- ver 5.1.1 --- 2026.11.13 ---
+// --- debitor/ny_rykker.php --- ver 5.1.1 --- 2026.12.25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -40,6 +40,8 @@
 // 20261105 CL/LH Ny rykker refuses R2 until R1 has stood ffdage2 days and R3 until R2 has stood ffdage3 days, as the run for all debtors does.
 //                An alert names the refused løbenr.
 // 20261110 CDX/ASR Require module write access before this mutation endpoint runs.
+// 20261225 CL/MMR SST-1275 A new dunning in a foreign currency takes the newest rate on or before the dunning date, not the oldest (the 20210507 fix covered only Ny rykker).
+//                 Both rate lookups use nr_cast() instead of ::INT, and the missing-rate alert names the dunning date.
 // --------------------- Bekrivelse ------------------------
 // Ved generering af en rykker oprettes en ordre med art = R1. Hver ordre der indgår i rykkeren oprettes som en ordrelinje
 // hvor feltet enhed indeholder id fra openpost tabellen og serienr indeholder forfaldsdatoen,.Beskrivelse indeholde beskrivelse.
@@ -200,11 +202,14 @@ for ($i=0; $i<=$konto_antal; $i++) {
 			$valuta=$r2['box3'];
 			$sprog=$r2['box4'];
 			if ($valuta && $valuta!='DKK') {
-				if ($r2= db_fetch_array(db_select("select valuta.kurs from valuta, grupper where grupper.art='VK' and grupper.box1='$valuta' and valuta.gruppe=grupper.kodenr::INT and valuta.valdate <= '$rykkerdate' order by valuta.valdate",__FILE__ . " linje " . __LINE__))) {
+				// The newest rate on or before the dunning date; nr_cast() instead of PostgreSQL's ::INT, so MySQL/MariaDB run it too.
+				$qtxt = "select valuta.kurs from valuta, grupper where grupper.art='VK' and grupper.box1='" . db_escape_string($valuta) . "' and ";
+				$qtxt.= "valuta.gruppe=" . nr_cast("grupper.kodenr") . " and valuta.valdate <= '$rykkerdate' order by valuta.valdate desc limit 1";
+				if ($r2= db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
 					$valutakurs=$r2['kurs'];
 				} else {
-					$tmp = dkdato($ordredate);
-					print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $ordredate')\">";
+					$tmp = dkdato($rykkerdate);
+					print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $tmp')\">";
 				}
 			} else {
 				$valuta='DKK';
@@ -295,13 +300,13 @@ for ($i=0; $i<=$konto_antal; $i++) {
 				continue;
 			}
 			if ($valuta && $valuta!='DKK') { #20140707
-				$qtxt = "select valuta.kurs from valuta, grupper where grupper.art='VK' and grupper.box1='$valuta' and ";
-				$qtxt.= "valuta.gruppe=grupper.kodenr::INT and valuta.valdate <= '$rykkerdate' order by valuta.valdate desc limit 1"; # 20210507
+				$qtxt = "select valuta.kurs from valuta, grupper where grupper.art='VK' and grupper.box1='" . db_escape_string($valuta) . "' and ";
+				$qtxt.= "valuta.gruppe=" . nr_cast("grupper.kodenr") . " and valuta.valdate <= '$rykkerdate' order by valuta.valdate desc limit 1"; # 20210507
 				if ($r2= db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__))) {
 					$valutakurs=$r2['kurs'];
 				} else {
-					$tmp = dkdato($ordredate);
-					print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $ordredate')\">";
+					$tmp = dkdato($rykkerdate);
+					print "<BODY onLoad=\"javascript:alert('Der er ikke nogen valutakurs for $valuta den $tmp')\">";
 				}
 			} else {
 				$valuta='DKK';
