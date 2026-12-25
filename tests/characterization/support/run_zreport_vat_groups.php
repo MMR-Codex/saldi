@@ -8,6 +8,8 @@
 //                 Register 1 sold today 1 x 100 kr. (125 with 25 % VAT) and 1 x 99.20 kr. (124 with VAT) in item group Tilbehør, and 1 x 50 kr. in the VAT-free item group Gebyr.
 // 20261225 CL/MMR SST-1306 Every PHP diagnostic fails the run (E_ALL), except the known legacy warnings, which are counted and reported (review round 1).
 //                 Those are setCountAndTotal()'s count/sellPrice keys and, without the fix, vatPayments()'s price key.
+// 20261225 CL/MMR SST-1322 The ordrelinjer table gets the rabatart column (discount in kroner or percent), which the report now reads.
+// 20261225 CL/MMR SST-1322 Loads includes/std_func.php (afrund(), ifset()), which the report functions now use (Codex round 1).
 
 error_reporting(E_ALL);
 set_error_handler(function($severity, $message, $file, $line) {
@@ -28,6 +30,7 @@ function db_fetch_array($query) { return pg_fetch_assoc($query); }
 /** @return string */
 function db_escape_string($value) { return pg_escape_string($GLOBALS['connection'], (string)$value); }
 $root = dirname(__DIR__, 3);
+require_once($root . '/includes/std_func.php');
 require_once($root . '/debitor/pos_ordre_includes/helperMethods/helperFunc.php');
 require_once($root . '/debitor/pos_ordre_includes/helperMethods/helperFuncII.php');
 require_once($root . '/debitor/pos_ordre_includes/report/reportSubtract.php');
@@ -42,7 +45,7 @@ try {
 	pg_query($connection, "INSERT INTO grupper VALUES ('POS', '2', 10, '', NULL), ('VG', '4', 10, NULL, 'Tilbehør'), ('VG', '5', 10, NULL, 'Gebyr')");
 	pg_query($connection, "CREATE TABLE report (id serial, date date, type text, description text, count int, total float, report_number int)");
 	pg_query($connection, "CREATE TABLE ordrer (id int PRIMARY KEY, felt_5 text, fakturadate date, art text, felt_1 text, betalt numeric)");
-	pg_query($connection, "CREATE TABLE ordrelinjer (ordre_id int, vare_id int, varenr text, pris numeric, antal numeric, rabat numeric, momssats numeric, vat_price numeric)");
+	pg_query($connection, "CREATE TABLE ordrelinjer (ordre_id int, vare_id int, varenr text, pris numeric, antal numeric, rabat numeric, momssats numeric, vat_price numeric, rabatart varchar(10))");
 	pg_query($connection, "CREATE TABLE varer (id int, varenr text, gruppe text)");
 	pg_query($connection, "CREATE TABLE batch_salg (vare_id int, ordre_id int, fakturadate date, antal numeric, pris numeric)");
 	pg_query($connection, "INSERT INTO varer VALUES (10, 'tilb', '4'), (20, 'gebyr', '5')");
