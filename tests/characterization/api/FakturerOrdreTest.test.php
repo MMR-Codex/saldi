@@ -12,6 +12,7 @@ use PHPUnit\Framework\TestCase;
 //                api/rest_api.php put saldi_ordre_id and fakturadate into its SQL as sent, so fakturadate "2026-11-08', status=3 WHERE id='4711' -- " marked the order invoiced without posting it.
 //                It now refuses an id that is not digits only and a date that is not YYYY-MM-DD before any query; the booking copies cast the id, and all three escape the stored tidspkt.
 // 20261115 CL/ASR Integration: stub shopSyncDrainQueue() in the fixture namespace; master's SST-876 calls it after the commit in all three copies, and the global one reaches the real database.
+// 20261225 CL/MMR SST-1264 api/rest_api.php checks that the invoice date lies in the open fiscal year (checkOpenFiscalYear()) before it writes; stubbed here, and a date it turns down writes nothing.
 final class FakturerOrdreTest extends TestCase
 {
     private const ROOT = __DIR__ . '/../../..';
@@ -32,6 +33,7 @@ final class FakturerOrdreTest extends TestCase
     public static function setUpBeforeClass(): void
     {
         require_once self::ROOT . '/includes/std_func.php'; // afrund()
+        require_once self::ROOT . '/includes/stdFunc/checkOpenFiscalYear.php'; // defined, so api/rest_api.php does not include it; the fixture namespace's stub answers
         foreach (self::SCRIPTS as $script => $ns) {
             if (!function_exists($ns . '\fakturer_ordre')) {
                 eval('namespace ' . $ns . ';' . self::STUBS . self::functionSource(self::ROOT . '/' . $script, 'fakturer_ordre'));
@@ -50,6 +52,7 @@ final class FakturerOrdreTest extends TestCase
         chdir($this->tmp . '/api');
         $GLOBALS['db'] = 'fixture_1';
         $GLOBALS['db_modify_fejl'] = false;
+        \FakturerOrdreRestApi\Db::$openYear = true;
     }
 
     protected function tearDown(): void
@@ -178,6 +181,21 @@ final class FakturerOrdreTest extends TestCase
         }
     }
 
+    /** A date outside the open fiscal year is turned down before anything is written; the order date counts when no date is sent. */
+    public function testTheRestApiRefusesADateOutsideTheOpenFiscalYear(): void
+    {
+        \FakturerOrdreRestApi\Db::$openYear = false;
+        foreach (array('2026-09-04' => '2026-09-04', '' => '2026-08-31') as $sent => $checked) {
+            $result = $this->invoice('api/rest_api.php', '125', 'Kreditkort', '4711', $sent);
+
+            self::assertSame("Invoicedate ($checked) is outside the open fiscal year", $result, "sent '$sent'");
+            $db = $this->db('api/rest_api.php');
+            self::assertSame(array($checked), $db::$checkedDates, "sent '$sent'");
+            self::assertSame(array(), $db::$writes, "sent '$sent': the refused invoice wrote to the database");
+            self::assertSame(array(), $db::$calls, "sent '$sent': the refused invoice opened a transaction or delivered the order");
+        }
+    }
+
     /** The booking copies are called with an (int) order id; they cast it themselves too, as it goes into every query. */
     public function testTheBookingCopiesCastTheOrderId(): void
     {
@@ -224,7 +242,8 @@ final class FakturerOrdreTest extends TestCase
         $db::$selects = array();
         $db::$writes = array();
         $db::$calls = array();
-        $db::$order = array('betalingsbet' => 'Kreditkort', 'tidspkt' => $tidspkt, 'sum' => '100.000', 'moms' => '25.000', 'felt_1' => 'Kreditkort', 'felt_2' => $paid);
+        $db::$checkedDates = array();
+        $db::$order = array('betalingsbet' => 'Kreditkort', 'tidspkt' => $tidspkt, 'sum' => '100.000', 'moms' => '25.000', 'felt_1' => 'Kreditkort', 'felt_2' => $paid, 'ordredate' => '2026-08-31');
         $args = array($id, 'PDF', $posBetaling);
         if ($script === 'api/rest_api.php') {
             $args[] = $fakturadate;
@@ -295,6 +314,10 @@ final class FakturerOrdreTest extends TestCase
             public static $writes = array();
             /** @var list<string> */
             public static $calls = array();
+            /** @var list<string> dates api/rest_api.php asked checkOpenFiscalYear() about */
+            public static $checkedDates = array();
+            /** @var bool whether the stub's fiscal year takes the date */
+            public static $openYear = true;
         }
         function db_escape_string($value) {
             return str_replace("'", "''", (string)$value);
@@ -340,6 +363,11 @@ final class FakturerOrdreTest extends TestCase
         }
         function fopen($path, $mode) {
             return \fopen('php://memory', 'w+');
+        }
+        // api/rest_api.php checks the invoice date against the open fiscal year before it writes
+        function checkOpenFiscalYear($date) {
+            Db::$checkedDates[] = $date;
+            return Db::$openYear ? 1 : 0;
         }
         // Master's SST-876 drains the shop sync queue after each copy's commit; stubbed so a case never reaches the global db_select().
         function shopSyncDrainQueue(...$args) {
