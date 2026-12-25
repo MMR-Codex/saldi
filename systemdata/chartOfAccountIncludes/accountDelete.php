@@ -29,6 +29,7 @@
 //                 An account that belongs to another fiscal year than the selected one is refused as well.
 // 20261119 CL/LH SST-1012 A posting query that fails counts as not proven, so the account is not deleted (db_select() returns false on a first error).
 // 20261225 CL/MMR SST-1280 An account with an opening balance (primo) in the fiscal year is not deleted either, so the year's opening balances still add up to 0.
+//                 The delete checks the opening balance again and counts the deleted rows, so a primo saved meanwhile on the fiscal year's card keeps the account (Codex round 1).
 
 if (!function_exists('fiscalYearBounds')) {
 	/**
@@ -128,9 +129,24 @@ if (!function_exists('deleteAccountAction')) {
 			} else {
 				$hasPostings = accountHasPostingsInYear($r['kontonr'], $regnaar);
 				if ($hasPostings === false) {
-					db_modify("delete from kontoplan where id = $id and regnskabsaar = '$regnaar'", __FILE__ . " linje " . __LINE__);
-					$result['deleted'] = true;
-					$result['refusedKontonr'] = 0;
+					// The opening balance is checked again in the delete itself: a primo saved on the fiscal year's card
+					// after the read above (its transaction may hold the row until then) keeps the account.
+					$qtxt = "delete from kontoplan where id = $id and regnskabsaar = '$regnaar' and (primo is null or abs(primo) < 0.005)";
+					$deletedRows = db_modify($qtxt, __FILE__ . " linje " . __LINE__, false, null, true);
+					if (is_int($deletedRows) && $deletedRows === 1) {
+						$result['deleted'] = true;
+						$result['refusedKontonr'] = 0;
+					} else {
+						$again = db_fetch_array(db_select("select primo from kontoplan where id = $id", __FILE__ . " linje " . __LINE__));
+						if ($again && accountHasOpeningBalance($again['primo'])) {
+							$result['refusedReason'] = 'primo';
+						} elseif (!$again) {
+							// deleted meanwhile by someone else: nothing to refuse, and this request deleted nothing
+							$result['refusedKontonr'] = 0;
+						} else {
+							$result['refusedReason'] = 'year';
+						}
+					}
 				} else {
 					$result['refusedReason'] = ($hasPostings === null) ? 'year' : 'postings';
 				}
