@@ -50,6 +50,7 @@
 //                 Spaces before the first cell still go, a quoted cell right after the empty one is read in quotes, Vis saves the column choice escaped, braces in the edited blocks (Codex round 1).
 // 20261225 CL/MMR SST-1310 A cell in quotes after a cell without quotes keeps a separator in it, e.g. "Husleje, marts" or "1.250,50" in a comma file.
 //                 Vis split it, so the later cells moved one column right and the line was left out or imported with a wrong amount and date.
+// 20261225 CL/MMR SST-1310 Codex round 1: a closing quote may be followed by spaces before the separator, and a doubled quote in a quoted cell is one quote.
 @session_start();
 $s_id = session_id();
 $css = "../css/standard.css";
@@ -407,6 +408,8 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 				$felt = array();
 				$z = 0;
 				for ($x = 0; $x < strlen($linje); $x++) {
+					// Spaces between the closing quote of a quoted cell and the separator or the line end
+					$pad = ($anftegn && substr($linje, $x, 1) == '"') ? strspn($linje, ' ', $x + 1) : 0;
 					if ($x == 0 && substr($linje, $x, 1) == '"') {
 						$z++;
 						$anftegn = 1;
@@ -428,8 +431,13 @@ function vis_data($kladde_id, $filnavn, $splitter, $feltnavn, $feltantal, $bilag
 						$z++;
 						$anftegn = 1;
 						$felt[$z] = '';
-					} elseif (substr($linje, $x, 1) == '"' && (substr($linje, $x + 1, 1) == $splittegn || $x == strlen($linje) - 1)) {
+					} elseif ($anftegn && substr($linje, $x, 1) == '"' && substr($linje, $x + 1, 1) == '"') {
+						// A doubled quote inside a quoted cell is one quote of the text, also right before a separator
+						$felt[$z] = $felt[$z] . '"';
+						$x++;
+					} elseif (substr($linje, $x, 1) == '"' && (substr($linje, $x + 1 + $pad, 1) == $splittegn || $x + $pad == strlen($linje) - 1)) {
 						$anftegn = 0;
+						$x += $pad; // the padding after the closing quote is not part of the cell
 						if (substr($linje, $x + 2, 1) == '"') {
 							$x++;
 						}

@@ -12,6 +12,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1310 Created.
+// 20261225 CL/MMR SST-1310 Codex round 1: spaces after a closing quote, doubled quotes, a padded line among plain ones.
 
 require_once __DIR__ . '/../support/CharacterizationTestCase.php';
 
@@ -75,6 +76,12 @@ final class ImporterJournalQuotedCellTest extends CharacterizationTestCase
 				["\"F-5, x\",Tekst,1010,1020,10,02-03-$y", 'Komma', ['F-5, x', 'Tekst', '1010', '1020', '10.000', "$y-03-02"]],
 			'quoted cell without a separator after a plain cell (read right before too)' =>
 				["F-6;\"Tekst\";1010;1020;20;02-03-$y", 'Semikolon', ['F-6', 'Tekst', '1010', '1020', '20.000', "$y-03-02"]],
+			'quoted cell with spaces between the closing quote and the separator' =>
+				["F-7,\"Tekst\" ,1010,1020,125,02-03-$y", 'Komma', ['F-7', 'Tekst', '1010', '1020', '125.000', "$y-03-02"]],
+			'doubled quotes right before a separator inside a quoted cell' =>
+				["F-8,\"A \"\"B\"\",1030\",1010,1020,125,02-03-$y", 'Komma', ['F-8', 'A "B",1030', '1010', '1020', '125.000', "$y-03-02"]],
+			'doubled quote inside a quoted cell' =>
+				["F-9;\"5\"\" rør\";1010;1020;20;02-03-$y", 'Semikolon', ['F-9', '5" rør', '1010', '1020', '20.000', "$y-03-02"]],
 		];
 	}
 
@@ -84,5 +91,16 @@ final class ImporterJournalQuotedCellTest extends CharacterizationTestCase
 		$result = self::import($line . "\n", $splitter);
 		self::assertSame([$stored], array_map('array_values', $result['lines']), 'Flyt stores every value in its own column');
 		self::assertStringContainsString('>' . $stored[1] . '&nbsp;</td>', $result['shown'], 'Vis shows the text as one cell');
+	}
+
+	public function testAPaddedQuotedCellDoesNotTakeTheLinesAfterIt(): void
+	{
+		$y = (int)date('Y');
+		$result = self::import("H,Test,1010,1020,100,02-03-$y\nF-7,\"Tekst\" ,1010,1020,125,02-03-$y\nG,Sidst,1010,1020,50,02-03-$y\n", 'Komma');
+		self::assertSame([
+			['H', 'Test', '1010', '1020', '100.000', "$y-03-02"],
+			['F-7', 'Tekst', '1010', '1020', '125.000', "$y-03-02"],
+			['G', 'Sidst', '1010', '1020', '50.000', "$y-03-02"],
+		], array_map('array_values', $result['lines']), 'Flyt stores all three lines, each value in its own column');
 	}
 }
