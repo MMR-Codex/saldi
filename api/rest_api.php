@@ -119,6 +119,8 @@
 //                A line without an identity (description only) is a text line as before. The "eksisterer ikke" log line names what the shop sent.
 // 20261225 CL/MMR SST-1264 fakturer_ordre() refuses an invoice date (the one sent, else the order date) outside the open fiscal year it works in, before it writes anything, as the order page does.
 //                 bogfor() skips its "Fakturadato udenfor regnskabsår" check for webservice callers, so the order was invoiced and posted on any date, also in a year that does not exist or is closed.
+//                 create_credit_note() checks today's date the same way before it creates anything; an order id that does not exist is answered before its row is read.
+//                 fakturer_ordre()'s include of ordrefunc.php is anchored to __DIR__ (Codex).
 
 
 date_default_timezone_set('Europe/Copenhagen');
@@ -937,7 +939,7 @@ function fakturer_ordre($saldi_id,$udskriv_til,$pos_betaling,$fakturadate = null
 	global $db_modify_fejl; #20260729 SZ (SD-595)
 	#return "$nettosum,$momssum";
 	
-	include("../includes/ordrefunc.php");
+	include(__DIR__ . "/../includes/ordrefunc.php");
 	
 	$log=fopen("../temp/$db/rest_api.log","a");
 	fwrite($log,__line__." ".date("Y-m-d H:i:s")."\n");
@@ -981,6 +983,12 @@ function fakturer_ordre($saldi_id,$udskriv_til,$pos_betaling,$fakturadate = null
 	$qtxt="select betalingsbet,tidspkt,sum,moms,felt_1,felt_2,ordredate from ordrer where id='$saldi_id'";
 	fwrite($log,__line__." $qtxt\n");
 	$r=db_fetch_array(db_select($qtxt,__FILE__ . " linje " . __LINE__));
+	if (!$r) { // SST-1264 no such order: answered before anything is read from the row or written
+		$svar = "Order $saldi_id not found";
+		fwrite($log,__line__." Svar : $svar\n");
+		fclose($log);
+		return($svar);
+	}
 	$ordresum=$r['sum'];
 	$ordremoms=$r['moms'];
 	$betalingsbet=$r['betalingsbet'];
@@ -1162,11 +1170,24 @@ function create_credit_note($shop_ordre_id) {
 		return "Credit note already exists for order $original_saldi_id";
 	}
 
+	// SST-1264 the credit note is dated today and invoiced through fakturer_ordre(), which refuses a date outside the
+	// open fiscal year; checked here before a number is taken or anything is inserted, so a refusal leaves no unposted
+	// credit note behind (its duplicate check would block the retry)
+	$today = date('Y-m-d');
+	if (!function_exists('checkOpenFiscalYear')) {
+		include_once(__DIR__ . '/../includes/stdFunc/checkOpenFiscalYear.php');
+	}
+	if (!checkOpenFiscalYear($today)) {
+		$svar = "Credit note date ($today) is outside the open fiscal year";
+		fwrite($log, __line__ . " $svar\n");
+		fclose($log);
+		return $svar;
+	}
+
 	// 4. Generate next order number for DK
 	$new_ordrenr = get_next_order_number('DK');
 	fwrite($log, __line__ . " New credit note ordrenr: $new_ordrenr\n");
 
-	$today = date('Y-m-d');
 	$credit_sum  = (float)$orig['sum']  * -1;
 	$credit_moms = (float)$orig['moms'] * -1;
 

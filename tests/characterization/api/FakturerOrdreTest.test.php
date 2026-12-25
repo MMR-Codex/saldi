@@ -13,6 +13,7 @@ use PHPUnit\Framework\TestCase;
 //                It now refuses an id that is not digits only and a date that is not YYYY-MM-DD before any query; the booking copies cast the id, and all three escape the stored tidspkt.
 // 20261115 CL/ASR Integration: stub shopSyncDrainQueue() in the fixture namespace; master's SST-876 calls it after the commit in all three copies, and the global one reaches the real database.
 // 20261225 CL/MMR SST-1264 api/rest_api.php checks that the invoice date lies in the open fiscal year (checkOpenFiscalYear()) before it writes; stubbed here, and a date it turns down writes nothing.
+//                 Its include of ordrefunc.php is anchored to __DIR__, so the evaluated copy gets a stand-in folder for __DIR__ instead of a working directory (Codex).
 final class FakturerOrdreTest extends TestCase
 {
     private const ROOT = __DIR__ . '/../../..';
@@ -24,32 +25,41 @@ final class FakturerOrdreTest extends TestCase
         'remoteBooking/api.php' => 'FakturerOrdreRemoteBooking',
     );
 
-    /** @var string|false */
-    private $cwd;
-
-    /** @var string */
-    private $tmp = '';
+    /** @var string Folder with api/ and an empty includes/ordrefunc.php, standing in for the scripts' own folder. */
+    private static $tmp = '';
 
     public static function setUpBeforeClass(): void
     {
         require_once self::ROOT . '/includes/std_func.php'; // afrund()
         require_once self::ROOT . '/includes/stdFunc/checkOpenFiscalYear.php'; // defined, so api/rest_api.php does not include it; the fixture namespace's stub answers
+        // api/rest_api.php's fakturer_ordre() includes __DIR__ . "/../includes/ordrefunc.php"; in the evaluated copy
+        // __DIR__ is this test's folder, so it is pointed at a stand-in folder with an empty ordrefunc.php (SST-1264)
+        self::$tmp = sys_get_temp_dir() . '/fakturer_ordre_' . bin2hex(random_bytes(4));
+        mkdir(self::$tmp . '/api', 0700, true);
+        mkdir(self::$tmp . '/includes', 0700);
+        file_put_contents(self::$tmp . '/includes/ordrefunc.php', "<?php\n");
         foreach (self::SCRIPTS as $script => $ns) {
             if (!function_exists($ns . '\fakturer_ordre')) {
-                eval('namespace ' . $ns . ';' . self::STUBS . self::functionSource(self::ROOT . '/' . $script, 'fakturer_ordre'));
+                $source = str_replace('__DIR__', var_export(self::$tmp . '/api', true), self::functionSource(self::ROOT . '/' . $script, 'fakturer_ordre'));
+                eval('namespace ' . $ns . ';' . self::STUBS . $source);
+            }
+        }
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        if (is_file(self::$tmp . '/includes/ordrefunc.php')) {
+            unlink(self::$tmp . '/includes/ordrefunc.php');
+        }
+        foreach (array('/includes', '/api', '') as $dir) {
+            if (is_dir(self::$tmp . $dir)) {
+                rmdir(self::$tmp . $dir);
             }
         }
     }
 
     protected function setUp(): void
     {
-        // api/rest_api.php's fakturer_ordre() includes "../includes/ordrefunc.php" from the working directory
-        $this->tmp = sys_get_temp_dir() . '/fakturer_ordre_' . bin2hex(random_bytes(4));
-        mkdir($this->tmp . '/api', 0700, true);
-        mkdir($this->tmp . '/includes', 0700);
-        file_put_contents($this->tmp . '/includes/ordrefunc.php', "<?php\n");
-        $this->cwd = getcwd();
-        chdir($this->tmp . '/api');
         $GLOBALS['db'] = 'fixture_1';
         $GLOBALS['db_modify_fejl'] = false;
         \FakturerOrdreRestApi\Db::$openYear = true;
@@ -57,17 +67,6 @@ final class FakturerOrdreTest extends TestCase
 
     protected function tearDown(): void
     {
-        if ($this->cwd !== false) {
-            chdir($this->cwd);
-        }
-        if (is_file($this->tmp . '/includes/ordrefunc.php')) {
-            unlink($this->tmp . '/includes/ordrefunc.php');
-        }
-        foreach (array('/includes', '/api', '') as $dir) {
-            if (is_dir($this->tmp . $dir)) {
-                rmdir($this->tmp . $dir);
-            }
-        }
         unset($GLOBALS['db_modify_fejl']);
     }
 
