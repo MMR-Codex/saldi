@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// -------------/includes/udvaelg.php--------lap 4.1.1----2025.11.06-----
+// -------------/includes/udvaelg.php--------ver 5.1.1----2026.12.25-----
 // LICENS
 //
 // Dette program er fri software. Du kan gendistribuere det og / eller
@@ -23,7 +23,7 @@
 // En dansk oversaettelse af licensen kan laeses her:
 // http://www.saldi.dk/dok/GNU_GPL_v2.html
 //
-// Copyright (c) 2003-2025 saldi.dk aps
+// Copyright (c) 2003-2026 Danosoft ApS
 // ----------------------------------------------------------------------
 // 2015.01.05 Retter fejlindtastning til noget brugbart 20150105-1
 // 2015.01.05 sikrer at numeriske værdier er numeriske ved at gange med 1 20150105-2
@@ -33,8 +33,10 @@
 // 20180228 PHR Fejlrettelse i ovenstående.
 // 20231113 PHR Added lower & upper to text search
 // 01072025 PBLM Added else $udvaelg= " and $key::text like '$tmp%'"; on line 97 for better search
-
-
+// 20261225 CL/MMR SST-1305 Field type HELTAL (udvaelg_heltal()) matches a whole number exactly and counts a range as numbers.
+//                 Kassespor's «Kasse» uses it: the text match from the start showed register 10-19 for 1, and 1:3 compared text.
+//
+//
 /*
  * The function 'udvaelg' generates a SQL WHERE condition based on the inputs.
  * It uses `$tmp` (a string to be searched or matched) and `$key` (the column or field to compare against) 
@@ -52,13 +54,39 @@
 
 
 
+if (!function_exists('udvaelg_heltal')) {
+	/**
+	 * The condition for field type HELTAL: a whole number matched exactly, or a range «from:to» counted as numbers,
+	 * written as a list of the numbers so it also works on a text column (ordrer.felt_5 holds the register number).
+	 * At most 1000 numbers from «from».
+	 *
+	 * @param string $tmp what the user typed, «,» and «;» already turned into «:»
+	 * @param string $key the column
+	 * @return string " and <key> in ('n', ...)"
+	 */
+	function udvaelg_heltal($tmp, $key) {
+		$parts = explode(':', $tmp, 2);
+		$from = (int) trim($parts[0]);
+		$to = isset($parts[1]) ? (int) trim($parts[1]) : $from;
+		if ($to < $from) {
+			list($from, $to) = array($to, $from);
+		}
+		$to = min($to, $from + 999);
+		$numbers = array();
+		for ($n = $from; $n <= $to; $n++) {
+			$numbers[] = "'$n'";
+		}
+		return " and $key in (" . implode(',', $numbers) . ")";
+	}
+}
+
 if (!function_exists('udvaelg')){
 	function udvaelg ($tmp, $key, $art){
 		$tmp = db_escape_string($tmp);
 		mb_internal_encoding('UTF-8');
 
 		if ($tmp) $tmp=trim($tmp,"'");
-		include("../includes/std_func.php");
+		include_once(__DIR__ . "/std_func.php");
 
 		$tmp=strtolower($tmp);
 		if ($art) { #20150105-1
@@ -71,6 +99,7 @@ if (!function_exists('udvaelg')){
 				$tmp=number_format($tmp1,3,',','').":".number_format($tmp2,3,',','');
 			}
 		}
+		if ($art=='HELTAL') return udvaelg_heltal($tmp, $key);
 		if (strstr($tmp,':') && ($art!='TID' && $art!='TEXT')){
 			list ($tmp1, $tmp2)=explode(":", $tmp,2);
 			if ($art=="DATO"){

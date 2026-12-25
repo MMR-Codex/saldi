@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- debitor/kassespor.php --- ver 5.1.1 --- 2026-11-19 ---
+// --- debitor/kassespor.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -59,6 +59,7 @@
 //                 The set's cost was counted twice (head line plus parts), so BA was too low.
 //                 udskriv(): sort limited to known columns, table name and other SQL values escaped or cast (NULL as '').
 // 20261119 CL/MMR SST-1017: A set head is matched exactly as in PHP (NULL, '' or '0' is not a set), also on MySQL with a PAD SPACE collation.
+// 20261225 CL/MMR SST-1305: «Kasse» keeps the typed register only (field type HELTAL); 1 also showed register 10-19, and 1:3 compared text.
 
 ob_start();
 @session_start();
@@ -597,7 +598,7 @@ function udskriv($fakturadatoer,$logtimes,$afdelinger,$sort,$nysort,$idnumre,$fa
 #	if ($modtagelser2) $udvaelg=$udvaelg.udvaelg($modtagelser2, 'ordrer.felt_4', 'TEXT');
 	if ($summer) $udvaelg=$udvaelg.udvaelg($summer, 'ordrer.sum+ordrer.moms', 'BELOB');
 #	if ($modtagelser) $udvaelg=$udvaelg.udvaelg($modtagelser, 'ordrer.felt_5', 'TEXT');
-	if ($kasser) $udvaelg=$udvaelg.udvaelg($kasser, 'ordrer.felt_5','NR');
+	if ($kasser) $udvaelg=$udvaelg.udvaelg($kasser, 'ordrer.felt_5','HELTAL');
 	if ($borde && ($bordnr || $bordnr=='0')) $udvaelg=$udvaelg.udvaelg($bordnr, 'ordrer.nr','NR');
 	if ($refs) $udvaelg=$udvaelg.udvaelg($refs, 'ordrer.ref', '');
 	$udvaelg=trim($udvaelg);
