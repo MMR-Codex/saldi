@@ -31,6 +31,25 @@
 // 20261225 CL/MMR SST-1306 vatPayments() shows each VAT rate's sales without VAT, the way calculateTurnover() counts them, so the section adds up to the turnover without VAT.
 //                 It took the rate as a share of the price with VAT (125 kr. with 25 % showed 93,75).
 //                 setCountAndTotal() gives an item group's total with VAT to the øre; it was rounded to the nearest 5 kr.
+// 20261225 CL/MMR SST-1322 calculateTurnover() and vatPayments() take a discount in kroner (rabatart 'amount') off each item's price, as the sale is settled (reportLineNet()).
+//                 They took it as a percentage: 2 x 40 kr. with 5 kr. off counted 76 instead of 70 without VAT.
+// 20261225 CL/MMR SST-1322 Codex round 1: a line with a discount in kroner is rounded to the øre before it is added, as settlePOS.php does (2 x 0,5 x (99,97 - 20) gave 79,97, settled 79,98).
+
+/**
+ * A register line's sales without VAT, as the sale is settled (exitFunc/settlePOS.php :106): a discount in kroner
+ * (rabatart 'amount') is taken off each item's price and the line is rounded to the øre, as settlePOS.php does;
+ * any other discount is a percentage of the line, unrounded as before.
+ *
+ * @param array $line ordrelinjer row with pris, antal, rabat and rabatart
+ * @return float
+ */
+function reportLineNet($line) {
+	if (ifset($line, 'rabatart', '') == 'amount') {
+		return afrund(((float)$line['pris'] - (float)$line['rabat']) * (float)$line['antal'], 2);
+	}
+	$amount = (float)$line['pris'] * (float)$line['antal'];
+	return $amount - ($amount * (float)$line['rabat'] / 100);
+}
 
 function productGroupDescription($kasse,$date) { # LN 20190212 Make varegrupper for the xRapport
 	$idArray = makeOrderIdArray($kasse,$date);
@@ -122,8 +141,7 @@ function vatPayments($kasse,$date) {
         $vat = $order['momssats'];
         if (isset($vat) && in_array($order['ordre_id'], $idArray)) {
             // The line's sales without VAT, as calculateTurnover() counts them.
-            $amount = $order['pris'] * $order['antal'];
-            $price = $amount - ($amount * $order['rabat'] / 100);
+            $price = reportLineNet($order);
             if (!isset($vatArray[$vat])) {
                 $vatArray[$vat] = array('vat' => $vat, 'price' => 0);
             }
@@ -161,10 +179,10 @@ function calculateTurnover($kasse,$date) {
 		$tempOrdreId = $order['id'];
 		$price = 0;
 		$number = 0;
-		$qtxt = "select pris, antal, rabat, momssats from ordrelinjer where ordre_id='$tempOrdreId'";
+		$qtxt = "select pris, antal, rabat, rabatart, momssats from ordrelinjer where ordre_id='$tempOrdreId'";
 		$orderLineQuery = db_select($qtxt, __FILE__ . " linje " . __LINE__);
 		while ($orderLine = db_fetch_array($orderLineQuery)) {
-			$amount = $orderLine['pris'] * $orderLine['antal']-($orderLine['pris'] * $orderLine['antal'] * $orderLine['rabat'] / 100);
+			$amount = reportLineNet($orderLine);
 			$turnover += $amount ;
 			$totalVat += ($amount * $orderLine['momssats']  / 100);
 #			$turnoverWithVat += ($batch['pris'] * $batch['antal']) + ($moms/100 * ($batch['pris'] * $batch['antal']));
