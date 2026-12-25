@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-24 ---
+//--- includes/ordrefunc.php ---ver 5.1.1 ----2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -258,6 +258,9 @@
 //                On an order of returns the surcharge line is a return (-1), delivered as -1, so the order still becomes a credit note.
 // 20261224 CL/MMR SST-1248 batch_salg_lev() and krediter() take $webservice from levering() through linjeopdat(), and their stops (reserved quantity does not match, reserved purchase not found, credited sale delivered without a batch) return the text to an API caller instead of an alert and a redirect that end the request.
 //                 linjeopdat() passes the text on and levering() returns it; the caller rolls back. The order page is unchanged.
+// 20261225 CL/MMR SST-1257 linjeopdat(): an item group that does not exist in the fiscal year or has no sales account, when the line has no account of its own, is returned as text to an API caller, as the batch stops are (SST-1248), instead of an alert and a redirect printed into its answer, after which the line's update failed in SQL.
+//                 A missing purchase account alone stays a warning, now without the alert in an API caller's answer; bogfor() stops a stock item that needs it (SST-1008).
+//                 The order page is unchanged. The order line id in the position lookup is cast.
 
 include_once(__DIR__ . '/stdFunc/fefo.php'); # fefo_order_clause() - used by batch()
 include_once(__DIR__ . '/stdFunc/warehouse.php'); # warehouseIsDefined() - used when posting stock
@@ -621,8 +624,9 @@ function levering($id,$hurtigfakt,$genfakt,$webservice=false) {
 /**
  * Posts one delivered or returned order line to stock, batches and the line's account (called from levering()).
  *
- * @param mixed $webservice Set by API callers: a stop in batch_salg_lev() or krediter() is returned as text.
- * @return string '' when the line is posted, or with $webservice set the reason a batch function stopped.
+ * @param mixed $webservice Set by API callers: a stop in batch_salg_lev() or krediter(), or an item group that is missing or
+ *                          has no sales account for the line, is returned as text, and nothing is printed.
+ * @return string '' when the line is posted, or with $webservice set the reason it stopped.
  */
 function linjeopdat($id, $gruppe, $linje_id, $beholdning, $vare_id, $antal, $pris, $nettopris, $rabat, $samlevare, $linje_nr, $posnr, $serienr, $kred_linje_id, $bogf_konto, $variant_id, $lager, $webservice = false, $orderWarehouse = 0)
 {
@@ -677,14 +681,27 @@ function linjeopdat($id, $gruppe, $linje_id, $beholdning, $vare_id, $antal, $pri
 		$box8 = trim($row['box8']);
 		$box9 = trim($row['box9']);
 	} else {
-		$r = db_fetch_array(db_select("select posnr from ordrelinjer where id = '$linje_id'", __FILE__ . " linje " . __LINE__));
-		print "<BODY onLoad=\"javascript:alert('Varegruppe ikke opsat korrekt, pos nr $r[posnr]')\">";
-		print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
+		$r = db_fetch_array(db_select("select posnr from ordrelinjer where id = '" . (int)$linje_id . "'", __FILE__ . " linje " . __LINE__));
+		if ($webservice) { # SST-1257 nothing is printed into an API caller's answer
+			if (!$bogf_konto) { # without an account of its own the line's account below would be empty: a stop, which levering() returns
+				return "Varegruppe ikke opsat korrekt, pos nr $r[posnr]";
+			}
+		} else {
+			print "<BODY onLoad=\"javascript:alert('Varegruppe ikke opsat korrekt, pos nr $r[posnr]')\">";
+			print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
+		}
 	}
 	if (!$box3 || !$box4) { # box3 & box4 er kontonumre for varekøb og varesalg
-		$fejltekst = "Varegruppe $gruppe mangler kontonummer for varek&oslash;b og/eller varesalg (Indstillinger -> Varegrp)";
-		print "<BODY onLoad=\"javascript:alert('$fejltekst')\">";
-		print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
+		if ($webservice) { # SST-1257 nothing is printed into an API caller's answer
+			if (!$box4 && !$bogf_konto) { # the line's account below would be empty, which the database refuses: a stop
+				return "Varegruppe $gruppe mangler kontonummer for varekøb og/eller varesalg (Indstillinger -> Varegrp)";
+			}
+			# Only the purchase account is missing: a warning, as on the order page; bogfor() stops a stock item that needs it.
+		} else {
+			$fejltekst = "Varegruppe $gruppe mangler kontonummer for varek&oslash;b og/eller varesalg (Indstillinger -> Varegrp)";
+			print "<BODY onLoad=\"javascript:alert('$fejltekst')\">";
+			print "<meta http-equiv=\"refresh\" content=\"0;URL=ordre.php?id=$id\">";
+		}
 	}
 	if ($box8 != 'on') { #box 8 angiver om vare(gruppen) er lagerført #20130408
 		if ($bogf_konto)
