@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- systemdata/chartOfAccountIncludes/accountDelete.php --- ver 5.1.1 --- 2026-11-19 ---
+// --- systemdata/chartOfAccountIncludes/accountDelete.php --- ver 5.1.1 --- 2026-12-25 ---
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -28,6 +28,7 @@
 //                 A missing or invalid fiscal year refuses the delete, since the absence of postings cannot be proven.
 //                 An account that belongs to another fiscal year than the selected one is refused as well.
 // 20261119 CL/LH SST-1012 A posting query that fails counts as not proven, so the account is not deleted (db_select() returns false on a first error).
+// 20261225 CL/MMR SST-1280 An account with an opening balance (primo) in the fiscal year is not deleted either, so the year's opening balances still add up to 0.
 
 if (!function_exists('fiscalYearBounds')) {
 	/**
@@ -84,15 +85,29 @@ if (!function_exists('accountHasPostingsInYear')) {
 	}
 }
 
+if (!function_exists('accountHasOpeningBalance')) {
+	/**
+	 * Whether an account's opening balance (kontoplan.primo) is other than 0. Deleting such an account would take the
+	 * amount out of the year's opening balances, so they no longer add up to 0.
+	 *
+	 * @param mixed $primo kontoplan.primo of the account
+	 * @return bool
+	 */
+	function accountHasOpeningBalance($primo) {
+		return abs((float)$primo) >= 0.005;
+	}
+}
+
 if (!function_exists('deleteAccountAction')) {
 	/**
 	 * The «Slet» action of the account card: deletes the account only when it belongs to the selected fiscal year,
-	 * that year is known and the account has no postings in it, and picks the account the card shows next.
+	 * that year is known and the account has no opening balance and no postings in it, and picks the account the card
+	 * shows next.
 	 *
 	 * @param int $id            kontoplan.id of the account to delete
 	 * @param int $postedKontonr The account number the form posted (used to pick the next account, as before)
 	 * @param int $regnaar       Fiscal year
-	 * @return array{deleted: bool, refusedKontonr: int, refusedReason: string, nextId: int} refusedReason is 'postings', 'year' or 'otheryear'
+	 * @return array{deleted: bool, refusedKontonr: int, refusedReason: string, nextId: int} refusedReason is 'primo', 'postings', 'year' or 'otheryear'
 	 */
 	function deleteAccountAction($id, $postedKontonr, $regnaar) {
 		$id = (int)$id;
@@ -101,12 +116,15 @@ if (!function_exists('deleteAccountAction')) {
 		$result = array('deleted' => false, 'refusedKontonr' => 0, 'refusedReason' => '', 'nextId' => 0);
 
 		// The button is only shown for an account without postings, but check again: the form may be old or hand-made.
-		$r = db_fetch_array(db_select("select kontonr, regnskabsaar from kontoplan where id = $id", __FILE__ . " linje " . __LINE__));
+		$r = db_fetch_array(db_select("select kontonr, regnskabsaar, primo from kontoplan where id = $id", __FILE__ . " linje " . __LINE__));
 		if ($r) {
 			$result['refusedKontonr'] = (int)$r['kontonr'];
 			if ((int)$r['regnskabsaar'] !== $regnaar) {
 				// an old link or form: the account belongs to another year than the one selected
 				$result['refusedReason'] = 'otheryear';
+			} elseif (accountHasOpeningBalance($r['primo'])) {
+				// the opening balance would disappear with the account, and the year's opening balances would not add up to 0
+				$result['refusedReason'] = 'primo';
 			} else {
 				$hasPostings = accountHasPostingsInYear($r['kontonr'], $regnaar);
 				if ($hasPostings === false) {

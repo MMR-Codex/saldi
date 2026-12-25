@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- systemdata/kontokort.php -----ver 5.1.1 ----2026-11-19------
+// --- systemdata/kontokort.php -----ver 5.1.1 ----2026-12-25------
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -50,6 +50,7 @@
 // 20261113 CL/LH SST-1012 The refusal alerts for a delete are translated and shown correctly on a LATIN9 regnskab.
 // 20261113 CDX/NTR Align the file header with the release version and history conventions.
 // 20261119 CL/LH SST-1012 An edited refusal text with two %s or a stray % no longer stops the page: sprintf() falls back to str_replace().
+// 20261225 CL/MMR SST-1280 Slet is not shown, and a delete is refused with a message, for an account with an opening balance (primo) in the fiscal year.
 @session_start();
 $s_id = session_id();
 $title = "Kontokort";
@@ -297,6 +298,7 @@ if ($id > 0) {
 		$id = $r['id'];
 		$kontonr = (int)$r['kontonr'];
 		$accountYear = (int)$r['regnskabsaar'];
+		$accountPrimo = $r['primo'];
 		$map_to = (int)$r['map_to'];
 		$beskrivelse = htmlentities(stripslashes($r['beskrivelse']), ENT_COMPAT, $charset);
 		$kontotype = $r['kontotype'];
@@ -332,8 +334,8 @@ if ($id > 0) {
 		print "<META HTTP-EQUIV=REFRESH CONTENT=\"0; URL=kontoplan.php" . ($fromSettings ? '?settings=1' : '') . "\">";
 		exit;
 	}
-	// Slet only for an account of the selected year with no postings in it (an unknown year or an account of another year: no Slet)
-	$slet = (isset($accountYear) && $accountYear === (int)$regnaar && accountHasPostingsInYear($kontonr, $regnaar) === false) ? 1 : 0;
+	// Slet only for an account of the selected year with no opening balance and no postings in it (an unknown year or an account of another year: no Slet)
+	$slet = (isset($accountYear) && $accountYear === (int)$regnaar && !accountHasOpeningBalance($accountPrimo) && accountHasPostingsInYear($kontonr, $regnaar) === false) ? 1 : 0;
 
 }
 if ($kontotype == 'D' || $kontotype == 'S') {
@@ -370,7 +372,9 @@ elseif ($kontotype == 'X')
 */
 
 $refusedTxt = '';
-if ($deleteResult && $deleteResult['refusedReason'] == 'postings') {
+if ($deleteResult && $deleteResult['refusedReason'] == 'primo') {
+	$refusedTxt = findtekst('account.delete.refused_primo|Konto %s har en primosaldo i regnskabsåret og kan ikke slettes', $sprog_id);
+} elseif ($deleteResult && $deleteResult['refusedReason'] == 'postings') {
 	$refusedTxt = findtekst('account.delete.refused_postings|Konto %s har posteringer i regnskabsåret og kan ikke slettes', $sprog_id);
 } elseif ($deleteResult && $deleteResult['refusedReason'] == 'otheryear') {
 	$refusedTxt = findtekst('account.delete.refused_other_year|Konto %s hører til et andet regnskabsår og kan ikke slettes herfra', $sprog_id);
