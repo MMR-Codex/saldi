@@ -55,7 +55,7 @@
 // 20261218 LOE SST-937 (review) The trimmed dates are display-only ($visOprettet, $visAfsluttet, $visGodkendt, $visAfvist), so the rest of the page still uses the stored values.
 // 20261225 CL/MMR SST-1315 Gem keeps decimal quantities on the piecework lines (Op, Ned and the surcharge columns), as the columns hold three decimals.
 //                 Before, an (int) cast cut «2,5» to 2, so the slip paid for less than was typed.
-//                 The save loop reads each quantity and price with ifset(), casts the line and item ids and escapes the item text and number, so an item description with an apostrophe no longer stops the save.
+//                 The save loop reads each quantity and price with ifset(), casts the slip, line and item ids and escapes the item text and number, so an item description with an apostrophe no longer stops the save.
 
 function ret_loen() {
 	global $brugernavn;
@@ -565,7 +565,7 @@ function ret_loen() {
 				$linjesum[$x]+= $ned_100[$x] * $pris_ned[$x]*1;
 				$linjesum[$x]+= $ned_160[$x] * $pris_ned[$x]*1.6;
 				$akksum+=$linjesum[$x];
-				// the line id and item id are numbers, the item text and number are escaped (SST-1315)
+				// the slip id, line id and item id are numbers, the item text and number are escaped (SST-1315)
 				$enhedId   = (int)ifset($enhed_id, $x, 0);
 				$vareTekst = db_escape_string((string)ifset($vare_tekst, $x, ''));
 				$vareNr    = db_escape_string((string)ifset($vare_nr, $x, ''));
@@ -588,7 +588,7 @@ function ret_loen() {
 						$qtxt = "insert into loen_enheder ";
 						$qtxt.= "(loen_id,vare_id,op,ned,op_25,ned_25,op_30,ned_30,op_40,ned_40,op_60,ned_60,op_70,ned_70,";
 						$qtxt.= "op_100,ned_100,op_160,ned_160,op_30m,ned_30m,pris_op,pris_ned,tekst,procent,varenr) values ";
-						$qtxt.= "('$id','$vareId','$op[$x]','$ned[$x]','$op_25[$x]','$ned_25[$x]','$op_30[$x]','$ned_30[$x]',";
+						$qtxt.= "('" . (int)$id . "','$vareId','$op[$x]','$ned[$x]','$op_25[$x]','$ned_25[$x]','$op_30[$x]','$ned_30[$x]',";
 						$qtxt.= "'$op_40[$x]','$ned_40[$x]','$op_60[$x]','$ned_60[$x]','$op_70[$x]','$ned_70[$x]',";
 						$qtxt.= "'$op_100[$x]','$ned_100[$x]','$op_160[$x]','$ned_160[$x]','$op_30m[$x]','$ned_30m[$x]',";
 						$qtxt.= "'$pris_op[$x]','$pris_ned[$x]','$vareTekst','0','$vareNr')";
