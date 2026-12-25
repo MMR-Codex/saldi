@@ -4,7 +4,7 @@
 //               \__ \/ _ \| |_| |) | | _ | |) |  <
 //               |___/_/ \_|___|___/|_||_||___/|_\_\
 //
-// --- includes/rapportfunc.php --- ver 5.1.0 --- 2026-10-30 ---
+// --- includes/rapportfunc.php --- ver 5.1.1 --- 2026-12-25 ---
 // LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -23,7 +23,7 @@
 //
 // Copyright (c) 2003-2026 Danosoft ApS
 // ----------------------------------------------------------------------
-
+//
 // 20121106 Kontrol for aktivt regnskabsaar v. bogføring af rykker.Søg 20121106  
 // 20130210 Div. fejl i forb. med udling af ørediff + break ændret til break 1
 // 20130505	Div tilretninger i forb. med omskrivning af udlign_openpost.php 
@@ -101,6 +101,7 @@
 // 20261027 CL/LH PR #450: openpost() escapes the rykker overview's firm-name search and the box7 view flags
 //                at the query; debitor/rapport.php now hands it the openpost GET filters unescaped.
 // 20261030 CDX/NTR Remove the duplicated reminder block from the automatic merge and escape the report flags once.
+// 20261225 CL/MMR SST-1295 bogfor_nu() escapes the dunning's Vor ref. in the department lookup: a new dunning now carries the employee's name, and an apostrophe stopped the booking.
 
 
 include_once(__DIR__ . '/reportFunc/showOpenPosts.php');
@@ -678,7 +679,7 @@ function bogfor_nu($id)
 		}
 		$sum = $r['sum'] + $moms;
 		$ordreantal = $x;
-		if ($r = db_fetch_array(db_select("select afd from ansatte where navn = '$r[ref]'", __FILE__ . " linje " . __LINE__)))
+		if ($r = db_fetch_array(db_select("select afd from ansatte where navn = '" . db_escape_string((string)$r['ref']) . "'", __FILE__ . " linje " . __LINE__)))
 			$afd = $r['afd'];
 		$afd = $afd * 1; //sikkerhed for at 'afd' har en vaerdi 
 
