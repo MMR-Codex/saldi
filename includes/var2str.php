@@ -25,7 +25,7 @@
 // 2015.08.30 Serienumre findes nu i serienummertabellen.
 // 2015.09.02 Nu kan 2. del også være en dag og ikke kun $ultimo. 20150902
 // 2021.02.15 PHR - Some cleanup
-// 20261225 CL/MMR SST-1247 $serienr on a sale line also lists its serial numbers marked for return (salgslinje_id = minus the line), whose copy back in stock now points at the return line; listed once each.
+// 20261225 CL/MMR SST-1247 $serienr on a sale line also lists its serial numbers marked for return (salgslinje_id = minus the line), whose copy back in stock now points at the return line; listed once each. The order id and position are cast in that query.
 
 if (!function_exists('var2str')) {
 	function var2str($beskrivelse,$id,$posnr,$varenr,$dkantal,$enhed,$dkpris,$dkprocent,$serienr,$varemomssats,$rabat) {
@@ -34,7 +34,7 @@ if (!function_exists('var2str')) {
 		if ($serienr) {
 			# A sold serial number marked for return has salgslinje_id = minus the sale line, and its copy back in stock points at
 			# the return line (SST-1247), so the sale line also lists its marked rows; distinct, as an older copy can point at it too.
-			$qtxt="select distinct serienr.serienr from serienr,ordrelinjer where ordrelinjer.ordre_id='$id' and ordrelinjer.posnr='$posnr' and (serienr.kobslinje_id=ordrelinjer.id or serienr.salgslinje_id=ordrelinjer.id or serienr.salgslinje_id=-ordrelinjer.id) order by serienr.serienr";
+			$qtxt="select distinct serienr.serienr from serienr,ordrelinjer where ordrelinjer.ordre_id='" . (int) $id . "' and ordrelinjer.posnr='" . (int) $posnr . "' and (serienr.kobslinje_id=ordrelinjer.id or serienr.salgslinje_id=ordrelinjer.id or serienr.salgslinje_id=-ordrelinjer.id) order by serienr.serienr";
 			$q=db_select($qtxt,__FILE__ . " linje " . __LINE__);
 			while($r=db_fetch_array($q)){
 			if($ny_snr) $ny_snr.=", ";
