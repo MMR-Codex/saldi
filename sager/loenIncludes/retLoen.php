@@ -55,6 +55,7 @@
 // 20261218 LOE SST-937 (review) The trimmed dates are display-only ($visOprettet, $visAfsluttet, $visGodkendt, $visAfvist), so the rest of the page still uses the stored values.
 // 20261225 CL/MMR SST-1315 Gem keeps decimal quantities on the piecework lines (Op, Ned and the surcharge columns), as the columns hold three decimals.
 //                 Before, an (int) cast cut «2,5» to 2, so the slip paid for less than was typed.
+//                 The save loop reads each quantity and price with ifset(), casts the line and item ids and escapes the item text and number, so an item description with an apostrophe no longer stops the save.
 
 function ret_loen() {
 	global $brugernavn;
@@ -523,30 +524,30 @@ function ret_loen() {
 				}
 			}
 			for ($x=0;$x<count($vare_id);$x++) {
-				$op[$x]      = (float)str_replace(",",".",if_isset($op[$x],0));
-				$ned[$x]     = (float)str_replace(",",".",if_isset($ned[$x],0));
-				$op_25[$x]   = (float)str_replace(",",".",if_isset($op_25[$x],0));
-				$ned_25[$x]  = (float)str_replace(",",".",if_isset($ned_25[$x],0));
-				$op_30[$x]   = (float)str_replace(",",".",if_isset($op_30[$x],0));
-				$ned_30[$x]  = (float)str_replace(",",".",if_isset($ned_30[$x],0));
-				$op_40[$x]   = (float)str_replace(",",".",if_isset($op_40[$x],0));
-				$ned_40[$x]  = (float)str_replace(",",".",if_isset($ned_40[$x],0));
-				$op_60[$x]   = (float)str_replace(",",".",if_isset($op_60[$x],0));
-				$ned_60[$x]  = (float)str_replace(",",".",if_isset($ned_60[$x],0));
-				$op_70[$x]   = (float)str_replace(",",".",if_isset($op_70[$x],0));
-				$ned_70[$x]  = (float)str_replace(",",".",if_isset($ned_70[$x],0));
-				$op_100[$x]  = (float)str_replace(",",".",if_isset($op_100[$x],0));
-				$ned_100[$x] = (float)str_replace(",",".",if_isset($ned_100[$x],0));
-				$op_160[$x]  = (float)str_replace(",",".",if_isset($op_160[$x],0));
-				$ned_160[$x] = (float)str_replace(",",".",if_isset($ned_160[$x],0));
-				$op_30m[$x]  = (float)str_replace(",",".",if_isset($op_30m[$x],0));
-				$ned_30m[$x] = (float)str_replace(",",".",if_isset($ned_30m[$x],0));
+				$op[$x]      = (float)str_replace(",",".",(string)ifset($op, $x, 0));
+				$ned[$x]     = (float)str_replace(",",".",(string)ifset($ned, $x, 0));
+				$op_25[$x]   = (float)str_replace(",",".",(string)ifset($op_25, $x, 0));
+				$ned_25[$x]  = (float)str_replace(",",".",(string)ifset($ned_25, $x, 0));
+				$op_30[$x]   = (float)str_replace(",",".",(string)ifset($op_30, $x, 0));
+				$ned_30[$x]  = (float)str_replace(",",".",(string)ifset($ned_30, $x, 0));
+				$op_40[$x]   = (float)str_replace(",",".",(string)ifset($op_40, $x, 0));
+				$ned_40[$x]  = (float)str_replace(",",".",(string)ifset($ned_40, $x, 0));
+				$op_60[$x]   = (float)str_replace(",",".",(string)ifset($op_60, $x, 0));
+				$ned_60[$x]  = (float)str_replace(",",".",(string)ifset($ned_60, $x, 0));
+				$op_70[$x]   = (float)str_replace(",",".",(string)ifset($op_70, $x, 0));
+				$ned_70[$x]  = (float)str_replace(",",".",(string)ifset($ned_70, $x, 0));
+				$op_100[$x]  = (float)str_replace(",",".",(string)ifset($op_100, $x, 0));
+				$ned_100[$x] = (float)str_replace(",",".",(string)ifset($ned_100, $x, 0));
+				$op_160[$x]  = (float)str_replace(",",".",(string)ifset($op_160, $x, 0));
+				$ned_160[$x] = (float)str_replace(",",".",(string)ifset($ned_160, $x, 0));
+				$op_30m[$x]  = (float)str_replace(",",".",(string)ifset($op_30m, $x, 0));
+				$ned_30m[$x] = (float)str_replace(",",".",(string)ifset($ned_30m, $x, 0));
 
 #cho "$enhed_id[$x] Op $op[$x] Ned $ned[$x]<br>";
 
 #				$op[$x]*=1;$ned[$x]*=1;$op_25[$x]*=1;$ned_25[$x]*=1;$op_40[$x]*=1;$ned_40[$x]*=1;$op_60[$x]*=1;$ned_60[$x]*=1;$op_30m[$x]*=1;$ned_30m[$x]*=1;$pris_op[$x]*=1;$pris_ned[$x]*=1;
-				$pris_op[$x]  = afrund($pris_op[$x],2);
-				$pris_ned[$x] = afrund($pris_ned[$x],2);
+				$pris_op[$x]  = afrund((float)ifset($pris_op, $x, 0),2);
+				$pris_ned[$x] = afrund((float)ifset($pris_ned, $x, 0),2);
 				$linjesum[$x] = $op[$x]      * $pris_op[$x];
 				$linjesum[$x]+= $op_25[$x]   * $pris_op[$x]*0.25;
 				$linjesum[$x]+= $op_30[$x]   * $pris_op[$x]*0.30;
@@ -564,28 +565,33 @@ function ret_loen() {
 				$linjesum[$x]+= $ned_100[$x] * $pris_ned[$x]*1;
 				$linjesum[$x]+= $ned_160[$x] * $pris_ned[$x]*1.6;
 				$akksum+=$linjesum[$x];
-				if (isset($enhed_id[$x]) && $enhed_id[$x] && !$afvist) {
-					if ($op[$x]||$ned[$x]) {
-#cho "update loen_enheder set op='$op[$x]',ned='$ned[$x]',op_25='$op_25[$x]',ned_25='$ned_25[$x]',op_40='$op_40[$x]',ned_40='$ned_40[$x]',op_60='$op_60[$x]',ned_60='$ned_60[$x]',op_30m='$op_30m[$x]',ned_30m='$ned_30m[$x]',pris_op='$pris_op[$x]',pris_ned='$pris_ned[$x]',tekst='$vare_tekst[$x]',procent='0' where id='$enhed_id[$x]'";
+				// the line id and item id are numbers, the item text and number are escaped (SST-1315)
+				$enhedId   = (int)ifset($enhed_id, $x, 0);
+				$vareTekst = db_escape_string((string)ifset($vare_tekst, $x, ''));
+				$vareNr    = db_escape_string((string)ifset($vare_nr, $x, ''));
+				if ($enhedId && !$afvist) {
+					if ($op[$x] || $ned[$x]) {
 						$qtxt = "update loen_enheder set ";
 						$qtxt.= "op='$op[$x]',ned='$ned[$x]',op_25='$op_25[$x]',ned_25='$ned_25[$x]',";
 						$qtxt.= "op_30='$op_30[$x]',ned_30='$ned_30[$x]',op_40='$op_40[$x]',ned_40='$ned_40[$x]',";
 						$qtxt.= "op_60='$op_60[$x]',ned_60='$ned_60[$x]',op_70='$op_70[$x]',ned_70='$ned_70[$x]',";
 						$qtxt.= "op_100='$op_100[$x]',ned_100='$ned_100[$x]',op_160='$op_160[$x]',ned_160='$ned_160[$x]',";
 						$qtxt.= "op_30m='$op_30m[$x]',ned_30m='$ned_30m[$x]',pris_op='$pris_op[$x]',";
-						$qtxt.= "pris_ned='$pris_ned[$x]',tekst='$vare_tekst[$x]',procent='0' where id='$enhed_id[$x]'";
-					}	else $qtxt = "delete from loen_enheder where id='$enhed_id[$x]'";
-						db_modify($qtxt,__FILE__ . " linje " . __LINE__);
+						$qtxt.= "pris_ned='$pris_ned[$x]',tekst='$vareTekst',procent='0' where id='$enhedId'";
+					} else {
+						$qtxt = "delete from loen_enheder where id='$enhedId'";
+					}
+					db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 				} elseif (($op[$x] || $ned[$x]) && (!$afvist || $afvist_pga)) {
-#cho "C insert into loen_enheder (loen_id,vare_id,op,ned,pris_op,pris_ned,tekst,procent) values ('$id','$vare_id[$x]','$op[$x]','$ned[$x]','$pris_op[$x]','$pris_ned[$x]','$vare_tekst[$x]','0')<br>";
-					if (is_numeric($vare_id[$x])) {
+					if (is_numeric(ifset($vare_id, $x, ''))) {
+						$vareId = (int)$vare_id[$x];
 						$qtxt = "insert into loen_enheder ";
 						$qtxt.= "(loen_id,vare_id,op,ned,op_25,ned_25,op_30,ned_30,op_40,ned_40,op_60,ned_60,op_70,ned_70,";
 						$qtxt.= "op_100,ned_100,op_160,ned_160,op_30m,ned_30m,pris_op,pris_ned,tekst,procent,varenr) values ";
-						$qtxt.= "('$id','$vare_id[$x]','$op[$x]','$ned[$x]','$op_25[$x]','$ned_25[$x]','$op_30[$x]','$ned_30[$x]',";
+						$qtxt.= "('$id','$vareId','$op[$x]','$ned[$x]','$op_25[$x]','$ned_25[$x]','$op_30[$x]','$ned_30[$x]',";
 						$qtxt.= "'$op_40[$x]','$ned_40[$x]','$op_60[$x]','$ned_60[$x]','$op_70[$x]','$ned_70[$x]',";
 						$qtxt.= "'$op_100[$x]','$ned_100[$x]','$op_160[$x]','$ned_160[$x]','$op_30m[$x]','$ned_30m[$x]',";
-						$qtxt.= "'$pris_op[$x]','$pris_ned[$x]','$vare_tekst[$x]','0','$vare_nr[$x]')";
+						$qtxt.= "'$pris_op[$x]','$pris_ned[$x]','$vareTekst','0','$vareNr')";
 						db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 					}
 				}
