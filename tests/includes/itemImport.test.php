@@ -74,7 +74,16 @@ final class itemImport extends TestCase
 			'text'                       => ['fem', null],
 			'mixed reversed'             => ['1.234.5,6', null],
 			'thirteen digits'            => ['1000000000000', null],
-			'rounds to thirteen digits'  => ['999999999999.9999', null],
+			'rounds to thirteen digits'  => ['999999999999.9995', null],
+			'just below rounding up'     => ['999999999999.9994999999999999999', '999999999999.9994999999999999999'],
+			'leading point'              => ['.5', '.5'],
+			'plus sign'                  => ['+12.50', '+12.50'],
+			'trailing point'             => ['12.', '12.'],
+			'scientific notation'        => ['1.25E+03', '1.25E+03'],
+			'scientific too large'       => ['1E+13', null],
+			'negative largest'           => ['-999999999999.999', '-999999999999.999'],
+			'negative rounds too far'    => ['-999999999999.9995', null],
+			'danish negative'            => ['-1.234,50', '-1234.50'],
 		];
 	}
 

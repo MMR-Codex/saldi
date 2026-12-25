@@ -219,12 +219,13 @@ function itemImportDecimalFields() {
 /**
  * Reads a cell of one of itemImportDecimalFields() into the number to store, as text so no decimal is lost.
  *
- * An empty cell is 0. A plain number is kept as it is, also with a dot and three decimals ("65.750", "1.250"), as
- * these columns always took it. Otherwise only unambiguous spreadsheet formats are read: a decimal comma ("89,95"),
- * Danish thousands with a decimal comma or with two or more groups ("1.234,50", "1.234.567"), thousands spaces in
- * whole groups ("1 234,50") and English thousands with a decimal point or two or more groups ("1,234.50",
- * "1,234,567"). Anything else ("12,3,4", "1.2.3", "1 2 3", text) and a number beyond numeric(15,3) (twelve digits
- * before the decimal separator) is refused instead of guessed.
+ * An empty cell is 0. A plain number, as the database reads it, is kept as it is ("12", "65.750", ".5", "+12.50",
+ * "12.", "1.25E+03"), as these columns always took it. Otherwise only unambiguous spreadsheet formats are read: a
+ * decimal comma ("89,95"), Danish thousands with a decimal comma or with two or more groups ("1.234,50",
+ * "1.234.567"), thousands spaces in whole groups ("1 234,50") and English thousands with a decimal point or two or
+ * more groups ("1,234.50", "1,234,567"). Anything else ("12,3,4", "1.2.3", "1 2 3", text) and a number beyond
+ * numeric(15,3) (more than twelve digits before the decimal point once rounded to three decimals) is refused
+ * instead of guessed.
  *
  * @param string|null $text The cell text.
  * @return string|null The number with a dot as decimal separator, or null when the cell is not one.
@@ -232,26 +233,31 @@ function itemImportDecimalFields() {
 function itemImportDecimalCell($text) {
 	$text = campaignImportCell($text);
 	if ($text === '') return '0';
-	if (!preg_match('/^(-?)(.+)$/', $text, $m)) return null;
-	list(, $sign, $body) = $m;
-	if (preg_match('/^\d+(\.\d+)?$/', $body)) { // plain: 12, 65.75, 65.750
-		$number = $body;
-	} elseif (preg_match('/^\d+,\d+$/', $body)) { // decimal comma: 89,95
-		$number = str_replace(',', '.', $body);
-	} elseif (preg_match('/^[1-9]\d{0,2}(\.\d{3})+,\d+$/', $body) || preg_match('/^[1-9]\d{0,2}(\.\d{3}){2,}$/', $body)) { // Danish thousands: 1.234,50 1.234.567
-		$number = str_replace(array('.', ','), array('', '.'), $body);
-	} elseif (preg_match('/^[1-9]\d{0,2}( \d{3})+(,\d+)?$/', $body)) { // thousands spaces: 1 234,50
-		$number = str_replace(array(' ', ','), array('', '.'), $body);
-	} elseif (preg_match('/^[1-9]\d{0,2}(,\d{3})+\.\d+$/', $body) || preg_match('/^[1-9]\d{0,2}(,\d{3}){2,}$/', $body)) { // English thousands: 1,234.50 1,234,567
-		$number = str_replace(',', '', $body);
+	if (is_numeric($text)) { // plain: 12, 65.750, .5, +12.50, 12., 1.25E+03
+		if (stripos($text, 'e') !== false) return abs((float)$text) < 999999999999.9995 ? $text : null; // scientific notation: within float precision
+		$number = $text;
 	} else {
-		return null;
+		if (!preg_match('/^(-?)(.+)$/', $text, $m)) return null;
+		list(, $sign, $body) = $m;
+		if (preg_match('/^\d+,\d+$/', $body)) { // decimal comma: 89,95
+			$number = str_replace(',', '.', $body);
+		} elseif (preg_match('/^[1-9]\d{0,2}(\.\d{3})+,\d+$/', $body) || preg_match('/^[1-9]\d{0,2}(\.\d{3}){2,}$/', $body)) { // Danish thousands: 1.234,50 1.234.567
+			$number = str_replace(array('.', ','), array('', '.'), $body);
+		} elseif (preg_match('/^[1-9]\d{0,2}( \d{3})+(,\d+)?$/', $body)) { // thousands spaces: 1 234,50
+			$number = str_replace(array(' ', ','), array('', '.'), $body);
+		} elseif (preg_match('/^[1-9]\d{0,2}(,\d{3})+\.\d+$/', $body) || preg_match('/^[1-9]\d{0,2}(,\d{3}){2,}$/', $body)) { // English thousands: 1,234.50 1,234,567
+			$number = str_replace(',', '', $body);
+		} else {
+			return null;
+		}
+		$number = $sign . $number;
 	}
-	list($whole, $fraction) = array_pad(explode('.', $number, 2), 2, '');
-	$whole = ltrim($whole, '0');
+	if (!preg_match('/^[+-]?(\d*)(?:\.(\d*))?$/', $number, $m)) return null;
+	$whole = ltrim($m[1], '0');
+	$fraction = $m[2] ?? '';
 	if (strlen($whole) > 12) return null; // numeric(15,3) holds twelve digits before the decimal point
-	if ($whole === '999999999999' && (float)('0.' . $fraction . '0') >= 0.9995) return null; // would round up to thirteen digits
-	return $sign . $number;
+	if ($whole === '999999999999' && substr(str_pad($fraction, 4, '0'), 0, 4) >= '9995') return null; // would round up to thirteen digits
+	return $number;
 }
 
 /**

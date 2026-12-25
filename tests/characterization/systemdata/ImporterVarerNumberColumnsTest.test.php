@@ -10,7 +10,7 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  * into the SQL as typed, so a Danish decimal comma (89,95) or an empty cell stopped the whole import with an SQL error
  * (invalid input syntax for type numeric), and no line of the file was imported.
  *
- * Pins: those cells keep a plain number (also 65.750, a dot and three decimals) and read only unambiguous spreadsheet
+ * Pins: those cells keep a plain number (also 65.750, .5, +12.50, 12. and 1.25E+03) and read only unambiguous spreadsheet
  * formats (a decimal comma, thousands points with a decimal comma, thousands spaces in whole groups, English
  * thousands; an empty cell as 0) for new and existing items, up to what numeric(15,3) holds; a text cell or a
  * malformed number (12,3,4, 1.2.3, 1 2 3) skips and lists only its own line, keeps an existing value, and the preview
@@ -21,6 +21,7 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  * 20261225 CL/MMR SST-1274 Created.
  *                 Codex round 1: 12,3,4 and 1.2.3 are refused instead of read as 0 and 123.
  *                 Codex round 2: 65.750 stays 65.750, 1 2 3 is refused, and 1000000000 is still stored.
+ *                 Codex round 3: .5, +12.50, 12. and 1.25E+03 are still read, and the limit is checked on the digits.
  */
 final class ImporterVarerNumberColumnsTest extends CharacterizationTestCase
 {
@@ -187,5 +188,33 @@ final class ImporterVarerNumberColumnsTest extends CharacterizationTestCase
 		$this->assertMatchesRegularExpression('/4 \| NUM23 \| tier_price \| 12 34 \|/', $page);
 		$this->assertMatchesRegularExpression('/7 \| NUM26 \| tier_price \| 1000000000000 \|/', $page);
 		$this->assertSame('3 varer importeret, 1 varer opdateret', $this->summary);
+	}
+
+	public function test_every_plain_number_the_columns_took_before_is_still_read(): void
+	{
+		$this->import(['NUM30;Eksisterende vare;1;1'], ['varenr', 'beskrivelse', 'tier_price', 'colli']);
+		$lines = ['NUM30;Eksisterende vare;.5;12.', 'NUM31;Plus;+12.50;1', 'NUM32;Videnskabelig;1.25E+03;1', 'NUM33;Lige under grænsen;999999999999.9994999999999999999;1',
+			'NUM34;Over grænsen;999999999999.9995;1', 'NUM35;Negativ grænse;-999999999999.9995;1', 'NUM36;God linje;7,5;2'];
+		$preview = self::runChild('run_importer_varer_page.php', [self::csv($lines), self::sessionId(), 'varenr,beskrivelse,tier_price,colli', 'all_products', 'UTF-8', '', 'preview']);
+		foreach (['NUM30' => '.5', 'NUM31' => '+12.50', 'NUM32' => '1.25E+03', 'NUM33' => '999999999999.9994999999999999999', 'NUM36' => '7,5'] as $varenr => $cell) {
+			$this->assertStringContainsString("<span style=\"color: #000000;\">$cell&nbsp;</span>", str_replace('#00e000', '#000000', $this->previewRow($preview['stdout'], $varenr)), "$varenr is shown as a line that will be imported");
+		}
+		foreach (['NUM34' => '999999999999.9995', 'NUM35' => '-999999999999.9995'] as $varenr => $cell) {
+			$this->assertStringContainsString("<span style=\"color: #e00000;\">$cell&nbsp;</span>", $this->previewRow($preview['stdout'], $varenr), "$varenr is shown red");
+		}
+
+		$page = $this->import($lines, ['varenr', 'beskrivelse', 'tier_price', 'colli']);
+
+		$two = static fn(?array $n): ?array => $n === null ? null : [$n['tier_price'], $n['colli']];
+		$this->assertSame([0.5, 12.0], $two(self::numbers('NUM30')), '.5 and 12. update the existing item');
+		$this->assertSame([12.5, 1.0], $two(self::numbers('NUM31')), '+12.50');
+		$this->assertSame([1250.0, 1.0], $two(self::numbers('NUM32')), '1.25E+03');
+		$this->assertSame('999999999999.999', self::one("SELECT tier_price::text AS t FROM varer WHERE varenr = 'NUM33'")['t'] ?? null, 'just below the limit is stored');
+		$this->assertNull(self::numbers('NUM34'), 'a number that rounds to thirteen digits is skipped, not an SQL error');
+		$this->assertNull(self::numbers('NUM35'), 'also when negative');
+		$this->assertSame([7.5, 2.0], $two(self::numbers('NUM36')), 'the valid line after them is imported');
+		$this->assertMatchesRegularExpression('/5 \| NUM34 \| tier_price \| 999999999999\.9995 \|/', $page, 'the refused lines are listed');
+		$this->assertMatchesRegularExpression('/6 \| NUM35 \| tier_price \| -999999999999\.9995 \|/', $page);
+		$this->assertSame('4 varer importeret, 1 varer opdateret', $this->summary);
 	}
 }
