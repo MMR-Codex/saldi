@@ -1,5 +1,5 @@
 <?php
-// ------------debitor/jobliste.php---patch 4.1.0 ----2025-09-11--------------
+// ------------debitor/jobliste.php---ver 5.1.1 ----2026-12-25--------------
 //                           LICENSE
 //
 // This program is free software. You can redistribute it and / or
@@ -16,10 +16,12 @@
 // See GNU General Public License for more details.
 // http://www.saldi.dk/dok/GNU_GPL_v2.html
 //
-// Copyright (c) 2003-2025 Saldi.dk ApS
+// Copyright (c) 2003-2026 Danosoft ApS
 // ----------------------------------------------------------------------
-
+//
 //20250910  LOE -Modified the top menu to sync with the rest of the system
+// 20261225 CL/MMR SST-1323 The text fields of the search row (Firmanavn, Telefon and three job card fields) are searched as text (field type TEXT), so a part of the text, «*» and a comma work.
+//                 Before, the unknown type 'TEKST' matched only the start of the text and turned a comma into a range.
 ob_start();
 @session_start();
 $s_id=session_id();
@@ -176,22 +178,22 @@ if ($felt01) {
 	$udvaelg=$udvaelg.udvaelg($felt01, 'id', 'NR');
 }
 if ($felt02) {
-	$udvaelg=$udvaelg.=udvaelg($felt02, 'firmanavn', 'TEKST');
+	$udvaelg=$udvaelg.=udvaelg($felt02, 'firmanavn', 'TEXT');
 }
 if ($felt03) {
 	$udvaelg=$udvaelg.=udvaelg($felt03, 'postnr', 'NR');
 }
 if ($felt04) {
-	$udvaelg=$udvaelg.udvaelg($felt04, 'tlf', 'TEKST');
+	$udvaelg=$udvaelg.udvaelg($felt04, 'tlf', 'TEXT');
 }
 if ($felt05) {
-	$udvaelg=$udvaelg.udvaelg($felt05, 'felt_2', 'TEKST');
+	$udvaelg=$udvaelg.udvaelg($felt05, 'felt_2', 'TEXT');
 }
 if ($felt06) {
-	$udvaelg=$udvaelg.udvaelg($felt06, 'felt_4', 'TEKST');
+	$udvaelg=$udvaelg.udvaelg($felt06, 'felt_4', 'TEXT');
 }
 if ($felt07) {
-	$udvaelg=$udvaelg.udvaelg($felt07, 'felt_8', 'TEKST');
+	$udvaelg=$udvaelg.udvaelg($felt07, 'felt_8', 'TEXT');
 }
 if ($felt08) {
 	$udvaelg=$udvaelg.udvaelg($felt08, 'felt_1', 'NR');
