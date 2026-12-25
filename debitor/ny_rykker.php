@@ -44,6 +44,8 @@
 //                 Both rate lookups use nr_cast() instead of ::INT, and the missing-rate alert names the dunning date.
 // 20261225 CL/MMR SST-1289 No rate on or before the dunning date: the account gets no dunning (nor next level) instead of the previous account's rate.
 //                 The automatic run checks the rate before it marks a standing reminder paid and books it, and leaves it as it is without one (dunning_rate(), dunning_rate_missing(); Codex round 1).
+// 20261225 CL/MMR SST-1295 Vor ref. on a new dunning is the account manager's name (ansatte), as on an order; it was read from the customer row, which has no name column, so it was always empty.
+//                 A customer without an account manager gets an empty Vor ref., not '0'.
 // --------------------- Bekrivelse ------------------------
 // Ved generering af en rykker oprettes en ordre med art = R1. Hver ordre der indgår i rykkeren oprettes som en ordrelinje
 // hvor feltet enhed indeholder id fra openpost tabellen og serienr indeholder forfaldsdatoen,.Beskrivelse indeholde beskrivelse.
@@ -189,7 +191,6 @@ for ($i=0; $i<=$konto_antal; $i++) {
 			$bynavn=db_escape_string($r['bynavn']);
 			$land=db_escape_string($r['land']);
 			$notes=db_escape_string($r['notes']);
-			$ref=db_escape_string($r['kontoansvarlig']);
 			$kontakt=db_escape_string($r['kontakt']);
 			$email=db_escape_string($r['email']);
 			if ($ffdage2) {
@@ -212,10 +213,13 @@ for ($i=0; $i<=$konto_antal; $i++) {
 				$valuta='DKK';
 				$valutakurs=100;
 			}
-			if ($ref) {
-				$r2 = db_fetch_array(db_select("select navn from ansatte where id = '$ref'",__FILE__ . " linje " . __LINE__));
-				$ref=$r['navn'];	
-			}	
+			# Vor ref. is the account manager's name, as on an order; $r is the customer row, which has no name column.
+			$ansatId = (int)$r['kontoansvarlig'];
+			$ref = '';
+			if ($ansatId) {
+				$r2 = db_fetch_array(db_select("select navn from ansatte where id = '$ansatId'",__FILE__ . " linje " . __LINE__));
+				if ($r2) $ref = db_escape_string($r2['navn']);
+			}
 			$op_id=NULL;
 			$x=0;
 			$q=db_select("select * from openpost where udlignet = '0' and ((forfaldsdate<'$rykkerfrist1' and amount>'0') or amount < '0') and konto_id='$konto_id[$i]'",__FILE__ . " linje " . __LINE__);
