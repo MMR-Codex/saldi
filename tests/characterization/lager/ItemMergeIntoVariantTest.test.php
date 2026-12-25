@@ -16,8 +16,14 @@ require_once __DIR__ . '/../support/CharacterizationTestCase.php';
  *
  * A target item number with an apostrophe (stored text, the barcode finds it) is stored as it is.
  *
+ * Order lines without a variant are stored with variant_id 0 (opret_ordrelinje()), an empty text (a line typed on a
+ * purchase order, kreditor/ordre.php) or NULL (lines other writers insert without the column). The merge moved only
+ * the first kind; the others kept pointing to the deleted item, so an open purchase order lost its item.
+ * Pins: all three kinds move to the target item, on a sales order and on a purchase order.
+ *
  * History:
  * 20261225 CL/MMR SST-1287 Created.
+ * 20261225 CL/MMR SST-1319 Lines stored without a variant as an empty text or NULL are moved too.
  */
 final class ItemMergeIntoVariantTest extends CharacterizationTestCase
 {
@@ -71,5 +77,35 @@ final class ItemMergeIntoVariantTest extends CharacterizationTestCase
 			$got['lines'],
 			'an apostrophe in the target item number is stored on both order lines as it is'
 		);
+	}
+	public function test_lines_stored_without_a_variant_as_empty_text_or_null_move_too(): void
+	{
+		$tag = bin2hex(random_bytes(3));
+		$source = self::$fx->item(['varenr' => "MRGSRC$tag"]);
+		$target = self::$fx->item(['varenr' => "MRGTGT$tag"]);
+		self::one(
+			"INSERT INTO variant_varer (vare_id, variant_type, variant_beholdning, variant_stregkode, lager) VALUES ($1, 0, 0, $2, 1) RETURNING id",
+			[(int)$target['id'], "MRGVAR$tag"]
+		);
+		$orders = [];
+		// stored as kreditor/ordre.php stores a typed line (''), as other writers do (NULL), and as opret_ordrelinje() does ('0')
+		foreach (['purchase, empty' => ['KO', "''"], 'purchase, null' => ['KO', 'NULL'], 'sales, empty' => ['DO', "''"], 'sales, null' => ['DO', 'NULL'], 'sales, 0' => ['DO', "'0'"]] as $what => [$art, $variant]) {
+			$account = $art === 'KO' ? self::$fx->creditor() : self::$fx->debtor();
+			$orders[$what] = self::$fx->order($account, [['item' => $source, 'antal' => 1, 'pris' => 50.00]], ['art' => $art])['id'];
+			self::rows("UPDATE ordrelinjer SET variant_id = $variant WHERE ordre_id = $1", [$orders[$what]]);
+		}
+
+		$body = http_build_query(['id' => $source['id'], 'varenr' => "MRGSRC$tag", 'stregkode' => '', 'nyt_varenr' => "=MRGVAR$tag", 'submit' => 'Ret']);
+		$res = self::runChild('run_ret_varenr_page.php', [CharacterizationEnv::sessionId(), $body]);
+		$this->assertDoesNotMatchRegularExpression('/Query failed|syntax error|Fatal error|mysqli_sql_exception/i', $res['stdout'] . $res['stderr'], 'the merge ran without a database error');
+		$this->assertNull(self::one('SELECT id FROM varer WHERE id = $1', [(int)$source['id']]), 'the merged item is gone');
+
+		$got = [];
+		foreach ($orders as $what => $orderId) {
+			$line = self::one('SELECT vare_id, varenr FROM ordrelinjer WHERE ordre_id = $1', [$orderId]);
+			$got[$what] = [(int)$line['vare_id'], (string)$line['varenr']];
+		}
+		$expected = array_fill_keys(array_keys($orders), [(int)$target['id'], "MRGTGT$tag"]);
+		$this->assertSame($expected, $got, 'every line without a variant points to the target item and has its item number');
 	}
 }

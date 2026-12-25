@@ -27,6 +27,7 @@
 // 2020.06.12 PHR Added pattern match on item no (varenr).
 // 20261030 LOE MB-62 A read-only user may not rename or merge items.
 // 20261225 CL/MMR SST-1287 Merging into a variant («=<variant barcode>») passes the target item's id and item number, so the order lines keep an item number (they were emptied); the target item number is escaped in the order-line updates and the ids are cast.
+// 20261225 CL/MMR SST-1319 Merging into a variant also moves the order lines stored without a variant as an empty text (purchase order lines) or NULL; only variant_id 0 was moved.
 
 @session_start();
 $s_id=session_id();
@@ -209,7 +210,8 @@ function flet($id,$varenr,$flet_id,$flet_vnr,$stregkode){
 		$qtxt="update batch_kob set vare_id = '$flet_vare_id',variant_id = '$flet_variant_id' where vare_id = '$id'";
 		echo "$qtxt<br>";
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
-		$qtxt="update ordrelinjer set vare_id = '$flet_vare_id', varenr = '$flet_vnr_sql' where vare_id = '$id' and variant_id='0'";
+		# a line without a variant is stored with variant_id 0 (opret_ordrelinje()), an empty text (a line typed on a purchase order) or NULL
+		$qtxt="update ordrelinjer set vare_id = '$flet_vare_id', varenr = '$flet_vnr_sql' where vare_id = '$id' and coalesce(variant_id, '') in ('', '0')";
 		echo "$qtxt<br>";
 		db_modify($qtxt,__FILE__ . " linje " . __LINE__);
 		$qtxt="update vare_lev set vare_id = '$flet_vare_id' where vare_id = '$id'";
