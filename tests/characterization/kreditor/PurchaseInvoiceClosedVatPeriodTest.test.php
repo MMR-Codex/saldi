@@ -5,7 +5,8 @@
 // that is closed for VAT (moms_periode_luk) is refused with the lock's message, and the order stays open, as a sales
 // invoice is (includes/ordrefunc.php). The page had no such check, so the posting failed on the database trigger and
 // showed «Uforudset hændelse».
-// Without immediate posting the invoice is refused the same way. An invoice in an open month is still invoiced and posted.
+// Without immediate posting the invoice is refused the same way. An invoice in an open month is still invoiced and posted,
+// also on a database without the lock table, with no warning from the table lookup.
 //
 // The page runs in a child process with the test tenant's session (support/run_kreditor_bogfor_page.php). The lock
 // table and trigger are made as moms_periode_luk_ensure_schema() makes them.
@@ -14,6 +15,7 @@
 //
 // History:
 // 20261225 CL/MMR SST-1307 Created.
+// 20261225 CL/MMR SST-1307 Codex round 1: a database without the lock table posts with no warning from the table lookup.
 
 declare(strict_types=1);
 
@@ -128,5 +130,29 @@ final class PurchaseInvoiceClosedVatPeriodTest extends CharacterizationTestCase
 
         $this->assertStringContainsString('er lukket for bogfoering', $res['html']);
         $this->assertSame(2, (int) self::one('SELECT status FROM ordrer WHERE id = $1', [$orderId])['status'], 'the order is not invoiced');
+    }
+
+    public function testWithoutTheLockTableTheCheckRaisesNoWarning(): void
+    {
+        // A database where the lock table was never made: the check finds no lock and reads nothing from the empty
+        // result of the table lookup (tbl_exists())
+        self::rows('DROP TRIGGER IF EXISTS tr_check_moms_periode_luk ON transaktioner');
+        self::rows('DROP FUNCTION IF EXISTS check_moms_periode_luk()');
+        self::rows('DROP TABLE IF EXISTS moms_periode_luk');
+        $orderId = $this->purchaseOrder($this->dayInTheYear(1));
+
+        $res = $this->bogfor($orderId);
+
+        $this->assertSame(4, (int) self::one('SELECT status FROM ordrer WHERE id = $1', [$orderId])['status'], 'the order is invoiced and posted');
+        $tableCheck = array_values(array_filter($res['warnings'], static fn(string $w): bool => str_starts_with($w, 'includes/db_query.php:')));
+        $this->assertSame([], $tableCheck, 'no warning from the table lookup');
+
+        // and without immediate posting: invoiced, not posted, no warning
+        self::rows("UPDATE grupper SET box5 = '' WHERE art = 'DIV' AND kodenr = '3'");
+        $deferredId = $this->purchaseOrder($this->dayInTheYear(1));
+        $res = $this->bogfor($deferredId);
+        $this->assertSame(3, (int) self::one('SELECT status FROM ordrer WHERE id = $1', [$deferredId])['status'], 'the order is invoiced');
+        $tableCheck = array_values(array_filter($res['warnings'], static fn(string $w): bool => str_starts_with($w, 'includes/db_query.php:')));
+        $this->assertSame([], $tableCheck, 'no warning from the table lookup without immediate posting');
     }
 }
